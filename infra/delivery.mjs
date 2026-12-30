@@ -60,6 +60,8 @@ export function addDelivery(stack, api, runtime) {
       allow(['lambda:AddPermission'], [lambda], {StringEquals: {'lambda:Principal': 'apigateway.amazonaws.com'}}),
       allow(['apigateway:GET', 'apigateway:POST', 'apigateway:PATCH', 'apigateway:DELETE'],
         ['routes', 'integrations', 'stages'].flatMap(path => [apiRoot + '/' + path, apiRoot + '/' + path + '/*'])),
+      // CreateStage authorizes tags against the API's stages collection.
+      allow(['apigateway:TagResource'], [apiRoot + '/stages']),
     ])},
   });
   const target = stack.formatArn({service: 'cloudformation', resource: 'stack', resourceName: service + '/*'});

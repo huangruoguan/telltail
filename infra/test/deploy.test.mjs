@@ -24,14 +24,16 @@ echo "$*" >> "$TRACE"
 case "$1 $2" in
   's3api put-object')
     case "$SCENARIO" in
-      retry) echo '(PreconditionFailed)'; exit 1 ;;
+      retry|recreate) echo '(PreconditionFailed)'; exit 1 ;;
       denied) echo '(AccessDenied)'; exit 1 ;;
     esac ;;
   'cloudformation describe-stacks')
     if [[ "$*" == *WebhookURL* ]]; then
       echo https://test123.execute-api.us-east-2.amazonaws.com/ring/webhook
-    elif [[ "$SCENARIO" == create ]]; then
+    elif [[ "$SCENARIO" == create || "$SCENARIO" == recreate ]]; then
       echo '(ValidationError) Stack with id telltail-staging does not exist'; exit 1
+    elif [[ "$SCENARIO" == rolled-back ]]; then
+      echo ROLLBACK_COMPLETE
     elif [[ "$SCENARIO" == busy ]]; then
       echo UPDATE_IN_PROGRESS
     else
@@ -64,12 +66,20 @@ function simulate(scenario) {
   return {...result, calls: readFileSync(trace, 'utf8')};
 }
 
-for (const scenario of ['create', 'update', 'retry']) {
+test('a failed initial stack requires operator recovery and cannot be deleted by the publisher', () => {
+  const {status, stderr, calls} = simulate('rolled-back');
+  assert.equal(status, 1);
+  assert.match(stderr, /Refusing deployment while telltail-staging is ROLLBACK_COMPLETE/);
+  const operations = calls.split('\n').filter(line => line.startsWith('cloudformation '));
+  assert.deepEqual(operations.map(line => line.split(' ')[1]), ['describe-stacks']);
+});
+
+for (const scenario of ['create', 'update', 'retry', 'recreate']) {
   test('deployment ' + scenario + ' uses the restricted role and verifies Lambda and HTTPS', () => {
     const {status, stderr, calls} = simulate(scenario);
     assert.equal(status, 0, stderr);
     assert.ok(calls.includes('--checksum-sha256 ' + digest + ' --if-none-match *'));
-    const mode = scenario === 'create' ? 'create' : 'update';
+    const mode = ['create', 'recreate'].includes(scenario) ? 'create' : 'update';
     assert.ok(calls.includes(mode + '-stack --stack-name telltail-staging'));
     assert.ok(calls.includes('--role-arn arn:aws:iam::123456789012:role/telltail-staging-cloudformation --resource-types'));
     assert.equal(calls.includes('wait stack-' + mode + '-complete'), scenario !== 'retry');

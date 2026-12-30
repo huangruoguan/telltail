@@ -123,11 +123,16 @@ test('CloudFormation can pass only the runtime role and modify only the designat
     'lambda:GetFunction', 'lambda:GetFunctionConfiguration', 'lambda:UpdateFunctionCode',
     'lambda:UpdateFunctionConfiguration', 'lambda:DeleteFunction', 'lambda:ListTags', 'lambda:TagResource',
     'lambda:UntagResource', 'lambda:GetPolicy', 'lambda:RemovePermission', 'lambda:AddPermission',
-    'apigateway:GET', 'apigateway:POST', 'apigateway:PATCH', 'apigateway:DELETE']);
+    'apigateway:GET', 'apigateway:POST', 'apigateway:PATCH', 'apigateway:DELETE', 'apigateway:TagResource']);
   assert.deepEqual(allowed['iam:PassRole'].Resource, role.attr('Arn'));
   assert.deepEqual(allowed['iam:PassRole'].Condition, {StringEquals: {'iam:PassedToService': 'lambda.amazonaws.com'}});
   assert.deepEqual(allowed['s3:GetObject'].Resource, {'Fn::Join': ['', [single('AWS::S3::Bucket').attr('Arn'), '/*.zip']]});
   assert.deepEqual(allowed['lambda:AddPermission'].Condition, {StringEquals: {'lambda:Principal': 'apigateway.amazonaws.com'}});
+  // Run #5 failed on the collection ARN. Keep tagging separate from the broader CRUD paths.
+  assert.deepEqual(allowed['apigateway:TagResource'], {
+    Effect: 'Allow', Action: 'apigateway:TagResource',
+    Resource: {'Fn::Join': ['', ['arn:', {Ref: 'AWS::Partition'}, ':apigateway:us-east-2::/apis/', api.ref, '/stages']]},
+  });
   for (const [action, policy] of Object.entries(allowed)) {
     if (action.startsWith('lambda:')) assert.deepEqual(policy.Resource['Fn::Join'][1], [
       'arn:aws:lambda:us-east-2:', {Ref: 'AWS::AccountId'}, ':function:telltail-staging-web',
