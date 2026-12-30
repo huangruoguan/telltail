@@ -1,0 +1,193 @@
+import {createServer} from 'node:http';
+import {readFileSync, mkdirSync} from 'node:fs';
+import {randomBytes} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {sessions, googleLogin, vault, requireThat, RequestError} from './auth.mjs';
+import {accounts, change, snapshot} from './diary.mjs';
+import {example} from './sample.mjs';
+import {ringStaging,ringRealm} from './ring-staging.mjs';
+
+const assets = new Map([
+  ['/','text/html'], ['/app.js','text/javascript'], ['/client.js','text/javascript'],
+  ['/styles.css','text/css'], ['/sw.js','text/javascript'], ['/manifest.webmanifest','application/manifest+json'],
+  ['/assets/icons.svg','image/svg+xml'],['/assets/tuanzi.svg','image/svg+xml'],
+  ...[180,192,512].map(size => ['/assets/icon-'+size+'.png','image/png'])
+]);
+export const isPublicAsset=path=>assets.has(path);
+function cookies(req) {
+  return Object.fromEntries((req.headers.cookie || '').split(/; */).map(v => v.split('=')));
+}
+async function readBody(req,type,limit=8192) {
+  requireThat(req.headers['content-type']?.split(';')[0].trim().toLowerCase() === type,415);
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    requireThat(bytes <= limit,413);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+async function payload(req) {
+  const raw=await readBody(req,'application/json');
+  try {return JSON.parse(raw)} catch {throw new RequestError(400,'Invalid JSON.')}
+}
+
+export function createApp({db,origin,secret,clientID,clientSecret,demo=false,googleRequest,clock=Date.now,ringConfig,continuation}) {
+  const site = new URL(origin);
+  const secure = site.protocol === 'https:';
+  const loopback = ['localhost','127.0.0.1'].includes(site.hostname);
+  if (site.origin !== origin || (!secure && !loopback) || (demo && !loopback)) throw new Error('Invalid public origin');
+  if (ringConfig && (demo || !secure)) throw new Error('Ring staging requires HTTPS and Google sign-in.');
+  if (demo && (clientID || clientSecret)) throw new Error('Keep demo and real logins separate');
+  if (!demo && (!clientID || !clientSecret)) throw new Error('Google OAuth client ID and secret required.');
+  const cookieName = secure ? '__Host-telltail' : 'telltail';
+  const flowName = cookieName + '-signin';
+  const linkName = cookieName + '-ring';
+  const cookie = (name,value,ttl) => name+'='+value+'; Path=/; Max-Age='+ttl+'; HttpOnly; SameSite=Lax'+(secure?'; Secure':'');
+  const crypto = vault(secret);
+  const diaries = accounts(db,crypto);
+  const logins = sessions(db,ringConfig ? ringRealm(ringConfig) : '');
+  const ring=ringConfig && ringStaging({db,diaries,crypto,clock,config:ringConfig,continuation});
+  const google = demo ? null : googleLogin({clientID,clientSecret,origin,allowedEmail:ringConfig?.ownerEmail,
+    flow:continuation?.google,clock},googleRequest);
+  const server=createServer({maxHeaderSize:16384,requestTimeout:15000},async (req,res) => {
+    const send = (status,data) => {
+      res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});
+      res.end(JSON.stringify(data));
+    };
+    const go = location => {res.writeHead(303,{Location:location});res.end()};
+    res.setHeader('Cache-Control','private, no-store');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('X-Frame-Options','DENY');
+    res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+    res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
+    if (secure) res.setHeader('Strict-Transport-Security','max-age=31536000');
+    try {
+      requireThat(req.headers.host === site.host,403);
+      const {pathname:path,searchParams:query,origin:target} = new URL(req.url,origin);
+      requireThat(target === origin,403);
+      const get = req.method==='GET';
+      const post = req.method==='POST';
+      // Only these two Ring server-to-server routes bypass browser CSRF checks.
+      if (ring && post && path==='/ring/token') {
+        const form=await readBody(req,'application/x-www-form-urlencoded');
+        await ring.token(new URLSearchParams(form.toString()));
+        return send(200,{ok:true});
+      }
+      if (ring && post && path==='/ring/webhook') {
+        ring.webhook(await readBody(req,'application/json',65536),req.headers['x-signature']);
+        return send(200,{ok:true});
+      }
+      if (ring && get && path==='/ring/link') {
+        const handle=ring.redirect(query);
+        res.setHeader('Set-Cookie',cookie(linkName,handle,600));
+        return go('/');
+      }
+      if (!get) requireThat(post && req.headers.origin===origin && req.headers['x-telltail']==='1',403);
+      const jar = cookies(req);
+      const sid = jar[cookieName];
+      if (get && assets.has(path)) {
+        const content = readFileSync(new URL('../web'+(path==='/'?'/index.html':path),import.meta.url));
+        res.writeHead(200,{'Content-Type':assets.get(path),'Cache-Control':'no-cache'});
+        return res.end(content);
+      }
+      if (get && path==='/auth/google' && google) {
+        const flow = google.begin();
+        res.setHeader('Set-Cookie',cookie(flowName,flow.cookie,600));
+        return go(flow.redirect);
+      }
+      if (get && path==='/auth/callback' && google) {
+        const clear = cookie(flowName,'',0);
+        res.setHeader('Set-Cookie',clear);
+        let sub;
+        try {sub = await google.finish(jar[flowName],query)}
+        catch {return go('/?signin=failed')}
+        logins.revoke(sid);
+        const next = logins.create(crypto.account(ring?ring.realm+':'+sub:sub),clock());
+        res.setHeader('Set-Cookie',[clear,cookie(cookieName,next,604800)]);
+        return go('/');
+      }
+      if (post && demo && path==='/auth/example') {
+        const owner = crypto.account(randomBytes(32).toString('hex'));
+        logins.revoke(sid);
+        diaries.save(owner,example(clock()),0);
+        res.setHeader('Set-Cookie',cookie(cookieName,logins.create(owner,clock()),604800));
+        return send(200,{ok:true});
+      }
+      if (post && path==='/auth/logout') {
+        logins.revoke(sid);
+        ring?.cancel(jar[linkName]);
+        res.setHeader('Set-Cookie',[cookie(cookieName,'',0),cookie(flowName,'',0),cookie(linkName,'',0)]);
+        return send(200,{ok:true});
+      }
+      const owner = logins.get(sid,clock());
+      if (get && path==='/api/v1/session') {
+        const result={signedIn:Boolean(owner),demo};
+        if(ring && jar[linkName]) result.linking=owner ? (ring.preview(jar[linkName])??{expired:true}) : true;
+        return send(200,result);
+      }
+      requireThat(owner,401,'Sign in to view your diary.');
+      if (ring && post && path==='/api/v1/ring/confirm') {
+        const body=await payload(req);
+        const result=await ring.confirm(owner,jar[linkName],body?.challenge,()=>logins.get(sid,clock())===owner);
+        res.setHeader('Set-Cookie',cookie(linkName,'',0));
+        return send(200,result);
+      }
+      if (ring && post && path==='/api/v1/ring/cancel') {
+        ring.cancel(jar[linkName]);
+        res.setHeader('Set-Cookie',cookie(linkName,'',0));
+        return send(200,{ok:true});
+      }
+      if (ring && post && path==='/api/v1/ring/refresh') {
+        await ring.refresh(owner);
+        return send(200,{ok:true});
+      }
+      requireThat(path==='/api/v1/diary',404,'Page not found.');
+      const body = post ? await payload(req) : undefined;
+      const {diary,revision} = diaries.read(owner);
+      const now = clock();
+      if (post) {
+        requireThat(body?.revision===revision,409,'The diary changed. Refresh before saving.');
+        change(diary,body.command,now);
+      }
+      // Receiving metadata cannot establish meal coverage or a missed meal.
+      const display=ring ? {...diary,trackingSince:null,watchers:[]} : diary;
+      const view = snapshot(display,revision+(post?1:0),query.get('day'),now,demo);
+      if(ring) view.ringTest=ring.status(owner,diary);
+      if (post) diaries.save(owner,diary,revision);
+      return send(200,view);
+    } catch (e) {
+      // Never print URLs, login query strings, tokens, cookies, or diary content.
+      if (e instanceof RequestError) return send(e.status,{error:e.message});
+      return send(500,{error:'Unable to complete this request.'});
+    }
+  });
+  if(ring) server.once('close',ring.close);
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.umask(0o077);
+  const demo = process.argv.includes('--demo');
+  const staging=process.argv.includes('--ring-staging');
+  if(staging && demo) throw new Error('Ring staging cannot be used with demo.');
+  const port = Number(process.env.PORT || 4173);
+  const origin = demo ? 'http://127.0.0.1:'+port : process.env.PUBLIC_ORIGIN;
+  if (!demo && ![origin,process.env.TELLTAIL_KEY,process.env.GOOGLE_CLIENT_ID,process.env.GOOGLE_CLIENT_SECRET].every(Boolean))
+    throw new Error('Missing account configuration. See README.md or run make demo for the isolated preview.');
+  const folder = new URL('../Local/',import.meta.url);
+  if (!demo) mkdirSync(folder,{recursive:true,mode:0o700});
+  const db = new DatabaseSync(demo ? ':memory:' : fileURLToPath(new URL(staging?'ring-staging.sqlite':'accounts.sqlite',folder)));
+  const options = demo ? {demo,secret:randomBytes(32).toString('base64')} : {
+    secret:process.env.TELLTAIL_KEY,clientID:process.env.GOOGLE_CLIENT_ID,clientSecret:process.env.GOOGLE_CLIENT_SECRET
+  };
+  if(staging) options.ringConfig={clientID:process.env.RING_CLIENT_ID,clientSecret:process.env.RING_CLIENT_SECRET,
+    hmacKey:process.env.RING_HMAC_KEY,ownerEmail:process.env.TELLTAIL_OWNER_GOOGLE_EMAIL};
+  createApp({db,origin,...options}).listen(port,'127.0.0.1',() => {
+    console.log('Telltail '+(demo?'sample diary':staging?'Ring staging (motion only)':'Google sign-in')+' at '+origin);
+  });
+}

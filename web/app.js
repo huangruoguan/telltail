@@ -1,0 +1,466 @@
+import {api} from './client.js';
+
+const app = document.querySelector('#app');
+const sheet = document.querySelector('#sheet');
+const toast = document.querySelector('#toast');
+const art = '<img class="art" src="/assets/tuanzi.svg" alt="">';
+const logo = '<span class="logo"><img src="/assets/icon-180.png" alt="">Telltail</span>';
+const icon = (name, size=20) => '<svg width="'+size+'" height="'+size+'" aria-hidden="true"><use href="/assets/icons.svg#'+name+'"></use></svg>';
+const safe = text => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const button = (action,label,cls='',attrs='') => '<button type="button" class="'+cls+'" data-action="'+action+'" '+attrs+'>'+label+'</button>';
+const square = (action, symbol, text, disabled=false) => button(action,icon(symbol,19),'square',
+  'aria-label="'+text+'" title="'+text+'" '+(disabled?'disabled':''));
+const photo = '<img class="avatar" src="/assets/icon-180.png" alt="">';
+const google = '<svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285f4" d="M22.6 12.3c0-.8-.07-1.5-.2-2.2H12v4.2h5.95a5 5 0 0 1-2.2 3.25v2.73h3.56c2.1-1.92 3.29-4.74 3.29-7.98Z"/><path fill="#34a853" d="M12 23c2.97 0 5.46-.98 7.31-2.72l-3.56-2.73c-1 .66-2.27 1.05-3.75 1.05-2.9 0-5.36-1.96-6.24-4.59H2.1v2.83A11 11 0 0 0 12 23Z"/><path fill="#fbbc05" d="M5.76 14.01a6.6 6.6 0 0 1 0-4.02V7.16H2.1a11 11 0 0 0 0 9.68Z"/><path fill="#ea4335" d="M12 5.4c1.62 0 3.07.55 4.21 1.65l3.15-3.15A10.55 10.55 0 0 0 12 1a11 11 0 0 0-9.9 6.16l3.66 2.83C6.64 7.36 9.1 5.4 12 5.4Z"/></svg>';
+
+const activities = {
+  EATING_DRY:['Dry food','wheat','amber'], EATING_WET:['Canned food','fish','peach'],
+  DRINKING:['Drinking water','droplet','blue'], INVESTIGATING:['Checking a bowl','eye','mint'],
+  SNIFFING:['Sniffing','paw-print','mint'], LICKING_EMPTY_BOWL:['Licking an empty bowl','utensils','peach'],
+  WAITING_FOR_FOOD:['Waiting for food','clock-3','violet'], PASSING_BY:['Passing by','paw-print','mint'],
+  OTHER:['Feeding area visit','paw-print','muted']
+};
+const meals = {
+  breakfast:['Breakfast','sunrise','peach'], lunch:['Lunch','sun','amber']
+};
+const tabs = {overview:['Overview','house'],diary:['Diary','book-open'],settings:['Settings','settings']};
+const ringLink = '<a class="text-btn ring-link" href="https://ring.com/" target="_blank" rel="noopener noreferrer">Open Ring '+icon('arrow-up-right',16)+'</a>';
+const mealLabel = m => m.ate ? 'Ate' : 'Hasn’t eaten';
+const showVerdict = m => m.ate || (m.started && m.monitored && !m.gap && !m.pending);
+const verdict = m => showVerdict(m) ? '<span class="status '+(m.ate?'ate':m.due?'missed':'')+'">'+
+  (m.ate?icon('circle-check',15):'')+mealLabel(m)+'</span>' : '<span></span>';
+const filters = {all:'All visits',food:'Food',water:'Water',other:'Other'};
+let state, section='overview', filter='all', turn=0, timeout, lockTimer, pending=false;
+const shape = ([,ico,bg]) => '<span class="shape '+bg+'">'+icon(ico,23)+'</span>';
+const pretty = (day, weekday='long') => new Date(day+'T12:00:00Z').toLocaleDateString('en-US',
+  {month:'short', day:'numeric',year:'numeric',weekday,timeZone:'UTC'});
+const dateOf = t => {
+  const formatter = new Intl.DateTimeFormat('en-US',{timeZone:state.timeZone,year:'numeric',month:'2-digit',day:'2-digit'});
+  const p = Object.fromEntries(formatter.formatToParts(new Date(t)).map(part=>[part.type,part.value]));
+  return [p.year,p.month,p.day].join('-');
+};
+const clock = t => new Date(t).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:state.timeZone});
+const mm = n => String(n).padStart(2,'0');
+const inputTime = m => mm(Math.floor(m/60))+':'+mm(m%60);
+const minutes = t => Number(t.split(':')[0])*60+Number(t.split(':')[1]);
+function rangeLabel(from,to) {
+  const start=from.replace(':00',''), end=to.replace(':00','');
+  return (start.slice(-2)===end.slice(-2)?start.slice(0,-3):start)+'–'+end;
+}
+const windowLabel=m=>rangeLabel(clock(m.opens),clock(m.monitoringEnds));
+const periodLabel=n=>n%60?n+' min':n===60?'1 hour':(n/60)+' hours';
+const duration = seconds => {
+  const n = Math.round(seconds);
+  return n>=60 ? Math.floor(n/60)+'m'+(n%60?' '+n%60+'s':'') : n+'s';
+};
+function notify(message) {
+  clearTimeout(timeout);
+  toast.textContent = message;
+  timeout = setTimeout(() => toast.textContent='',3500);
+}
+function clearView() {
+  turn++;
+  clearTimeout(lockTimer);
+  state=null;
+  sheet.close();
+  sheet.replaceChildren();
+  app.replaceChildren();
+  toast.textContent='';
+  section='overview';filter='all';
+}
+function lockLater() {
+  clearTimeout(lockTimer);
+  if (state) lockTimer=setTimeout(() => {clearView();reconnect('Diary locked','Reconnect to continue.');},15*60000);
+}
+function reconnect(title,copy) {
+  app.innerHTML='<main class="reconnect">'+logo+'<h1>'+title+'</h1><p>'+copy+'</p>'+button('retry','Reconnect','primary')+'</main>';
+}
+function login(demo, failed, linking) {
+  app.innerHTML = '<main class="welcome"><section class="welcome-card"><div class="welcome-art">'+
+    art+'</div><div class="welcome-content">'+logo+
+    (linking?'<h1>Connect Ring</h1><p>Sign in with the Google account you chose for Telltail. You’ll review both accounts before connecting.</p>':
+      '<h1>A closer look at<br>mealtime.</h1><p>See when your cat eats dry food after each PETKIT serving.</p>')+
+    (failed?'<p class="error">Sign-in didn’t finish. Please try again.</p>':'')+
+    (demo ? button('demo','Open sample diary '+icon('arrow-right'),'primary wide')+
+      '<p class="hint">'+icon('shield-check',16)+' Local preview · Sample data only</p>' :
+      '<a class="google wide" href="/auth/google">'+google+'Continue with Google</a>'+
+      '<p class="hint">'+icon('lock-keyhole',15)+' Your diary is private to your Google account.</p>')+
+    '</div></section></main>';
+}
+function nav() {
+  return '<nav aria-label="Main">'+Object.entries(tabs).map(([key,[name,symbol]]) =>
+    button('tab:'+key,icon(symbol,19)+name,key===section?'selected':'',key===section?'aria-current="page"':'')).join('')+'</nav>';
+}
+function top() {
+  return '<header><div class="bar">'+button('tab:overview',logo,'brand')+nav()+
+    '<div class="account">'+(state.demo?'<span class="sample">Sample diary</span>':'')+
+    button('account',icon('user-round',21),'account-btn','aria-label="Account"')+'</div></div></header>';
+}
+function datePicker() {
+  return '<div class="date-control">'+square('previous','chevron-left','Previous day')+
+    button('calendar',icon('calendar-days',18)+'<span>'+(state.day===state.today?'Today':pretty(state.day,'short'))+'</span>','date')+
+    square('next','chevron-right','Next day',state.day>=state.today)+'</div>';
+}
+function mealRow(m) {
+  const [title] = meals[m.id];
+  return button('meal:'+m.id,shape(meals[m.id])+
+    '<span class="meal-label"><b>'+title+'</b><small>Dry food</small></span>'+
+    '<span class="meal-time">'+windowLabel(m)+'</span>'+verdict(m)+icon('chevron-right',17),'meal-row');
+}
+function mealNotices() {
+  if(state.ringTest) return button('camera',icon('video',22)+
+    '<span><b>Ring connection test</b><small>'+safe(ringStatus())+
+    ' Video analysis and meal alerts are off.</small></span>'+icon('chevron-right',17),'notice');
+  const gaps=state.meals.filter(m=>m.gap);
+  const warning=gaps.length?'<div class="notice gap">'+icon('cloud-off',22)+
+    '<span><b>Monitoring interrupted</b><small>Part of the '+gaps.map(m=>meals[m.id][0].toLowerCase()).join(' and ')+
+    ' window was unavailable. The diary may have missed a visit.</small></span></div>':'';
+  if(!state.selectedCamera) return '<div class="notice gap">'+icon('cloud-off',22)+
+    '<span><b>Monitoring off</b><small>No feeding camera is connected.</small></span></div>';
+  const alerts=state.meals.filter(m=>m.alert && !m.gap && !m.pending);
+  return warning+alerts.map(m=>button('meal:'+m.id,icon('bell',21)+'<span><b>'+meals[m.id][0]+
+    ' · Hasn’t eaten</b><small>No eating detected at the PETKIT tray by '+clock(m.deadline)+'.'+
+    (Date.parse(m.monitoringEnds)<Date.parse(m.deadline)?' Monitoring ended at '+clock(m.monitoringEnds)+'.':
+     !m.monitoringEnded?' Monitoring continues until '+clock(m.monitoringEnds)+'.':'')+
+    '</small></span>'+icon('chevron-right',17),'notice')).join('');
+}
+function overview() {
+  const visits = state.visits.filter(v=>dateOf(v.start)===state.day);
+  const count = state.meals.filter(m=>m.ate).length;
+  const segments = state.meals.map(m=>'<i class="'+(m.ate?'filled':'')+'"></i>').join('');
+  return '<div class="headline"><h1>'+safe(state.name)+'’s day</h1><div class="actions">'+datePicker()+'</div></div>'+
+    '<div class="summary"><section class="banner">'+art+'<div class="score"><h2>Meals observed</h2>'+
+    '<div class="score-number"><strong>'+count+'</strong> of '+state.meals.length+'</div><div class="segments">'+segments+'</div>'+
+    '<div class="food-source">'+icon('wheat',19)+'PETKIT · Dry food</div></div></section>'+
+    '<section class="panel schedule"><div class="panel-heading"><h2>Meal windows</h2>'+
+    button('connection',icon('clock-3',17)+'Deadlines','text-btn')+'</div>'+
+    state.meals.map(mealRow).join('')+'</section></div>'+mealNotices()+
+    '<section><div class="section-heading"><h2>Mealtime visits <span class="count">'+visits.length+'</span></h2>'+
+    button('tab:diary','View diary '+icon('arrow-right',17),'text-btn')+'</div>'+list(visits)+'</section>';
+}
+function row(v) {
+  const a=activities[v.activity]||activities.OTHER;
+  const length=(Date.parse(v.end)-Date.parse(v.start))/1000;
+  return '<article class="visit-row">'+shape(a)+'<span class="entry-title"><b>'+a[0]+'</b><small>'+clock(v.start)+'</small></span>'+
+    '<span class="entry-copy">'+safe(v.summary)+'</span><span class="duration">'+icon('clock-3',15)+duration(length)+'</span></article>';
+}
+function list(visits) {
+  return visits.length ? '<div class="panel list">'+visits.map(row).join('')+'</div>' :
+    '<div class="panel empty">'+icon('paw-print',34)+'<b>No visits recorded</b><p>Visits appear during breakfast and lunch windows.</p></div>';
+}
+function journal() {
+  const entries = state.visits.filter(v=>filter==='all'||
+    (v.activity.startsWith('EATING_')?'food':v.activity==='DRINKING'?'water':'other')===filter);
+  const groups = new Map();
+  for (const v of entries) {
+    const key=dateOf(v.start);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(v);
+  }
+  return '<div class="headline"><h1>Visit diary</h1></div>'+
+    '<p class="diary-note">The diary covers visits during meal monitoring, including any water breaks seen then.</p>'+
+    '<div class="filters">'+Object.entries(filters).map(([key,name])=>button('filter:'+key,name,
+      key===filter?'selected':'','aria-pressed="'+(filter===key)+'"')).join('')+'</div>'+
+    ([...groups].map(([day,visits])=>'<div class="section-heading"><h2>'+pretty(day)+'</h2>'+
+      button('day:'+day,'Day view '+icon('arrow-right',17),'text-btn')+'</div>'+list(visits)).join('')||list([]));
+}
+function setting(action,symbol,title,desc) {
+  return button(action,icon(symbol,23)+'<span><b>'+title+'</b><small>'+safe(desc)+'</small></span>'+icon('chevron-right',17),'setting');
+}
+function ringStatus() {
+  const test=state.ringTest;
+  if(!test.linked) return 'Start from the Test page in Ring’s developer console.';
+  if(!state.cameras.length) return 'No compatible camera is shared.';
+  if(!state.selectedCamera) return 'Select your feeding camera.';
+  if(!test.lastMotion) return 'Waiting for motion during a meal window.';
+  return 'Last motion during a meal window · '+(dateOf(test.lastMotion)===state.today?'Today':'Yesterday')+
+    ' at '+clock(test.lastMotion)+'.';
+}
+function linkReview(link) {
+  if(link.expired) return modal('Connection expired','<p>Start again from Ring to link this account.</p>'+
+    button('cancelRing','Dismiss','secondary wide'));
+  modal('Connect Ring?','<p>Connect the Ring account <b>'+safe(link.ringEmail)+'</b> to the Telltail diary for <b>'+
+    safe(link.googleEmail)+'</b>?</p><p>Only continue if you started this request. This test checks motion during your meal windows. Video, audio and GPT analysis are off.</p>'+
+    button('confirmRing:'+link.challenge,'Connect Ring','primary wide')+button('cancelRing','Cancel','secondary wide'));
+}
+async function ringAction(action,challenge) {
+  pending=true;
+  const id=turn;
+  try {
+    const result=await (action==='confirmRing'?api.confirmRing(challenge):action==='cancelRing'?api.cancelRing():api.refreshRing());
+    if(id!==turn) return;
+    const diary=await api.read();
+    if(id!==turn) return;
+    state=diary;
+    sheet.close();
+    section='settings';
+    draw();
+    if(action==='confirmRing') modal('Ring connected','<p>'+safe(result.ringEmail)+' is connected to the diary for '+
+      safe(result.googleEmail)+'. '+(result.retryDiscovery?'Camera discovery failed. Refresh the shared cameras to retry.':
+      'Select a camera to test motion delivery.')+'</p>'+button('camera','Choose feeding camera','primary wide'));
+    if(action==='refreshRing') cameraPicker();
+    broadcast?.postMessage('update');
+  } finally {pending=false}
+}
+function cameraPicker() {
+  const test=state.ringTest;
+  const manage=test?.linked?'<p><a class="text-btn" href="https://account.ring.com/account/integrations" target="_blank" rel="noopener noreferrer">Manage access in Ring '+icon('arrow-up-right',16)+'</a></p>'+
+    button('refreshRing','Refresh shared cameras','secondary wide'):'';
+  if(test && !state.cameras.length) return modal('Feeding camera','<p>'+safe(ringStatus())+'</p>'+manage);
+  if (!state.cameras.length) return modal('Feeding camera','<p>No Ring account is linked. Camera access and automatic alerts are not enabled on this server.</p>');
+  const options = state.cameras.map(c=>'<label class="camera"><input type="radio" name="device" value="'+safe(c.id)+'" '+
+    (c.id===state.selectedCamera?'checked':'')+'>'+icon('video')+safe(c.name)+'</label>').join('');
+  modal('Feeding camera','<p>'+(test?safe(ringStatus())+' This test only checks motion.':
+    'These are sample cameras. Choose one camera for meal monitoring. Events from other cameras are ignored.')+'</p>'+
+    '<form data-form="camera">'+options+'<label class="camera"><input type="radio" name="device" value="" '+
+    (state.selectedCamera?'':'checked')+'>'+icon('cloud-off')+'None</label>'+submit('Save selection')+'</form>'+manage);
+}
+function settings() {
+  const selected = state.cameras.find(c=>c.id===state.selectedCamera);
+  return '<div class="headline"><h1>Settings</h1></div><div class="settings"><section class="panel"><div class="pet">'+photo+
+    '<div><h2>'+safe(state.name)+'</h2><small>Meal diary</small></div></div>'+
+    setting('preferences','sliders-horizontal','Profile and schedule',
+      'Monitoring · '+periodLabel(state.schedule.monitoring)+'  /  Grace · '+periodLabel(state.schedule.grace))+
+    setting('camera','video','Feeding camera',(state.demo?'Sample · ':'')+(selected?.name || 'None selected'))+
+    '<div class="ring-shortcut">'+ringLink+'</div>'+
+    setting('connection','bell','Meal checks and alerts','View deadlines · Push alerts off')+'</section><section class="panel">'+
+    setting('account','shield-check','Account and privacy',state.demo?'Temporary preview':'Signed in with Google')+
+    setting('install','square-plus','Add to Home Screen',localOnly?'Preview on this computer only':'Quick access on your iPhone')+
+    setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section></div>';
+}
+function draw(interactive=true) {
+  app.innerHTML=top()+'<main class="content">'+({overview,diary:journal,settings}[section]())+'</main>';
+  if (interactive) lockLater();
+}
+function modal(title,body) {
+  sheet.innerHTML='<div class="sheet-inner"><div class="sheet-head"><h2 id="sheetTitle">'+safe(title)+'</h2>'+
+    square('close','x','Close')+'</div>'+body+'<p id="error" role="alert"></p></div>';
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop=0;
+}
+const input = (title,name,type,value,attrs='') => '<label>'+title+'<input name="'+name+'" type="'+type+
+  '" value="'+safe(value)+'" required '+attrs+'></label>';
+const dayInput = day => input('Date','day','date',day,'min="2000-01-01" max="'+state.today+'"');
+const submit = text => '<button type="submit" class="primary wide">'+text+'</button>';
+const periodField=(name,title,hint,value)=>'<label class="period"><span>'+title+
+  '<small id="'+name+'Hint">'+hint+'</small></span><span class="minute-field">'+
+  '<input type="number" name="'+name+'" aria-label="'+title+'" aria-describedby="'+name+'Hint" '+
+  'min="1" max="1440" step="1" inputmode="numeric" required value="'+safe(value)+'"><span>min</span></span></label>';
+
+function schedulePreview(form) {
+  const p=form.querySelector('.schedule-preview');
+  const data=Object.fromEntries(new FormData(form));
+  const monitor=Number(data.monitoring), grace=Number(data.grace);
+  const times=[minutes(data.breakfast),minutes(data.lunch)];
+  if(![monitor,grace].every(n=>Number.isInteger(n) && n>0) || !times.every(Number.isFinite) ||
+      times[0]+monitor>times[1] || times[1]+Math.max(monitor,grace)>1440) {
+    p.replaceChildren();
+    return;
+  }
+  const wallClock=n=>new Date(n*60000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:'UTC'});
+  const rows=times.map((start,i)=>'<tr><th scope="row">'+(i?'Lunch':'Breakfast')+'</th>'+
+    '<td>'+rangeLabel(wallClock(start),wallClock(start+monitor))+'</td><td>'+wallClock(start+grace)+'</td></tr>');
+  p.innerHTML='<table aria-label="Daily schedule preview"><thead><tr><th>Meal</th><th>Monitoring</th><th>Alert at</th></tr></thead>'+
+    '<tbody>'+rows.join('')+'</tbody></table>'+
+    (monitor===grace?'':'<small>'+(monitor>grace?
+      'Monitoring continues after the alert. Eating later in the window clears it.':
+      'Monitoring ends before the alert. No extra video is analyzed while waiting.')+'</small>');
+}
+function preferences() {
+  const s=state.schedule;
+  const zones=[...new Set([state.timeZone,Intl.DateTimeFormat().resolvedOptions().timeZone,'UTC',...Intl.supportedValuesOf('timeZone')])];
+  modal('Profile & schedule','<form data-form="preferences">'+input('Cat’s name','name','text',state.name,'maxlength="36"')+
+    '<label>Home time zone<select name="timeZone">'+zones.map(z=>'<option>'+safe(z)+'</option>').join('')+'</select></label>'+
+    '<div class="pair">'+input('Breakfast','breakfast','time',inputTime(s.breakfast))+input('Lunch','lunch','time',inputTime(s.lunch))+'</div>'+
+    '<div class="periods">'+
+    periodField('monitoring','Monitoring period','How long GPT checks motion after dispensing.',s.monitoring)+
+    periodField('grace','Grace period','How long to wait after dispensing before flagging a missed meal.',s.grace)+'</div>'+
+    '<div class="schedule-preview" aria-live="polite"></div>'+
+    '<small class="schedule-note">Longer monitoring can increase GPT costs. Changing the schedule recalculates past meals.</small>'+
+    submit('Save changes')+'</form>');
+  const form=sheet.querySelector('form');
+  form.addEventListener('input',()=>schedulePreview(form));
+  schedulePreview(form);
+}
+function mealDetail(id) {
+  const m = state.meals.find(item=>item.id===id);
+  const related=state.visits.filter(v=>Date.parse(v.start)<Date.parse(m.monitoringEnds) && Date.parse(v.end)>Date.parse(m.opens));
+  const bowl='PETKIT tray';
+  const reason=m.basis==='headDown'?'She spent at least '+state.headDownRule.seconds+
+    ' seconds with her head down at the '+bowl+' within '+state.headDownRule.windowSeconds+' seconds. Pauses were excluded.':
+    m.ate?'Repeated food intake was visible at the '+bowl+'.':
+    !m.started?'This meal window starts at '+clock(m.opens)+'.':
+    !m.monitored?'Monitoring was off when this meal window started.':
+    m.gap?'The diary may have missed a visit.':
+    m.pending?'Monitoring is still in progress.':
+    'No eating detected during this window.';
+  modal(meals[id][0],'<div class="meal-detail"><strong>'+activities[m.food][0]+'</strong>'+verdict(m)+'</div>'+
+    '<p>'+pretty(state.day,'short')+' · Monitoring '+windowLabel(m)+'<br>Missed-meal check at '+clock(m.deadline)+'</p><p>'+reason+'</p>'+
+    (m.gap?'<p>Monitoring was interrupted during this window.</p>':'')+
+    (related.length?list(related):''));
+}
+const localOnly=['127.0.0.1','localhost'].includes(location.hostname);
+function alertDetails() {
+  const rule=state.headDownRule;
+  const rows=state.meals.map(m=>'<li><div><b>'+meals[m.id][0]+'</b><small>Monitoring '+windowLabel(m)+'</small></div>'+
+    '<span>Alert at '+clock(m.deadline)+'</span></li>').join('');
+  modal('Meal checks and alerts','<p>'+pretty(state.day,'short')+' · '+safe(state.timeZone)+'</p>'+
+    '<ul class="deadlines">'+rows+'</ul><p>After each serving, GPT checks motion for '+periodLabel(state.schedule.monitoring)+
+    '. The missed-meal check is due '+periodLabel(state.schedule.grace)+' after dispensing.</p>'+
+    '<p>“Ate” counts repeated bites at the PETKIT tray during the meal window.'+
+    (rule?' It also counts '+rule.seconds+' seconds with her head down in that bowl within '+rule.windowSeconds+
+      ' seconds of one visit. She can look up between dips. Pauses and drinking don’t count.':'')+'</p>'+
+    '<p>“Hasn’t eaten” means no eating was detected. The camera can miss a meal.</p>'+
+    (state.ringTest?'<p>During the Ring connection test, video analysis, meal verdicts and push alerts are off.</p>':
+      '<p>Push alerts are off. This diary shows meal status when you open it. Ring and GPT are not connected.</p>')+
+    button('preferences','Edit schedule','secondary wide'));
+}
+function failure(e) {
+  if (e.status===401 || e.status===409) {
+    clearView(); reconnect(e.status===401?'Session expired':'Diary updated',e.message);
+  } else {
+    const text=e.status?e.message:'Couldn’t reach Telltail. Check your connection and try again.';
+    if (sheet.open) document.querySelector('#error').textContent=text;
+    else notify(text);
+  }
+}
+async function boot() {
+  clearView();
+  const id=turn;
+  try {
+    const session=await api.session();
+    if(id!==turn) return;
+    const failed=location.search.includes('signin=failed');
+    history.replaceState({},'','/');
+    if (!session.signedIn) login(session.demo,failed,session.linking);
+    else {
+      const diary=await api.read();
+      if(id!==turn) return;
+      state=diary;
+      draw();
+      if(session.linking) linkReview(session.linking);
+    }
+  } catch {
+    if(id===turn) reconnect('You’re offline','Connect to load your private diary.');
+  } finally { app.removeAttribute('aria-busy'); }
+}
+async function read(day) {
+  const id=++turn, diary=await api.read(day);
+  if(id!==turn) return;
+  sheet.close();
+  state=diary;
+  section='overview';
+  draw();
+}
+async function update(command) {
+  if (pending) return;
+  pending=true;
+  const id=turn;
+  try {
+    const result=await api.settings(command.action==='preferences'?null:state.day,state.revision,command);
+    if (id!==turn) return;
+    state=result;
+    sheet.close();
+    draw();
+    notify('Settings saved');
+    broadcast?.postMessage('update');
+  } finally {pending=false}
+}
+const broadcast = 'BroadcastChannel' in window ? new BroadcastChannel('telltail-session') : null;
+if (broadcast) broadcast.onmessage = () => boot();
+async function act(action) {
+  const [kind,arg]=action.split(':');
+  switch(kind) {
+    case 'confirmRing':case 'cancelRing':case 'refreshRing':return ringAction(kind,arg);
+    case 'retry': return boot();
+    case 'demo': await api.demo(); broadcast?.postMessage('login'); return boot();
+    case 'close': return sheet.close();
+    case 'tab': section=arg;filter='all'; draw(); window.scrollTo(0,0); break;
+    case 'filter': filter=arg;draw();break;
+    case 'day': return read(arg);
+    case 'previous': case 'next': {
+      const day=new Date(state.day);
+      day.setUTCDate(day.getUTCDate()+(kind==='next'?1:-1));
+      return read(day.toISOString().slice(0,10));
+    }
+    case 'calendar': return modal('Choose a day','<form data-form="calendar">'+dayInput(state.day)+submit('View day')+'</form>'+
+      button('day:'+state.today,'Go to today','text-btn'));
+    case 'preferences': return preferences();
+    case 'meal': return mealDetail(arg);
+    case 'install':return modal('Add to Home Screen',(localOnly?'<p>This address only works on the computer running Telltail. Your iPhone will need an HTTPS address it can reach.</p>':'')+
+      '<p>Once available, open Telltail in Safari on your iPhone. Tap Share, then Add to Home Screen and confirm.</p><p>Opening your diary requires a connection.</p>');
+    case 'camera':return cameraPicker();
+    case 'connection':return alertDetails();
+    case 'account':return modal('Account & privacy',state.demo?
+      '<p>This sample diary is temporary and separate from Google accounts. Use sample information only. Leaving starts a fresh diary next time.</p>'+button('logout','Leave sample diary','primary wide'):
+      '<p>Signed in with Google. Telltail stores your encrypted diary and account settings. Videos are never kept in the diary.</p>'+button('logout',icon('log-out',18)+'Sign out','primary wide'));
+    case 'logout':
+      await api.signOut();
+      broadcast?.postMessage('logout');
+      return boot();
+  }
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('[data-action]');
+  if (button && !pending) {
+    lockLater();
+    act(button.dataset.action).catch(failure);
+  }
+});
+sheet.addEventListener('click',e=>{if(e.target===sheet) sheet.close()});
+sheet.addEventListener('close',()=>{ if(!sheet.open) sheet.replaceChildren() });
+sheet.addEventListener('submit',e=>{
+  e.preventDefault();
+  if(pending) return;
+  const form=e.target, action=form.dataset.form;
+  const data=Object.fromEntries(new FormData(form));
+  let command;
+  switch(action) {
+    case 'camera':command={action,device:data.device||null};break;
+    case 'calendar':read(data.day).catch(failure);return;
+    case 'preferences': {
+      const schedule={breakfast:minutes(data.breakfast),lunch:minutes(data.lunch),
+        monitoring:Number(data.monitoring),grace:Number(data.grace)};
+      command={action,name:data.name,timeZone:data.timeZone,schedule};
+      break;
+    }
+  }
+  update(command).catch(failure);
+});
+// Don't restore private markup from browser back/forward snapshots.
+window.addEventListener('pagehide',clearView);
+window.addEventListener('pageshow',e=>{if(e.persisted) boot()});
+// Recheck an open diary when a meal window or home date changes. Background
+// refreshes must never dismiss a form or extend the screen's inactivity timer.
+async function refresh(resuming=false) {
+  if(document.hidden || !state || pending) return;
+  const id=turn, current=state, today=dateOf(Date.now());
+  const isDue=current.meals.some(m=>
+    m.pending ||
+    (!m.started && Date.parse(m.opens)<=Date.now()) ||
+    (!m.monitoringEnded && (Date.parse(m.monitoringEnds)<=Date.now() || m.alert)) ||
+    (!m.due && Date.parse(m.deadline)<=Date.now()));
+  if(!resuming && !isDue && current.today===today && !current.ringTest?.linked) return;
+  try {
+    if(sheet.open) {
+      if(!resuming) return;
+      const s=await api.session();
+      if(id===turn && !s.signedIn) boot();
+      return;
+    }
+    const followToday=current.day===current.today && current.today!==today;
+    const diary=await api.read(followToday ? today : current.day);
+    if(id!==turn || current!==state || sheet.open || pending) return;
+    state=diary;
+    draw(false);
+  } catch (e) {
+    if(id!==turn || current!==state || pending) return;
+    if(e.status===401) return boot();
+    clearView();
+    reconnect('Unable to refresh','Reconnect to load your private diary.');
+  }
+}
+document.addEventListener('visibilitychange',()=>refresh(true));
+setInterval(()=>refresh(),30000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>notify('Offline mode unavailable.'));
+boot();

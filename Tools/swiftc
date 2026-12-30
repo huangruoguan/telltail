@@ -1,0 +1,13 @@
+#!/bin/bash
+# Some Command Line Tools upgrades leave a duplicate module map. Shadow it
+# only for this invocation, without changing the system toolchain.
+set -e
+mkdir -p .build
+maps="$(xcode-select -p)/usr/include/swift"
+flags=()
+if [ -f "$maps/module.modulemap" ] && grep -q "module SwiftBridging" "$maps/module.modulemap" && grep -q "module SwiftBridging" "$maps/bridging.modulemap"; then
+  touch .build/empty
+  printf '{"version":0,"roots":[{"type":"file","name":"%s/module.modulemap","external-contents":"%s/.build/empty"}]}\n' "$maps" "$PWD" > .build/modules.json
+  flags=(-vfsoverlay "$PWD/.build/modules.json")
+fi
+exec /usr/bin/swiftc "${flags[@]}" -module-cache-path .build/cache -parse-as-library "$@"

@@ -1,0 +1,7 @@
+#!/bin/zsh -f
+# Preserve the original one-clip command, even when a key is already available.
+if (( $# > 1 )); then
+    print -u2 'Usage: Tools/test-water [--check | --live]'
+    exit 2
+fi
+exec "${0:A:h}/test-meals" "${1:---check}" water

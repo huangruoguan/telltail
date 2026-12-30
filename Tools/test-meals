@@ -1,0 +1,75 @@
+#!/bin/zsh -f
+# Run from a private Terminal window. Never pass a key as an argument.
+emulate -LR zsh
+set -eu
+unset NODE_DEBUG NODE_DEBUG_NATIVE NODE_OPTIONS
+mode=${1:---check}
+if (( $# )); then shift; fi
+sound=--silent
+if [[ ${1:-} == --audio ]]; then
+    sound=--audio
+    shift
+fi
+selection=${1-all}
+if (( $# > 2 )) || [[ $mode != --check && $mode != --live ]] ||
+    [[ $selection != (all|all-four|breakfast|lunch|dinner|water) ]]; then
+    print -u2 'Usage: Tools/test-meals [--check | --live] [--audio] [breakfast | lunch | dinner | water | all | all-four] [Ring export]'
+    exit 2
+fi
+clip=()
+if (( $# == 2 )); then
+    if [[ $selection == (all|all-four) || ! -f "$2" || ! -r "$2" || ${2:t} != RingVideo_????????_??????.mp4 ]]; then
+        print -u2 'Select one meal or water and one readable RingVideo_YYYYMMDD_HHMMSS.mp4 file.'
+        exit 2
+    fi
+    clip=("${2:a}")
+fi
+cd "${0:A:h:h}"
+# Terminal can have a different PATH from the app that launched the preview.
+# Check the runtime and build the video helper before asking for credentials.
+node_bin=''
+for candidate in "${commands[node]:-}" \
+    /Applications/ChatGPT.app/Contents/Resources/node \
+    "$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node"; do
+    [[ -x "$candidate" ]] || continue
+    if (unset OPENAI_API_KEY_TELLTAIL_LOCAL
+        "$candidate" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)') >/dev/null 2>&1; then
+        node_bin=$candidate
+        break
+    fi
+done
+if [[ -z "$node_bin" ]]; then
+    print -u2 'Node.js 24 or newer is required. No compatible runtime found. No upload.'
+    exit 1
+fi
+if [[ ! -x .build/calibration-clip || Tools/CalibrationClip.swift -nt .build/calibration-clip ]]; then
+    (unset OPENAI_API_KEY_TELLTAIL_LOCAL
+     Tools/swiftc Tools/CalibrationClip.swift -o .build/calibration-clip)
+fi
+if [[ $mode == --live ]]; then
+    if [[ $selection == (dinner|water) ]]; then
+        print "Skipping $selection. Only dry food windows are enabled. No upload."
+        exit 0
+    elif [[ $selection == (all|all-four) ]]; then
+        print 'Two paid OpenAI analyses, breakfast and lunch only. Dinner and water skipped.'
+    else
+        print "One paid OpenAI analysis of the $selection clip."
+    fi
+    if [[ $sound == --audio ]]; then
+        print 'Includes camera audio, which may contain household conversations.'
+    else
+        print 'Silent video only.'
+    fi
+    if [[ -z ${OPENAI_API_KEY_TELLTAIL_LOCAL:-} ]]; then
+        if ! [[ -t 0 && -t 2 ]]; then
+            print -u2 'OPENAI_API_KEY_TELLTAIL_LOCAL is unavailable. No upload.'
+            exit 2
+        fi
+        read -rs 'OPENAI_API_KEY_TELLTAIL_LOCAL?Paste the Telltail key (hidden) and press Return, or press Control-C to cancel: '
+        print -u2
+        export OPENAI_API_KEY_TELLTAIL_LOCAL
+    fi
+else
+    unset OPENAI_API_KEY_TELLTAIL_LOCAL
+fi
+exec "$node_bin" Tools/test-meals.mjs "$mode" "$sound" "$selection" "${clip[@]}"

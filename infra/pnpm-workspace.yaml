@@ -1,0 +1,2 @@
+storeDir: .build/pnpm-store
+ignoreScripts: true

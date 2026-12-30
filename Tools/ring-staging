@@ -1,0 +1,10 @@
+#!/bin/zsh -f
+emulate -LR zsh
+set -eu
+umask 077
+cd "${0:A:h:h}"
+mkdir -p Local
+if [[ ! -x Local/ring-staging || Tools/RingKeychain.swift -nt Local/ring-staging ]]; then
+    Tools/swiftc Tools/RingKeychain.swift -o Local/ring-staging
+fi
+exec ./Local/ring-staging "$@"

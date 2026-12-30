@@ -1,0 +1,111 @@
+import {
+  App, BootstraplessSynthesizer, CfnOutput, CliCredentialsStackSynthesizer, Duration, RemovalPolicy, Stack,
+  aws_apigatewayv2 as gateway, aws_apigatewayv2_integrations as integrations,
+  aws_dynamodb as dynamodb, aws_iam as iam, aws_lambda as lambda,
+  aws_logs as logs, aws_secretsmanager as secrets,
+} from 'aws-cdk-lib';
+import flags from 'aws-cdk-lib/recommended-feature-flags.json' with {type: 'json'};
+import {packageStaging} from '../Tools/package-staging.mjs';
+import {addDelivery, bucketPattern, functionName, region, service} from './delivery.mjs';
+
+export function createStaging(outdir) {
+  const app = new App({outdir, analyticsReporting: false, context: {
+    ...flags, '@aws-cdk/core:defaultCrossStackReferences': 'strong',
+  }});
+  const foundation = new FoundationStack(app, 'telltail-foundation', {
+    env: {region}, synthesizer: new BootstraplessSynthesizer(),
+  });
+  const stack = new StagingStack(app, service, {
+    env: {region}, synthesizer: new CliCredentialsStackSynthesizer({fileAssetsBucketName: bucketPattern}),
+  }, foundation);
+  return {app, foundation, stack};
+}
+
+class FoundationStack extends Stack {
+  constructor(scope, id, props) {
+    super(scope, id, props);
+
+    const api = new gateway.HttpApi(this, 'Api', {
+      apiName: service, createDefaultStage: false,
+    });
+    const state = new dynamodb.Table(this, 'State', {
+      partitionKey: {name: 'pk', type: dynamodb.AttributeType.STRING},
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+    // Leave the value unset until the callback URLs and OAuth clients are ready.
+    const config = new secrets.CfnSecret(this, 'Config', {
+      description: 'Telltail Ring staging, Google OAuth and pilot encryption key. Set separately.',
+    });
+    config.applyRemovalPolicy(RemovalPolicy.RETAIN);
+
+    const logGroup = new logs.LogGroup(this, 'Logs', {
+      logGroupName: '/aws/lambda/' + functionName,
+      retention: logs.RetentionDays.ONE_WEEK,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+    const role = new iam.Role(this, 'RuntimeRole', {
+      assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
+      inlinePolicies: {
+        TelltailPilot: new iam.PolicyDocument({statements: [
+          new iam.PolicyStatement({
+            actions: ['secretsmanager:GetSecretValue'], resources: [config.ref],
+          }),
+          new iam.PolicyStatement({
+            actions: ['dynamodb:UpdateItem'], resources: [state.tableArn],
+            conditions: {Null: {'dynamodb:LeadingKeys': 'false'},
+              'ForAllValues:StringEquals': {'dynamodb:LeadingKeys': ['staging-v1']}},
+          }),
+          new iam.PolicyStatement({
+            actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resources: [logGroup.logGroupArn],
+          }),
+        ]}),
+      },
+    });
+
+    addDelivery(this, api, role);
+    this.resources = {api, role, state, config, logGroup};
+    new CfnOutput(this, 'ConfigArn', {value: config.ref});
+  }
+}
+
+export class StagingStack extends Stack {
+  constructor(scope, id, props, foundation) {
+    super(scope, id, props);
+    const {api, role, state, config, logGroup} = foundation.resources;
+    const web = new lambda.Function(this, 'Web', {
+      functionName, role, logGroup,
+      runtime: lambda.Runtime.NODEJS_24_X,
+      architecture: lambda.Architecture.ARM_64,
+      handler: 'aws/index.handler',
+      code: lambda.Code.fromAsset(packageStaging()),
+      memorySize: 512,
+      timeout: Duration.seconds(27),
+      environment: {
+        PILOT_TABLE: state.tableName,
+        PILOT_SECRET: config.ref,
+        PILOT_ORIGIN: api.apiEndpoint,
+      },
+    });
+
+    const route = new gateway.HttpRoute(this, 'Proxy', {
+      httpApi: api, routeKey: gateway.HttpRouteKey.DEFAULT,
+      integration: new integrations.HttpLambdaIntegration('Receiver', web, {
+        payloadFormatVersion: gateway.PayloadFormatVersion.VERSION_2_0,
+        timeout: Duration.seconds(29),
+      }),
+    });
+    const stage = new gateway.HttpStage(this, 'Stage', {
+      httpApi: api, stageName: '$default', autoDeploy: true,
+      throttle: {rateLimit: 5, burstLimit: 20},
+    });
+    stage.node.addDependency(route);
+
+    for (const [name, path] of Object.entries({
+      StagingOrigin: '', TokenExchangeURL: '/ring/token', AccountLinkURL: '/ring/link',
+      WebhookURL: '/ring/webhook', AppHomepageURL: '/', GoogleRedirectURI: '/auth/callback',
+    })) {
+      new CfnOutput(this, name, {value: api.apiEndpoint + path});
+    }
+  }
+}
