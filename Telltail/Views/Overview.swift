@@ -28,8 +28,8 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                TuanziArt(icon: true).background(Color.mango, in: Circle()).frame(width: 36, height: 36)
-                Text("Telltail").font(.round(24,.heavy)).tracking(-0.7)
+                TuanziArt(icon: true).background(Color.iconBeige, in: Circle()).frame(width: 36, height: 36)
+                TelltailWordmark()
                 Spacer()
                 Button { panel = .add } label: {
                     Label("Add clip", systemImage: "plus").font(.round(15,.bold))

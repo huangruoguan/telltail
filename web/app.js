@@ -4,7 +4,7 @@ const app = document.querySelector('#app');
 const sheet = document.querySelector('#sheet');
 const toast = document.querySelector('#toast');
 const art = '<img class="art" src="/assets/tuanzi.svg" alt="">';
-const logo = '<span class="logo"><img src="/assets/icon-180.png" alt="">Telltail</span>';
+const logo = '<span class="logo" role="img" aria-label="Telltail"><img src="/assets/icon-180.png" alt=""><span>Telltai<span class="logo-tail">l</span></span></span>';
 const icon = (name, size=20) => '<svg width="'+size+'" height="'+size+'" aria-hidden="true"><use href="/assets/icons.svg#'+name+'"></use></svg>';
 const safe = text => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const button = (action,label,cls='',attrs='') => '<button type="button" class="'+cls+'" data-action="'+action+'" '+attrs+'>'+label+'</button>';
