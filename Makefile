@@ -34,7 +34,8 @@ preview: .build/preview
 	Tools/swiftc -D SNAPSHOT $^ -o $@
 
 mac: $(APP) Telltail/TelltailApp.swift
-	mkdir -p Local/Telltail.app/Contents/MacOS
+	mkdir -p Local/Telltail.app/Contents/MacOS Local/Telltail.app/Contents/Resources
+	cp Telltail/Assets.xcassets/*.imageset/*.png Telltail/Assets.xcassets/*.imageset/*.jpg Local/Telltail.app/Contents/Resources/
 	Tools/swiftc $^ -o Local/Telltail.app/Contents/MacOS/Telltail
 	cp Tools/MacInfo.plist Local/Telltail.app/Contents/Info.plist
 	codesign --force --sign - Local/Telltail.app

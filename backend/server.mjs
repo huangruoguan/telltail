@@ -11,7 +11,8 @@ import {ringStaging,ringRealm} from './ring-staging.mjs';
 const assets = new Map([
   ['/','text/html'], ['/app.js','text/javascript'], ['/client.js','text/javascript'],
   ['/styles.css','text/css'], ['/sw.js','text/javascript'], ['/manifest.webmanifest','application/manifest+json'],
-  ['/assets/icons.svg','image/svg+xml'],['/assets/tuanzi.svg','image/svg+xml'],
+  ['/assets/icons.svg','image/svg+xml'],
+  ...['portrait','wordmark','paper','mealtime','journal'].map(name => ['/assets/'+name+'.webp','image/webp']),
   ...[180,192,512].map(size => ['/assets/icon-'+size+'.png','image/png'])
 ]);
 export const isPublicAsset=path=>assets.has(path);

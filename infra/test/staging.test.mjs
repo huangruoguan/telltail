@@ -217,9 +217,9 @@ test('CDK stages one reproducible application ZIP, without local files or toolin
   assert.deepEqual(zips, ['asset.' + web.Code.S3Key]);
   const archive = join(outdir, zips[0]);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
-  assert.equal(new Set(entries).size, 25);
+  assert.equal(new Set(entries).size, 29);
   for (const path of entries) {
-    assert.match(path, /^(?:aws\/(?:index|staging)\.mjs|backend\/[a-z-]+\.mjs|web\/(?:assets\/)?[\w-]+\.(?:html|js|css|webmanifest|svg|png)|web\/assets\/LUCIDE-LICENSE)$/);
+    assert.match(path, /^(?:aws\/(?:index|staging)\.mjs|backend\/[a-z-]+\.mjs|web\/(?:assets\/)?[\w-]+\.(?:html|js|css|webmanifest|svg|png)|web\/assets\/(?:portrait|wordmark|paper|mealtime|journal)\.webp|web\/assets\/LUCIDE-LICENSE)$/);
   }
   assert.ok(entries.includes('aws/index.mjs'));
   assert.ok(entries.includes('web/index.html'));
@@ -249,4 +249,13 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
   assert.equal(page.statusCode, 200);
   assert.deepEqual(Buffer.from(page.body, page.isBase64Encoded ? 'base64' : 'utf8'),
     readFileSync(join(unpacked, 'web/index.html')));
+  for (const name of ['portrait', 'wordmark', 'paper', 'mealtime', 'journal']) {
+    const path = '/assets/' + name + '.webp';
+    const image = await send('GET', path);
+    assert.equal(image.statusCode, 200);
+    assert.equal(image.headers['content-type'], 'image/webp');
+    assert.equal(image.isBase64Encoded, true);
+    assert.deepEqual(Buffer.from(image.body, 'base64'), readFileSync(join(unpacked, 'web', path)));
+  }
+  assert.equal((await send('GET', '/assets/unknown.webp')).statusCode, 404);
 });

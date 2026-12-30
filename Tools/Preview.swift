@@ -15,7 +15,9 @@ import AppKit
         try data.write(to:URL(fileURLWithPath:path))
     }
     @MainActor static func main() throws {
-        let icon = TuanziArt(icon:true).frame(width:510,height:510).frame(width:512,height:512).background(Color.iconBeige)
+        let icon = NotebookPortrait()
+            .frame(width:512,height:512)
+            .background(NotebookArt.paper.image.resizable(resizingMode: .tile))
         try save(icon,to:"Telltail/Assets.xcassets/AppIcon.appiconset/Telltail.png")
         // Refresh the PWA icons without opening the local diary or calibration report.
         if CommandLine.arguments.contains("--icons-only") {

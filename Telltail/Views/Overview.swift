@@ -28,12 +28,11 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                TuanziArt(icon: true).background(Color.iconBeige, in: Circle()).frame(width: 36, height: 36)
                 TelltailWordmark()
                 Spacer()
                 Button { panel = .add } label: {
                     Label("Add clip", systemImage: "plus").font(.round(15,.bold))
-                        .padding(.horizontal,16).frame(height: 40).background(Color.spruce,in: Capsule()).foregroundStyle(.white)
+                        .padding(.horizontal,16).frame(height: 40).background(Color.journalAccent,in: Capsule()).foregroundStyle(.white)
                 }
             }.padding(.horizontal,20).padding(.vertical,10)
             PageScroll {
@@ -53,14 +52,14 @@ struct RootView: View {
                             Image(systemName:tab.symbol).font(.system(size:19))
                             Text(tab.rawValue).font(.round(12,.bold))
                         }.frame(maxWidth:.infinity).frame(height:62)
-                            .foregroundStyle(tab == screen ? Color.spruce : Color.mutedInk.opacity(0.82))
+                            .foregroundStyle(tab == screen ? Color.journalAccent : Color.mutedInk.opacity(0.82))
                             .contentShape(Rectangle())
                     }.accessibilityAddTraits(tab == screen ? .isSelected : [])
                 }
-            }.background(.white).overlay(alignment:.top) { Divider() }
+            }.background(NotebookPaper()).overlay(alignment:.top) { Divider() }
         }
         .foregroundStyle(Color.ink).font(.round(16)).buttonStyle(.plain)
-        .background(Color.paper.ignoresSafeArea())
+        .background(NotebookPaper().ignoresSafeArea())
         .sheet(item:$panel) { destination in
             Group {
                 switch destination {
@@ -108,8 +107,8 @@ struct Overview: View {
         HStack(spacing:4) {
             Button { panel = .date } label: {
                 HStack(spacing:7) {
-                    if today { Text("Today").font(.round(26,.bold)) }
-                    Text(day).font(.round(today ? 18 : 23,today ? .medium : .bold))
+                    if today { Text("Today").font(.journal(26)) }
+                    Text(day).font(.journal(today ? 18 : 23,today ? .medium : .bold))
                         .foregroundStyle(today ? Color.mutedInk : .ink)
                     Image(systemName:"chevron.down").font(.round(12,.bold))
                 }.lineLimit(1).minimumScaleFactor(0.8)
@@ -122,10 +121,10 @@ struct Overview: View {
                     drinks:visits.filter { $0.observations.contains { $0.activity == .water } }.count)
         VStack(alignment:.leading,spacing:10) {
             HStack {
-                Text("Meal schedule").font(.round(20,.bold))
+                Text("Meal schedule").font(.journal(20))
                 Spacer()
                 Button { panel = .schedule } label: {
-                    Label("Edit",systemImage:"slider.horizontal.3").font(.round(14,.semibold)).foregroundStyle(Color.spruce)
+                    Label("Edit",systemImage:"slider.horizontal.3").font(.round(14,.semibold)).foregroundStyle(Color.journalAccent)
                 }
             }
             VStack(spacing:0) {
@@ -137,16 +136,16 @@ struct Overview: View {
         }
         VStack(alignment:.leading,spacing:10) {
             HStack {
-                Text("Visits").font(.round(20,.bold))
+                Text("Visits").font(.journal(20))
                 Spacer()
                 Button { panel = .log } label: {
-                    Label("Log visit",systemImage:"plus").font(.round(14,.semibold)).foregroundStyle(Color.spruce)
+                    Label("Log visit",systemImage:"plus").font(.round(14,.semibold)).foregroundStyle(Color.journalAccent)
                 }
             }
             if visits.isEmpty {
                 Button { panel = .add } label: {
                     HStack(spacing:12) {
-                        Image(systemName:"video.badge.plus").font(.system(size:23)).foregroundStyle(Color.spruce)
+                        Image(systemName:"video.badge.plus").font(.system(size:23)).foregroundStyle(Color.journalAccent)
                         VStack(alignment:.leading,spacing:4) {
                             Text(clips.isEmpty ? "Add a Ring recording" : "No visits detected").font(.round(16,.bold))
                             Text(clips.isEmpty ? "Import a clip to see Tuanzi’s visits here." : "Review the footage in Diary or add another clip.")
@@ -178,29 +177,32 @@ struct SummaryCard: View {
     var drinks: Int
     var body: some View {
         ZStack(alignment:.trailing) {
-            Color.spruce
+            LinearGradient(colors: [Color(hex: 0xEFE2CD).opacity(0.68), Color(hex: 0xF7EDDB).opacity(0.46)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
             GeometryReader { proxy in
-                TuanziArt().frame(width: min(178, proxy.size.width * 0.5), height: 158)
+                NotebookArt.mealtime.image.resizable().scaledToFit()
+                    .hueRotation(.degrees(10)).saturation(0.73).accessibilityHidden(true)
+                    .frame(width: proxy.size.width * 0.56, height: 158)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }.padding(.trailing, 4)
             HStack {
                 VStack(alignment:.leading,spacing:7) {
-                    Text("Tuanzi’s meals").font(.round(17,.bold))
+                    Text("Tuanzi’s meals").font(.journal(17))
                     HStack(alignment:.firstTextBaseline,spacing:7) {
-                        Text("\(count)").font(.round(42,.heavy))
-                        Text("of 3").font(.round(22,.bold)).foregroundStyle(Color.mint)
+                        Text("\(count)").font(.journal(42))
+                        Text("of 3").font(.journal(22)).foregroundStyle(Color.mutedInk)
                     }
                     HStack(spacing:5) {
                         ForEach(0..<3, id:\.self) { i in
-                            Capsule().fill(i < count ? Color.mango : .white.opacity(0.22)).frame(width:35,height:6)
+                            Capsule().fill(i < count ? Color.journalAccent : Color.ink.opacity(0.13)).frame(width:35,height:6)
                         }
                     }
                     Label("\(drinks) water visit\(drinks == 1 ? "" : "s")",systemImage:"drop.fill")
-                        .font(.round(14,.semibold)).foregroundStyle(Color.mint).padding(.top,4)
+                        .font(.round(14,.semibold)).foregroundStyle(Color.mutedInk).padding(.top,4)
                 }.padding(.leading,20)
                 Spacer()
             }
-        }.frame(height:158).clipShape(RoundedRectangle(cornerRadius:24,style:.continuous)).foregroundStyle(.white)
+        }.frame(height:158).clipShape(RoundedRectangle(cornerRadius:20,style:.continuous)).foregroundStyle(Color.ink)
     }
 }
 
@@ -216,7 +218,7 @@ struct MealRow: View {
         HStack(spacing:12) {
             MealIcon(meal:check.meal)
             VStack(alignment:.leading,spacing:4) {
-                Text(check.meal.rawValue).font(.round(17,.bold))
+                Text(check.meal.rawValue).font(.journal(17))
                 Text(time).font(.round(13)).foregroundStyle(Color.mutedInk).lineLimit(1).minimumScaleFactor(0.74)
             }
             Spacer(minLength:0)
@@ -245,10 +247,10 @@ struct StatusTag: View {
         let (text, tint, bg): (String,Color,Color) = switch status {
         case .confirmed: ("Confirmed", .spruce, .mint)
         case .likely: ("Likely ate", .spruce, .mint)
-        case .unverified: ("Check meal", .clay, Color(hex:0xFFE5D2))
+        case .unverified: ("Check meal", .caution, Color(hex:0xF6E7CD))
         case .noVideo: ("No footage", .mutedInk, Color.paper)
         case .upcoming: ("Upcoming", .mutedInk, Color.paper)
-        case .open: ("Waiting", .clay, Color(hex:0xFFF0D2))
+        case .open: ("Waiting", .caution, Color(hex:0xFFF0D2))
         }
         Text(text).font(.round(12,.bold)).foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.75)
             .padding(.horizontal,10).padding(.vertical,6).background(bg,in:Capsule())
@@ -257,7 +259,7 @@ struct StatusTag: View {
 
 extension View {
     func surface() -> some View {
-        background(.white,in:RoundedRectangle(cornerRadius:20,style:.continuous))
+        background(.white.opacity(0.65),in:RoundedRectangle(cornerRadius:20,style:.continuous))
             .overlay { RoundedRectangle(cornerRadius:20,style:.continuous).stroke(Color.line,lineWidth:0.7) }
     }
 }

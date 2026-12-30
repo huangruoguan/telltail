@@ -9,7 +9,8 @@ const files=[
   ...['analysis','auth','diary','feeding','monitoring','ring','ring-staging','sample','server','time','watchers']
     .map(name=>'backend/'+name+'.mjs'),
   ...['index.html','app.js','client.js','styles.css','manifest.webmanifest','sw.js','assets/icons.svg',
-    'assets/tuanzi.svg','assets/icon-180.png','assets/icon-192.png','assets/icon-512.png','assets/LUCIDE-LICENSE']
+    'assets/portrait.webp','assets/wordmark.webp','assets/paper.webp','assets/mealtime.webp','assets/journal.webp',
+    'assets/icon-180.png','assets/icon-192.png','assets/icon-512.png','assets/LUCIDE-LICENSE']
     .map(name=>'web/'+name)
 ];
 // Use the same explicit inputs from the standalone build and CDK synthesis.

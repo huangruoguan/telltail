@@ -61,7 +61,7 @@ struct MealDetail: View {
             if let check = store.diary.checks(on:date,now:store.now).first(where:{ $0.meal == meal }) {
                 HStack {
                     MealIcon(meal:meal)
-                    Text(meal.food.title).font(.round(18,.bold))
+                    Text(meal.food.title).font(.journal(18))
                     Spacer()
                     StatusTag(status:check.status)
                 }
@@ -102,11 +102,11 @@ struct SettingsView: View {
     @EnvironmentObject var store: DiaryStore
     @Binding var panel: Panel?
     var body: some View {
-        Text("Settings").font(.round(28,.bold))
+        Text("Settings").font(.journal(28))
         VStack(alignment:.leading,spacing:13) {
             Toggle(isOn:Binding(get:{store.diary.alertsEnabled},set:{ on in Task { await store.setAlerts(on) } })) {
-                Text("Meal reminders").font(.round(17,.bold))
-            }.toggleStyle(.switch).tint(Color.spruce)
+                Text("Meal reminders").font(.journal(17))
+            }.toggleStyle(.switch).tint(Color.journalAccent)
             Text("Get a reminder if no likely or confirmed eating is logged by the deadline. Open Telltail every 20 days to renew reminders.")
                 .font(.round(14)).foregroundStyle(Color.mutedInk)
             Divider()
@@ -115,12 +115,12 @@ struct SettingsView: View {
                     Label("Times and grace period",systemImage:"clock")
                     Spacer()
                     Image(systemName:"chevron.right")
-                }.foregroundStyle(Color.spruce)
+                }.foregroundStyle(Color.journalAccent)
             }
         }.padding(16).surface()
         VStack(alignment:.leading,spacing:12) {
-            Label("Feeding area",systemImage:"video.fill").font(.round(18,.bold))
-            Text("Ring · Imported recordings").font(.round(15,.semibold)).foregroundStyle(Color.spruce)
+            Label("Feeding area",systemImage:"video.fill").font(.journal(18))
+            Text("Ring · Imported recordings").font(.round(15,.semibold)).foregroundStyle(Color.journalAccent)
             Text("Import Ring motion clips for analysis. Telltail doesn’t have a live connection to your camera.")
             Divider()
             ForEach(Array([Station.water,.wet,.dry].enumerated()),id:\.offset) { i,station in
@@ -134,7 +134,7 @@ struct SettingsView: View {
                 .font(.round(14)).foregroundStyle(Color.mutedInk)
         }.padding(16).surface()
         VStack(alignment:.leading,spacing:8) {
-            Label("On this device",systemImage:"lock.fill").font(.round(17,.bold))
+            Label("On this device",systemImage:"lock.fill").font(.journal(17))
             Text("Video and audio are analyzed locally. Delete saved copies from Diary → Recordings. A likely visit describes behavior. The camera can’t measure how much Tuanzi ate.")
                 .font(.round(14)).foregroundStyle(Color.mutedInk)
         }.padding(16).surface()
@@ -166,7 +166,7 @@ struct ScheduleEditor: View {
                     if store.change({$0.schedule = draft}) { dismiss() }
                 }
             } else {
-                Text("Keep the three meal windows in order and leave room for the grace period before the next meal and midnight.").foregroundStyle(Color.clay)
+                Text("Keep the three meal windows in order and leave room for the grace period before the next meal and midnight.").foregroundStyle(Color.caution)
             }
         }.onAppear { draft = store.schedule }
     }

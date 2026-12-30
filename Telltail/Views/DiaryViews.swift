@@ -8,7 +8,7 @@ struct SheetBody<Content: View>: View {
     var body: some View {
         VStack(spacing:0) {
             HStack {
-                Text(title).font(.round(23,.bold))
+                Text(title).font(.journal(23))
                 Spacer()
                 Button { dismiss() } label: {
                     Image(systemName:"xmark").font(.round(14,.bold)).frame(width:34,height:34).background(.white,in:Circle())
@@ -18,8 +18,8 @@ struct SheetBody<Content: View>: View {
                 VStack(alignment:.leading,spacing:16) { content() }
                     .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,20).padding(.bottom,24)
             }
-        }.foregroundStyle(Color.ink).font(.round(16)).background(Color.paper.ignoresSafeArea())
-            .buttonStyle(.plain).tint(Color.spruce).preferredColorScheme(.light)
+        }.foregroundStyle(Color.ink).font(.round(16)).background(NotebookPaper().ignoresSafeArea())
+            .buttonStyle(.plain).tint(Color.journalAccent).preferredColorScheme(.light)
     }
 }
 
@@ -30,7 +30,7 @@ struct ActionButton: View {
     var body: some View {
         Button(action:action) {
             Label(title,systemImage:symbol).font(.round(16,.bold)).frame(maxWidth:.infinity,minHeight:50)
-                .foregroundStyle(.white).background(Color.spruce,in:RoundedRectangle(cornerRadius:16))
+                .foregroundStyle(.white).background(Color.journalAccent,in:RoundedRectangle(cornerRadius:16))
         }
     }
 }
@@ -65,7 +65,7 @@ struct JournalView: View {
 
     var body: some View {
         HStack {
-            Text("Diary").font(.round(28,.bold))
+            Text("Diary").font(.journal(28))
             Spacer()
             if !showClips {
                 Menu {
@@ -83,7 +83,7 @@ struct JournalView: View {
             ForEach(store.diary.recordings.sorted { $0.recordedAt > $1.recordedAt }) { recording in
                 Button { panel = .recording(recording.id) } label: {
                     HStack(spacing:12) {
-                        Image(systemName:"play.circle.fill").font(.title).foregroundStyle(Color.spruce)
+                        Image(systemName:"play.circle.fill").font(.title).foregroundStyle(Color.journalAccent)
                         VStack(alignment:.leading,spacing:4) {
                             Text(recording.recordedAt,format:.dateTime.month().day().year().hour().minute()).font(.round(16,.bold))
                             Text("\(durationText(recording.seconds)) · \(recording.visits.count) visits").foregroundStyle(Color.mutedInk)
@@ -101,7 +101,7 @@ struct JournalView: View {
                     .foregroundStyle(Color.mutedInk)
             }
             ForEach(days.keys.sorted(by:>),id:\.self) { day in
-                Text(day,format:.dateTime.weekday(.wide).month().day().year()).font(.round(17,.bold))
+                Text(day,format:.dateTime.weekday(.wide).month().day().year()).font(.journal(17))
                 ForEach(days[day] ?? []) { visit in
                     Button { panel = .visit(visit.id) } label: { VisitRow(visit:visit) }
                 }
@@ -149,7 +149,7 @@ struct VisitDetail: View {
                             Spacer()
                             Text(item.confidence.rawValue.capitalized).font(.round(13,.bold)).foregroundStyle(Color.spruce)
                         }
-                        Text(item.activity.title).font(.round(18,.bold))
+                        Text(item.activity.title).font(.journal(18))
                         Text(item.evidence).font(.round(14)).foregroundStyle(Color.mutedInk)
                         Menu {
                             ForEach(Activity.allCases,id:\.self) { activity in
@@ -161,7 +161,7 @@ struct VisitDetail: View {
                                     }
                                 }
                             }
-                        } label: { Label("Confirm or correct",systemImage:"pencil").foregroundStyle(Color.spruce) }
+                        } label: { Label("Confirm or correct",systemImage:"pencil").foregroundStyle(Color.journalAccent) }
                     }.padding(16).surface()
                 }
                 Button("Delete visit",role:.destructive) { removing = true }.foregroundStyle(.red)

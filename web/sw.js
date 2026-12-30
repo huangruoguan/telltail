@@ -1,7 +1,8 @@
 // Cache only the public UI. Never intercept login redirects, API calls or media.
-const version = 'telltail-shell-8';
+const version = 'telltail-shell-21';
 const assets = ['/', '/styles.css', '/app.js', '/client.js', '/manifest.webmanifest',
-  '/assets/tuanzi.svg', '/assets/icons.svg', '/assets/icon-180.png',
+  '/assets/portrait.webp', '/assets/wordmark.webp', '/assets/paper.webp', '/assets/mealtime.webp',
+  '/assets/journal.webp', '/assets/icons.svg', '/assets/icon-180.png',
   '/assets/icon-192.png', '/assets/icon-512.png'];
 self.addEventListener('install', event => event.waitUntil(
   caches.open(version).then(cache => cache.addAll(assets)).then(() => self.skipWaiting())

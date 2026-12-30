@@ -60,23 +60,23 @@ struct ImportView: View {
                 ActionButton(title:"Analyze \(clips.count) clip\(clips.count == 1 ? "" : "s")",symbol:"waveform") {
                     operation = Task { await analyze() }
                 }.disabled(clips.contains { $0.date > Date() })
-                if clips.contains(where:{ $0.date > Date() }) { Text("Recording times must be in the past.").foregroundStyle(Color.clay) }
+                if clips.contains(where:{ $0.date > Date() }) { Text("Recording times must be in the past.").foregroundStyle(Color.caution) }
             }
             if let busy {
                 Text(busy).font(.round(17,.bold))
-                ProgressView(value:progress).tint(Color.spruce)
+                ProgressView(value:progress).tint(Color.journalAccent)
                 Text("Keep Telltail open until analysis finishes.").font(.round(14))
                     .foregroundStyle(Color.mutedInk)
             }
             if finished { ActionButton(title:"Done",symbol:"checkmark") { completed(); dismiss() } }
-            if let problem { Text(problem).foregroundStyle(Color.clay) }
+            if let problem { Text(problem).foregroundStyle(Color.caution) }
             ForEach($clips) { $item in
                 VStack(alignment:.leading,spacing:10) {
                     Text(item.file.url.lastPathComponent).lineLimit(1).truncationMode(.middle).font(.round(14,.semibold))
                     if let result = item.result {
                         Text(result).font(.round(15)).fixedSize(horizontal:false,vertical:true)
                     } else if busy == nil {
-                        if item.missingDate { Text("No timestamp found. Set the start time.").foregroundStyle(Color.clay).font(.round(14)) }
+                        if item.missingDate { Text("No timestamp found. Set the start time.").foregroundStyle(Color.caution).font(.round(14)) }
                         DatePicker("Recorded",selection:$item.date).labelsHidden()
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(16).surface()

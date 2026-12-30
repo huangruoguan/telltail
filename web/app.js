@@ -3,35 +3,38 @@ import {api} from './client.js';
 const app = document.querySelector('#app');
 const sheet = document.querySelector('#sheet');
 const toast = document.querySelector('#toast');
-const art = '<img class="art" src="/assets/tuanzi.svg" alt="">';
-const logo = '<span class="logo" role="img" aria-label="Telltail"><img src="/assets/icon-180.png" alt=""><span>Telltai<span class="logo-tail">l</span></span></span>';
+const art = '<img class="art" src="/assets/mealtime.webp" width="960" height="640" alt="">';
+const photo = '<img class="avatar" src="/assets/portrait.webp" width="324" height="324" alt="">';
+const logo = '<span class="logo">'+photo+'<img class="wordmark" src="/assets/wordmark.webp" alt="Telltail"></span>';
 const icon = (name, size=20) => '<svg width="'+size+'" height="'+size+'" aria-hidden="true"><use href="/assets/icons.svg#'+name+'"></use></svg>';
 const safe = text => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const button = (action,label,cls='',attrs='') => '<button type="button" class="'+cls+'" data-action="'+action+'" '+attrs+'>'+label+'</button>';
 const square = (action, symbol, text, disabled=false) => button(action,icon(symbol,19),'square',
   'aria-label="'+text+'" title="'+text+'" '+(disabled?'disabled':''));
-const photo = '<img class="avatar" src="/assets/icon-180.png" alt="">';
 const google = '<svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285f4" d="M22.6 12.3c0-.8-.07-1.5-.2-2.2H12v4.2h5.95a5 5 0 0 1-2.2 3.25v2.73h3.56c2.1-1.92 3.29-4.74 3.29-7.98Z"/><path fill="#34a853" d="M12 23c2.97 0 5.46-.98 7.31-2.72l-3.56-2.73c-1 .66-2.27 1.05-3.75 1.05-2.9 0-5.36-1.96-6.24-4.59H2.1v2.83A11 11 0 0 0 12 23Z"/><path fill="#fbbc05" d="M5.76 14.01a6.6 6.6 0 0 1 0-4.02V7.16H2.1a11 11 0 0 0 0 9.68Z"/><path fill="#ea4335" d="M12 5.4c1.62 0 3.07.55 4.21 1.65l3.15-3.15A10.55 10.55 0 0 0 12 1a11 11 0 0 0-9.9 6.16l3.66 2.83C6.64 7.36 9.1 5.4 12 5.4Z"/></svg>';
 
-const activities = {
-  EATING_DRY:['Dry food','wheat','amber'], EATING_WET:['Canned food','fish','peach'],
-  DRINKING:['Drinking water','droplet','blue'], INVESTIGATING:['Checking a bowl','eye','mint'],
-  SNIFFING:['Sniffing','paw-print','mint'], LICKING_EMPTY_BOWL:['Licking an empty bowl','utensils','peach'],
-  WAITING_FOR_FOOD:['Waiting for food','clock-3','violet'], PASSING_BY:['Passing by','paw-print','mint'],
-  OTHER:['Feeding area visit','paw-print','muted']
+const activityLabels = {
+  EATING_DRY:'Dry food', EATING_WET:'Canned food', DRINKING:'Drinking water',
+  INVESTIGATING:'Checking a bowl', SNIFFING:'Sniffing', LICKING_EMPTY_BOWL:'Licking an empty bowl',
+  WAITING_FOR_FOOD:'Waiting for food', PASSING_BY:'Passing by', OTHER:'Feeding area visit'
 };
+// Each diary filter shares one illustration across its activities.
+const visitGroup = activity => activity.startsWith('EATING_') ? 'food' : activity==='DRINKING' ? 'water' : 'other';
 const meals = {
-  breakfast:['Breakfast','sunrise','peach'], lunch:['Lunch','sun','amber']
+  breakfast:['Breakfast','sunrise'], lunch:['Lunch','sun']
 };
 const tabs = {overview:['Overview','house'],diary:['Diary','book-open'],settings:['Settings','settings']};
 const ringLink = '<a class="text-btn ring-link" href="https://ring.com/" target="_blank" rel="noopener noreferrer">Open Ring '+icon('arrow-up-right',16)+'</a>';
-const mealLabel = m => m.ate ? 'Ate' : 'Hasn’t eaten';
 const showVerdict = m => m.ate || (m.started && m.monitored && !m.gap && !m.pending);
-const verdict = m => showVerdict(m) ? '<span class="status '+(m.ate?'ate':m.due?'missed':'')+'">'+
-  (m.ate?icon('circle-check',15):'')+mealLabel(m)+'</span>' : '<span></span>';
+function verdict(m) {
+  if (!showVerdict(m)) return '<span></span>';
+  if (m.ate) return '<span class="status ate">'+icon('circle-check',15)+'Ate</span>';
+  if (m.due) return '<span class="status missed">'+icon('circle-alert',15)+'Missed</span>';
+  return '<span class="status">Not yet</span>';
+}
 const filters = {all:'All visits',food:'Food',water:'Water',other:'Other'};
 let state, section='overview', filter='all', turn=0, timeout, lockTimer, pending=false;
-const shape = ([,ico,bg]) => '<span class="shape '+bg+'">'+icon(ico,23)+'</span>';
+const shape = name => '<span class="shape '+name+'" aria-hidden="true"></span>';
 const pretty = (day, weekday='long') => new Date(day+'T12:00:00Z').toLocaleDateString('en-US',
   {month:'short', day:'numeric',year:'numeric',weekday,timeZone:'UTC'});
 const dateOf = t => {
@@ -76,10 +79,10 @@ function reconnect(title,copy) {
   app.innerHTML='<main class="reconnect">'+logo+'<h1>'+title+'</h1><p>'+copy+'</p>'+button('retry','Reconnect','primary')+'</main>';
 }
 function login(demo, failed, linking) {
-  app.innerHTML = '<main class="welcome"><section class="welcome-card"><div class="welcome-art">'+
-    art+'</div><div class="welcome-content">'+logo+
+  app.innerHTML = '<main class="welcome"><section class="welcome-card">'+logo+
+    '<div class="welcome-art">'+art+'</div><div class="welcome-content">'+
     (linking?'<h1>Connect Ring</h1><p>Sign in with the Google account you chose for Telltail. You’ll review both accounts before connecting.</p>':
-      '<h1>A closer look at<br>mealtime.</h1><p>See when your cat eats dry food after each PETKIT serving.</p>')+
+      '<h1>A closer look at <em>mealtime.</em></h1><p>See when your cat eats dry food after each PETKIT serving.</p>')+
     (failed?'<p class="error">Sign-in didn’t finish. Please try again.</p>':'')+
     (demo ? button('demo','Open sample diary '+icon('arrow-right'),'primary wide')+
       '<p class="hint">'+icon('shield-check',16)+' Local preview · Sample data only</p>' :
@@ -102,8 +105,8 @@ function datePicker() {
     square('next','chevron-right','Next day',state.day>=state.today)+'</div>';
 }
 function mealRow(m) {
-  const [title] = meals[m.id];
-  return button('meal:'+m.id,shape(meals[m.id])+
+  const [title,illustration] = meals[m.id];
+  return button('meal:'+m.id,shape(illustration)+
     '<span class="meal-label"><b>'+title+'</b><small>Dry food</small></span>'+
     '<span class="meal-time">'+windowLabel(m)+'</span>'+verdict(m)+icon('chevron-right',17),'meal-row');
 }
@@ -118,11 +121,11 @@ function mealNotices() {
   if(!state.selectedCamera) return '<div class="notice gap">'+icon('cloud-off',22)+
     '<span><b>Monitoring off</b><small>No feeding camera is connected.</small></span></div>';
   const alerts=state.meals.filter(m=>m.alert && !m.gap && !m.pending);
-  return warning+alerts.map(m=>button('meal:'+m.id,icon('bell',21)+'<span><b>'+meals[m.id][0]+
-    ' · Hasn’t eaten</b><small>No eating detected at the PETKIT tray by '+clock(m.deadline)+'.'+
+  return warning+alerts.map(m=>button('meal:'+m.id,icon('bell',21)+'<span><b>Missed '+meals[m.id][0].toLowerCase()+
+    '</b><small>No eating detected at the PETKIT tray by '+clock(m.deadline)+'.'+
     (Date.parse(m.monitoringEnds)<Date.parse(m.deadline)?' Monitoring ended at '+clock(m.monitoringEnds)+'.':
      !m.monitoringEnded?' Monitoring continues until '+clock(m.monitoringEnds)+'.':'')+
-    '</small></span>'+icon('chevron-right',17),'notice')).join('');
+    '</small></span>'+icon('chevron-right',17),'notice missed')).join('');
 }
 function overview() {
   const visits = state.visits.filter(v=>dateOf(v.start)===state.day);
@@ -139,18 +142,17 @@ function overview() {
     button('tab:diary','View diary '+icon('arrow-right',17),'text-btn')+'</div>'+list(visits)+'</section>';
 }
 function row(v) {
-  const a=activities[v.activity]||activities.OTHER;
+  const label=activityLabels[v.activity]||activityLabels.OTHER;
   const length=(Date.parse(v.end)-Date.parse(v.start))/1000;
-  return '<article class="visit-row">'+shape(a)+'<span class="entry-title"><b>'+a[0]+'</b><small>'+clock(v.start)+'</small></span>'+
+  return '<article class="visit-row">'+shape(visitGroup(v.activity))+'<span class="entry-title"><b>'+label+'</b><small>'+clock(v.start)+'</small></span>'+
     '<span class="entry-copy">'+safe(v.summary)+'</span><span class="duration">'+icon('clock-3',15)+duration(length)+'</span></article>';
 }
 function list(visits) {
   return visits.length ? '<div class="panel list">'+visits.map(row).join('')+'</div>' :
-    '<div class="panel empty">'+icon('paw-print',34)+'<b>No visits recorded</b><p>Visits appear during breakfast and lunch windows.</p></div>';
+    '<div class="panel empty">'+shape('other')+'<b>No visits recorded</b><p>Visits appear during breakfast and lunch windows.</p></div>';
 }
 function journal() {
-  const entries = state.visits.filter(v=>filter==='all'||
-    (v.activity.startsWith('EATING_')?'food':v.activity==='DRINKING'?'water':'other')===filter);
+  const entries = state.visits.filter(v=>filter==='all'||visitGroup(v.activity)===filter);
   const groups = new Map();
   for (const v of entries) {
     const key=dateOf(v.start);
@@ -294,7 +296,7 @@ function mealDetail(id) {
     m.gap?'The diary may have missed a visit.':
     m.pending?'Monitoring is still in progress.':
     'No eating detected during this window.';
-  modal(meals[id][0],'<div class="meal-detail"><strong>'+activities[m.food][0]+'</strong>'+verdict(m)+'</div>'+
+  modal(meals[id][0],'<div class="meal-detail"><strong>'+activityLabels[m.food]+'</strong>'+verdict(m)+'</div>'+
     '<p>'+pretty(state.day,'short')+' · Monitoring '+windowLabel(m)+'<br>Missed-meal check at '+clock(m.deadline)+'</p><p>'+reason+'</p>'+
     (m.gap?'<p>Monitoring was interrupted during this window.</p>':'')+
     (related.length?list(related):''));
@@ -310,7 +312,7 @@ function alertDetails() {
     '<p>“Ate” counts repeated bites at the PETKIT tray during the meal window.'+
     (rule?' It also counts '+rule.seconds+' seconds with her head down in that bowl within '+rule.windowSeconds+
       ' seconds of one visit. She can look up between dips. Pauses and drinking don’t count.':'')+'</p>'+
-    '<p>“Hasn’t eaten” means no eating was detected. The camera can miss a meal.</p>'+
+    '<p>If no eating is detected, the status reads “Not yet” before the deadline and “Missed” afterward. The camera can miss a meal.</p>'+
     (state.ringTest?'<p>During the Ring connection test, video analysis, meal verdicts and push alerts are off.</p>':
       '<p>Push alerts are off. This diary shows meal status when you open it. Ring and GPT are not connected.</p>')+
     button('preferences','Edit schedule','secondary wide'));
