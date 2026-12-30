@@ -3,7 +3,7 @@ import {
   aws_iam as iam, aws_s3 as s3,
 } from 'aws-cdk-lib';
 
-export const region = 'us-west-2';
+export const region = 'us-east-2';
 export const service = 'telltail-staging';
 export const functionName = service + '-web';
 export const bucketPattern = 'telltail-1517973494-${AWS::AccountId}-${AWS::Region}';

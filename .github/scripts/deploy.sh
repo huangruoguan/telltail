@@ -2,7 +2,7 @@
 # Only invoked by the trusted GitHub workflow after the release has been verified.
 set -euo pipefail
 cd "$1"
-[[ "$AWS_REGION" == us-west-2 && "$TARGET_ACCOUNT" =~ ^[0-9]{12}$ ]]
+[[ "$AWS_REGION" == us-east-2 && "$TARGET_ACCOUNT" =~ ^[0-9]{12}$ ]]
 stack=telltail-staging
 function_name="$stack-web"
 template="$stack.template.json"
@@ -49,7 +49,7 @@ actual=$(aws lambda get-function-configuration --function-name "$function_name" 
 [[ "$actual" == "$digest" ]] || failure "Lambda package digest differs from the tested ZIP."
 url=$(aws cloudformation describe-stacks --stack-name "$stack" \
   --query "Stacks[0].Outputs[?OutputKey=='WebhookURL'].OutputValue | [0]" --output text)
-[[ "$url" =~ ^https://[a-z0-9]+\.execute-api\.us-west-2\.amazonaws\.com/ring/webhook$ ]] || failure "Unexpected API endpoint."
+[[ "$url" =~ ^https://[a-z0-9]+\.execute-api\.us-east-2\.amazonaws\.com/ring/webhook$ ]] || failure "Unexpected API endpoint."
 # A missing signature must be rejected even while the integration secret is empty.
 for attempt in 1 2 3 4 5; do
   code=$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' \

@@ -29,7 +29,7 @@ case "$1 $2" in
     esac ;;
   'cloudformation describe-stacks')
     if [[ "$*" == *WebhookURL* ]]; then
-      echo https://test123.execute-api.us-west-2.amazonaws.com/ring/webhook
+      echo https://test123.execute-api.us-east-2.amazonaws.com/ring/webhook
     elif [[ "$SCENARIO" == create ]]; then
       echo '(ValidationError) Stack with id telltail-staging does not exist'; exit 1
     elif [[ "$SCENARIO" == busy ]]; then
@@ -56,7 +56,7 @@ function simulate(scenario) {
   const result = spawnSync('/bin/bash', [deploy, dir], {encoding: 'utf8', timeout: 5000, env: {
     PATH: dir + ':/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',
     GITHUB_SHA: 'fixture', GITHUB_STEP_SUMMARY: join(dir, 'summary'),
-    TARGET_ACCOUNT: '123456789012', AWS_REGION: 'us-west-2',
+    TARGET_ACCOUNT: '123456789012', AWS_REGION: 'us-east-2',
     TRACE: trace, SCENARIO: scenario, RESPONSE: scenario === 'open' ? '200' : '401',
     DEPLOYED_HASH: scenario === 'tampered' ? 'different' : digest,
   }});

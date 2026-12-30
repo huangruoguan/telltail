@@ -99,7 +99,7 @@ test('GitHub can publish a new ZIP and apply exactly one stack with the dedicate
   for (const action of ['CreateStack', 'UpdateStack', 'DescribeStacks']) {
     const policy = allowed['cloudformation:' + action];
     assert.deepEqual(policy.Resource['Fn::Join'][1], [
-      'arn:aws:cloudformation:us-west-2:', {Ref: 'AWS::AccountId'}, ':stack/telltail-staging/*',
+      'arn:aws:cloudformation:us-east-2:', {Ref: 'AWS::AccountId'}, ':stack/telltail-staging/*',
     ]);
     if (action !== 'DescribeStacks') assert.deepEqual(policy.Condition, {
       ArnEquals: {'cloudformation:RoleArn': execution.attr('Arn')},
@@ -114,7 +114,7 @@ test('GitHub can publish a new ZIP and apply exactly one stack with the dedicate
   assert.deepEqual(put.Resource, {'Fn::Join': ['', [bucket.attr('Arn'), '/*.zip']]});
   assert.deepEqual(put.Condition, {Null: {'s3:if-none-match': 'false'}});
   assert.deepEqual(allowed['lambda:GetFunctionConfiguration'].Resource['Fn::Join'][1], [
-    'arn:aws:lambda:us-west-2:', {Ref: 'AWS::AccountId'}, ':function:telltail-staging-web',
+    'arn:aws:lambda:us-east-2:', {Ref: 'AWS::AccountId'}, ':function:telltail-staging-web',
   ]);
 });
 
@@ -130,11 +130,11 @@ test('CloudFormation can pass only the runtime role and modify only the designat
   assert.deepEqual(allowed['lambda:AddPermission'].Condition, {StringEquals: {'lambda:Principal': 'apigateway.amazonaws.com'}});
   for (const [action, policy] of Object.entries(allowed)) {
     if (action.startsWith('lambda:')) assert.deepEqual(policy.Resource['Fn::Join'][1], [
-      'arn:aws:lambda:us-west-2:', {Ref: 'AWS::AccountId'}, ':function:telltail-staging-web',
+      'arn:aws:lambda:us-east-2:', {Ref: 'AWS::AccountId'}, ':function:telltail-staging-web',
     ]);
     if (action.startsWith('apigateway:')) for (const resource of [policy.Resource].flat()) {
       const parts = resource['Fn::Join'][1];
-      assert.deepEqual(parts.slice(0, 4), ['arn:', {Ref: 'AWS::Partition'}, ':apigateway:us-west-2::/apis/', api.ref]);
+      assert.deepEqual(parts.slice(0, 4), ['arn:', {Ref: 'AWS::Partition'}, ':apigateway:us-east-2::/apis/', api.ref]);
       assert.match(parts[4], /^\/(routes|stages|integrations)(\/\*)?$/);
     }
   }
