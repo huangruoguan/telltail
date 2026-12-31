@@ -18,7 +18,7 @@ Only active stacks can have stale CI previews cleaned up. Before an update the j
 
 ### Foundation automation
 
-The one-time transition from `5385da9` uses `Tools/package-delivery.py` on the migration revision after synthesis. It accepts only the frozen WIF baseline plus an execution role and a change to the infrastructure publisher's inline policy. It preserves all three parameters. The first main release recognizes this exact handoff and applies a description change using `telltail-foundation-cloudformation`. Subsequent changes require that service role. The enrollment script is historical and is never a CI step.
+The one-time transition from `5385da9` uses `Tools/package-delivery.py` at commit `1999ac9` after synthesis. It accepts only the frozen WIF baseline plus an execution role and a change to the infrastructure publisher's inline policy. It preserves all three parameters. The first main release recognizes this exact handoff and applies a description change using `telltail-foundation-cloudformation`. Subsequent changes require that service role. The enrollment script is historical and is never a CI step.
 
 The foundation validator rejects destructive changes, public bucket settings, changes to existing trust or boundary attachments, unexpected resource types and new parameters without an explicit migration. Keep old exports until consumers have moved. The executor supports scoped IAM policy updates and selected control-plane operations in [foundation-execution.mjs](../infra/foundation-execution.mjs). Support for a new service may require an earlier release that extends these grants. A trusted main revision can change IAM permissions indirectly. The checks guard against mistakes and do not isolate an untrusted contributor.
 

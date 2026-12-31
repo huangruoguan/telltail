@@ -2,7 +2,7 @@ import {Aws, aws_iam as iam} from 'aws-cdk-lib';
 
 // Only CloudFormation assumes this role. No data APIs, account administration,
 // edits to the OIDC provider, or permission to pass arbitrary IAM roles.
-export function foundationExecution(stack) {
+export function foundationExecution(stack, api) {
   const regional = service => 'arn:aws:'+service+':'+stack.region+':'+Aws.ACCOUNT_ID+':';
   const iamArn = 'arn:aws:iam::'+Aws.ACCOUNT_ID+':';
   const roles = ['telltail-foundation-*','telltail-staging-cloudformation',
@@ -25,6 +25,8 @@ export function foundationExecution(stack) {
   // List API requires a wildcard. Never grant permission to read log events.
   resources.push(new iam.PolicyStatement({actions:['logs:DescribeLogGroups'], resources:['*'],
     conditions:{StringEquals:{'aws:RequestedRegion':stack.region}}}));
+  // Even an IAM-only update re-resolves the exported ApiEndpoint.
+  grant('apigateway','GET','arn:aws:apigateway:'+stack.region+'::/apis/'+api.apiId);
   grant('sqs','CreateQueue GetQueueAttributes SetQueueAttributes GetQueueUrl ListQueueTags TagQueue UntagQueue',
     regional('sqs')+'telltail-staging-*');
   grant('dynamodb','CreateTable DescribeTable UpdateTable DescribeTimeToLive UpdateTimeToLive '+

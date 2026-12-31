@@ -241,8 +241,9 @@ def foundation_case(case):
         val=lambda k:args[args.index(k)+1]
         assert val('--stack-name')==base
         if op=='describe-stacks':
-            return {'Stacks':[dict(StackId=sid,StackStatus='UPDATE_COMPLETE',Parameters=params,
-                RoleARN=role if executed or case=='same' else admin,ChangeSetId=change)]}
+            return {'Stacks':[dict(StackId=sid,Parameters=params,
+                StackStatus='UPDATE_COMPLETE' if executed or case=='same' else 'UPDATE_ROLLBACK_COMPLETE',
+                RoleARN=admin if case=='wrong-baseline' else role,ChangeSetId=change)]}
         if op=='get-template':
             return {'TemplateBody':current_foundation if executed or '--change-set-name' in args else live}
         if op=='list-change-sets':
@@ -301,3 +302,17 @@ def stale_previews():
     ctx['cleanup'](base,{'StackId':'expected'},'125-1')
     assert removed==['arn:telltail-ci-124-2']
 stale_previews()
+
+
+def rollback_diagnostic():
+    import io
+    ctx=deploy.__globals__
+    ctx['aws']=lambda *args:{'StackEvents':[
+        dict(LogicalResourceId=base,ResourceStatus='UPDATE_ROLLBACK_IN_PROGRESS',
+             ResourceStatusReason='User: private is not authorized to perform: apigateway:GET on resource: private'),
+        dict(LogicalResourceId=base,ResourceStatus='UPDATE_IN_PROGRESS'),
+        dict(LogicalResourceId='EarlierFailure',ResourceStatus='UPDATE_FAILED')]}
+    with patch('sys.stderr',new_callable=io.StringIO) as log:
+        ctx['diagnostic'](base)
+        assert log.getvalue().strip()==base+' '+base+' UPDATE_ROLLBACK_IN_PROGRESS apigateway:GET'
+rollback_diagnostic()

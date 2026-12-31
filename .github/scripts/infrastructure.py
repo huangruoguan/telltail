@@ -160,6 +160,12 @@ def execute(stack, account, role, plan, body, creating):
                 if status.endswith('_IN_PROGRESS'):
                     time.sleep(5)
                     continue
+                # A subsequent update may briefly observe the previous rollback.
+                if status=='UPDATE_ROLLBACK_COMPLETE' and row.get('ChangeSetId')!=plan['ChangeSetId']:
+                    active=aws('describe-change-set','--stack-name',stack,'--change-set-name',plan['ChangeSetId'])
+                    if active.get('ExecutionStatus') in ('AVAILABLE','EXECUTE_IN_PROGRESS'):
+                        time.sleep(5)
+                        continue
                 diagnostic(stack)
                 raise Stop('Deployment stopped at '+status)
             raise Stop('Deployment stopped at an unexpected stack status.')
@@ -174,7 +180,11 @@ def diagnostic(stack):
         for event in events:
             status=event.get('ResourceStatus','')
             key=event.get('LogicalResourceId','')
-            if status in ('UPDATE_FAILED','CREATE_FAILED','DELETE_FAILED') and re.fullmatch('[A-Za-z0-9]+',key):
+            if key==stack and status in ('UPDATE_IN_PROGRESS','CREATE_IN_PROGRESS'):
+                break
+            rollback = key==stack and status in ('UPDATE_ROLLBACK_IN_PROGRESS','ROLLBACK_IN_PROGRESS')
+            failed = status in ('UPDATE_FAILED','CREATE_FAILED','DELETE_FAILED') and re.fullmatch('[A-Za-z0-9]+',key)
+            if rollback or failed:
                 action=re.search(r'(?i)perform:?\s+([a-z0-9-]+:[a-z0-9]+)\b', event.get('ResourceStatusReason',''))
                 print(stack,key,status,action[1] if action else '',file=sys.stderr)
     except (Stop,KeyError,ValueError):

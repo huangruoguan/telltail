@@ -96,12 +96,12 @@ export function addDelivery(stack, api, runtime, analysisRole) {
   });
   new CfnOutput(stack, 'GitHubRoleArn', {value: github.roleArn});
   new CfnOutput(stack, 'ReleaseBucket', {value: bucket.bucketName});
-  addInfrastructureDelivery(stack, providerArn, [runtime, analysisRole]);
+  addInfrastructureDelivery(stack, providerArn, [runtime, analysisRole], api);
 }
 
 // Bootstrap owns both sides of this delegation. The infrastructure stack
 // cannot update its publisher, its execution role or either boundary.
-function addInfrastructureDelivery(stack, providerArn, roles) {
+function addInfrastructureDelivery(stack, providerArn, roles, api) {
   const mapping = stack.formatArn({service: 'lambda', resource: 'event-source-mapping',
     resourceName: '*', arnFormat: ArnFormat.COLON_RESOURCE_NAME});
   const worker = {ArnEquals: {'lambda:FunctionArn': functionArn(stack, analysisName)}};
@@ -149,7 +149,7 @@ function addInfrastructureDelivery(stack, providerArn, roles) {
   const stackArn = name => stack.formatArn({service: 'cloudformation', resource: 'stack', resourceName: name + '/*'});
   const target = stackArn(infrastructureName);
   const foundation = stackArn('telltail-foundation');
-  const baseRole = foundationExecution(stack);
+  const baseRole = foundationExecution(stack, api);
   const targets = [target, foundation];
   const named = {StringLike: {'cloudformation:ChangeSetName': 'telltail-ci-*'}};
   const ciChangeSets = {'cloudformation:ChangeSetName': ['telltail-ci-*',

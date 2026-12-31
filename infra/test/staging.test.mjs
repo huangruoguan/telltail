@@ -424,10 +424,14 @@ test('infrastructure workflow pins both stacks to separate service roles and CI 
     assert.deepEqual(rule.Resource,['foundation','infrastructure'].map(target));
     assert.deepEqual(rule.Condition,{[op==='DescribeChangeSet'?'StringLikeIfExists':'StringLike']:names});
   }
-  for(const s of deployer.Policies[0].PolicyDocument.Statement){
+  const grants=deployer.Policies[0].PolicyDocument.Statement;
+  assert.deepEqual(grants.flatMap(s=>s.Action).filter(a=>a.startsWith('apigateway:')),['apigateway:GET']);
+  for(const s of grants){
     assert.equal(s.Effect,'Allow');
     assert.doesNotMatch(JSON.stringify(s.Action),/\*|PassRole|SecretValue|Item|Query|Scan|GetObject|AssumeRole|InvokeFunction|DeleteTable|UpdateAssumeRolePolicy|GetLogEvents/);
-    if(s.Resource==='*'){
+    if(s.Action==='apigateway:GET'){
+      assert.deepEqual(s.Resource,{'Fn::Join':['',['arn:aws:apigateway:us-east-2::/apis/',api.ref]]});
+    } else if(s.Resource==='*'){
       assert.equal(s.Action,'logs:DescribeLogGroups');
       assert.equal(s.Condition.StringEquals['aws:RequestedRegion'],'us-east-2');
     } else for(const arn of [s.Resource].flat())assert.match(JSON.stringify(arn),/telltail-/);
