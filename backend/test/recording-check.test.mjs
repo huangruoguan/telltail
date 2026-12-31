@@ -13,7 +13,7 @@ function fixture() {
     receipts:[{at,id:receiptId,source:hash('food')}]};
   const diary={...blank(),trackingSince:new Date(grant.linkedAt).toISOString(),
     link:{account:'fixture',selected:'food',cameras:[{id:'food',name:'Kitchen'}]}};
-  const event={type:'history-events',id:'event',attributes:{event_type:'motion',start:at-5000,end:at+36000},
+  const event={type:'history-events',id:'recording-a',attributes:{event_type:'motion',start:at-5000,end:at+36000},
     relationships:{source:{data:{type:'devices',id:'food'}}}};
   const state={diary,revision:3};
   const store={read:()=>state,getGrant:()=>grant};
@@ -51,6 +51,20 @@ test('one exact receipt selects at most five seconds, cut off at monitoring end,
   assert.equal((await f.run()).requestedMs,5000);
 });
 
+test('history IDs can differ from notification IDs and cannot override the camera or exact time',async()=>{
+  const f=fixture();
+  const adjacent=structuredClone(f.event);
+  adjacent.id='event'; // Even an ID equal to the notification cannot select this recording.
+  adjacent.attributes.start=at+1;
+  f.history.unshift(adjacent);
+  f.event.attributes.start=at;
+  f.event.attributes.end=at+2100;
+  assert.equal((await f.run()).requestedMs,2100);
+  assert.deepEqual(f.calls,['GET','POST']);
+  assert.equal(f.body.timestamp,at);
+  assert.equal(f.body.duration,2100);
+});
+
 test('invalid eligibility never requests history, and ambiguous history or lost access never downloads',async()=>{
   for(const patch of [
     f=>f.grant.receipts=[],f=>f.grant.creds.expiresAt=at,f=>f.state.diary.link.selected=null,
@@ -62,7 +76,12 @@ test('invalid eligibility never requests history, and ambiguous history or lost 
     assert.deepEqual(f.calls,[]);
   }
   for(const patch of [
-    f=>f.history=[],f=>f.history.push(f.event),f=>f.event.id='wrong',
+    f=>f.history=[],f=>f.history.push(f.event),f=>f.event.id='',
+    f=>f.history.push({...f.event,id:'event'}),
+    f=>f.history.push({...f.event,id:'another',attributes:{...f.event.attributes,end:at}}),
+    f=>{f.event.id='event';f.event.attributes.start=at+1},
+    f=>f.event.attributes.end=at-1,f=>f.event.attributes.start=String(at),
+    f=>f.event.type='other',f=>f.event.relationships.source.data.type='other',
     f=>f.event.attributes.event_type='ding',f=>f.event.relationships.source.data.id='wrong',
     f=>f.event.attributes.end=at,f=>f.afterHistory=()=>f.state.revision++,
     f=>f.afterHistory=()=>f.grant.receipts=[]

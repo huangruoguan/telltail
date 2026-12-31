@@ -98,15 +98,21 @@ export async function checkRecording({store,receiptId,request,clock=Date.now,bef
     history=await response.json();
   } catch {throw new RequestError(502,'Ring history unavailable.')}
   check(Array.isArray(history?.data));
-  const matches=history.data.filter(item=>item?.type==='history-events' &&
-    typeof item.id==='string' && hash(JSON.stringify([grant.account,deviceID,item.id]))===receiptId);
-  requireThat(matches.length===1,422,'Ring history did not match this motion exactly. No clip was requested.');
-  const {attributes,relationships}=matches[0];
-  const source=relationships?.source?.data;
-  check(source?.type==='devices' && source.id===deviceID && attributes?.event_type==='motion');
-  const {start,end}=attributes;
-  check(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start<=receipt.at && receipt.at<end);
+  // The receipt identifies a signed notification. Several notifications can
+  // belong to a single history event, whose opaque ID is independent. Ring
+  // specifies device, event type and containment of the notification time.
   const at=receipt.at;
+  const matches=history.data.filter(item=>{
+    const source=item?.relationships?.source?.data;
+    const {event_type,start,end}=item?.attributes??{};
+    return item?.type==='history-events' && source?.type==='devices' && source.id===deviceID &&
+      event_type==='motion' && Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
+      start>0 && start<=at && at<=end;
+  });
+  requireThat(matches.length>0,422,'No matching camera motion covered that time on the first history page. No clip was requested.');
+  requireThat(matches.length===1,422,'Several recordings covered that time. No clip was requested.');
+  const {id,attributes:{end}}=matches[0];
+  check(typeof id==='string' && id.length>0);
   const limit=Math.min(end,window.monitoringEnds,at+5000);
   check(limit>at && limit+5000<=clock() && selected());
   await beforeDownload?.();

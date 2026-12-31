@@ -328,7 +328,7 @@ async function recordingFixture(t) {
   };
   h.env.recording=(url,opts)=>{
     if(url==='https://api.amazonvision.com/v1/history/devices/food/events?event_types=motion') {
-      return Response.json({data:[{type:'history-events',id:'event-'+eight,attributes:{
+      return Response.json({data:[{type:'history-events',id:'ring-recording-1',attributes:{
         event_type:'motion',start:eight-5000,end:eight+30000},relationships:{source:{data:{type:'devices',id:'food'}}}}]});
     }
     assert.equal(url,'https://api.amazonvision.com/v1/devices/food/media/video/download');
@@ -371,6 +371,26 @@ test('only explicit owner confirmation spends the household recording check, eve
   h.env.now+=minute;
   assert.equal((await h.diary(owner)).ringTest.check,undefined);
   assert.deepEqual(h.calls.map(c=>c.opts.method),['GET','POST']);
+});
+
+test('unmatched or overlapping history leaves the one download available without automatic retries',async t=>{
+  const h=await recordingFixture(t);
+  const original=h.env.recording;
+  for(const ambiguous of [false,true]) {
+    h.env.recording=async (...args)=>{
+      const {data:[item]}=await (await original(...args)).json();
+      return Response.json({data:ambiguous?[item,{...item,id:'another'}]:[]});
+    };
+    const response=await h.post(route,h.owner,h.offer);
+    assert.equal(response.status,422);
+    assert.match(response.body.error,ambiguous?/Several recordings/:/No matching camera motion/);
+    assert.equal(h.marker(),undefined);
+    assert.deepEqual((await h.diary(h.owner)).ringTest.check,h.offer);
+  }
+  assert.deepEqual(h.calls.map(c=>c.opts.method),['GET','GET']);
+  h.env.recording=original;
+  assert.equal((await h.post(route,h.owner,h.offer)).status,200);
+  assert.deepEqual(h.calls.map(c=>c.opts.method),['GET','GET','GET','POST']);
 });
 
 test('a failed durable write prevents the download and an uncertain media outcome cannot be replayed',async t=>{
