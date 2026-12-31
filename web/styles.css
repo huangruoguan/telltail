@@ -59,12 +59,20 @@ header{
  border-bottom:1px solid var(--line);background:var(--paper) var(--grain);background-blend-mode:luminosity
 }
 header+.content{margin-top:var(--header-height)}
-.pull-hint{
- position:absolute;top:calc(100% + 10px);left:50%;transform:translateX(-50%);pointer-events:none;
- background:var(--paper);border:1px solid var(--line);border-radius:24px;box-shadow:0 3px 10px #38322d16;
- font-size:14px;font-weight:600;color:var(--accent);padding:8px 16px;white-space:nowrap
+.pull-meter{
+ position:absolute;top:100%;left:50%;width:32px;height:32px;pointer-events:none;
+ fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;
+ transform:translate(-50%,calc(var(--drop,0px) / 2 - 9px)) scale(var(--progress,0));
+ opacity:0;transition:opacity .12s
 }
-.pull-hint:empty{display:none}
+.pull-meter.visible{opacity:1;transition:none}
+.pull-meter circle{transform:rotate(-90deg);transform-origin:center;stroke-dasharray:100;stroke-dashoffset:calc(100 - 100 * var(--progress,0))}
+.pull-meter path{transform-origin:center;transition:transform .16s}
+.pull-meter.ready path{transform:rotate(180deg)}
+.pull-hint{position:absolute;pointer-events:none;white-space:nowrap}
+@media(prefers-reduced-motion:no-preference){
+ .pull-hint{width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
 .bar,.content{width:min(1080px,90%);margin:auto}
 .bar{height:var(--bar-height);display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
 .brand{justify-self:start}
@@ -349,7 +357,14 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
  .banner .art{width:55%}
  .bar,.content{width:calc(100% - 24px)}
 }
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(prefers-reduced-motion:reduce){
+ *{transition:none!important}
+ .pull-hint:not(:empty){
+  top:calc(100% + 10px);left:50%;transform:translateX(-50%);
+  background:var(--paper);border:1px solid var(--line);border-radius:24px;box-shadow:0 3px 10px #38322d16;
+  font-size:14px;font-weight:600;color:var(--accent);padding:8px 16px
+ }
+}
 .camera{cursor:pointer;padding:14px 16px;border:1px solid var(--line);border-radius:14px;display:flex;align-items:center;gap:12px;font-size:16px}
 .camera:has(:checked){background:var(--accent-wash);border-color:var(--accent)}
 .camera input{accent-color:var(--accent);margin:0 0 0 auto;order:2;flex:none;width:18px;height:18px;min-height:0;padding:0}

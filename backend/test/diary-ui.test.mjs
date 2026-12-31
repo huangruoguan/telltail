@@ -9,6 +9,14 @@ import {headDownRule} from '../feeding.mjs';
 function diary(access,history={state:null,replaceState(value){this.state=value}}) {
   const source=readFileSync(new URL('../../web/app.js',import.meta.url),'utf8');
   const hint={textContent:''};
+  const meter={style:{setProperty(k,v){this[k]=String(v)},removeProperty(k){delete this[k]}},
+    classList:new Set()};
+  meter.classList.remove=(...names)=>names.forEach(k=>meter.classList.delete(k));
+  meter.classList.toggle=(k,on)=>on?meter.classList.add(k):meter.classList.delete(k);
+  const content={style:{transform:''},animate(frames,options) {
+    this.spring={frames,options,cancel:()=>{this.spring=null}};
+    return this.spring;
+  }};
   const handlers={},sheetHandlers={};
   const preview={innerHTML:'',replaceChildren(){this.innerHTML=''}};
   const form={dataset:{form:'preferences'},addEventListener(type,fn){this[type]=fn},
@@ -21,9 +29,10 @@ function diary(access,history={state:null,replaceState(value){this.state=value}}
     fields:{mealId:['breakfast','lunch'],mealName:['Breakfast','Lunch'],mealTime:['08:00','13:00'],
       monitoring:'60',grace:'30',timeZone:'America/Los_Angeles'}};
   const app={close(){},showModal(){},addEventListener(name,fn){sheetHandlers[name]=fn},
-    querySelector:selector=>selector==='form'?form:hint,replaceChildren(){},removeAttribute(){}};
+    querySelector:selector=>({'main.content':content,'.pull-meter':meter,form}[selector]??hint),
+    replaceChildren(){},removeAttribute(){}};
   const navigator={};
-  const window={scrollY:0,addEventListener(){},scrollTo(){}};
+  const window={scrollY:0,addEventListener(){},scrollTo(){},matchMedia:()=>({matches:false})};
   const location={search:'',reloads:0,reload(){this.reloads++}};
   const today='2026-12-31';
   const data={access,day:today,today,timeZone:'America/Los_Angeles',monitoring:'off',
@@ -48,7 +57,7 @@ function diary(access,history={state:null,replaceState(value){this.state=value}}
   });
   const click=async action=>{await act(action);return app.innerHTML};
   const submit=()=>sheetHandlers.submit({preventDefault(){},target:form});
-  return {click,boot,app,api,history,location,window,navigator,handlers,hint,data,form,submit,preview};
+  return {click,boot,app,api,history,location,window,navigator,handlers,hint,content,meter,data,form,submit,preview};
 }
 
 test('each tab has an accessible page name without an extra visible heading or profile block',async()=>{
@@ -321,28 +330,96 @@ test('Ring shortcut keeps the same icon and uses the phone app or desktop websit
   assert.doesNotMatch(await diary('member').click('tab:settings'),/Ring camera|ring:\/\/|ring\.jpg|ring\.com/);
 });
 
-test('pull to refresh fires once on release and ignores other gestures and dialogs',async()=>{
-  const {handlers,window,app,hint,location}=diary('owner');
-  const touch=(clientY,clientX=0)=>({target:{closest:()=>null},touches:[{clientX,clientY}],cancelable:true,preventDefault(){}});
+function pullGesture() {
+  const view=diary('owner');
+  const {handlers,content}=view;
+  const touch=(clientY,clientX=0)=>({target:{closest:()=>null},touches:[{clientX,clientY}],cancelable:true,
+    preventDefault(){this.prevented=true}});
   const start=()=>handlers.touchstart(touch(0));
-  const move=(y,x)=>handlers.touchmove(touch(y,x));
+  const move=(y,x)=>{
+    const e=touch(y,x);
+    handlers.touchmove(e);
+    return Boolean(e.prevented);
+  };
   const end=()=>handlers.touchend();
+  const settle=()=>content.spring?.onfinish();
+  return {...view,start,move,end,settle};
+}
+
+test('pull to refresh ignores other gestures, reversing below the threshold and open dialogs',()=>{
+  const {handlers,window,app,location,start,move,end,settle,content}=pullGesture();
   window.scrollY=80;
-  start();window.scrollY=0;move(120);end();
-  start();move(100,160);end();
-  start();move(-20);move(100);end();
-  start();move(120);handlers.touchcancel();end();
-  start();move(120);move(35);end();
-  start();handlers.touchstart({touches:[{},{}]});move(120);end();
-  app.open=true;start();move(120);end();app.open=false;
-  start();move(30);
+  start();window.scrollY=0;assert.equal(move(120),false);end();
+  start();assert.equal(move(100,160),false);end();
+  start();assert.equal(move(-20),false);move(100);end();
+  start();move(120);handlers.touchcancel();end();settle();
+  start();move(120);move(35);end();settle();
+  start();move(120);handlers.touchstart({touches:[{},{}]});end();settle();
+  app.open=true;start();assert.equal(move(120),false);end();
+  assert.equal(content.style.transform,'');
+  assert.equal(location.reloads,0);
+});
+
+test('the page follows a pull with increasing resistance and springs back before a single reload',async()=>{
+  const {click,history,hint,meter,content,location,start,move,end,settle}=pullGesture();
+  await click('tab:diary');
+  await click('filter:water');
+  await click('previous');
+  const offset=()=>parseFloat(meter.style['--drop']);
+  start();
+  assert.equal(move(40),true);
+  const first=offset();
+  assert.ok(first>20 && first<40);
   assert.equal(hint.textContent,'Pull to refresh');
-  move(100);
+  assert.equal(meter.classList.has('ready'),false);
+  move(80);
+  const second=offset();
+  assert.ok(second>first && second-first<first);
+  assert.equal(meter.classList.has('ready'),true);
   assert.equal(hint.textContent,'Release to refresh');
+  move(800);
+  assert.ok(offset()>second && offset()<160);
+  assert.equal(content.style.transform,'translate3d(0,'+meter.style['--drop']+',0)');
+  move(80);
+  assert.equal(offset(),second);
   assert.equal(location.reloads,0);
   end();end();
+  assert.equal(location.reloads,0);
+  assert.equal(content.spring.frames[0].transform,content.style.transform);
+  assert.equal(content.spring.frames[1].transform,'translate3d(0,0,0)');
+  assert.equal(meter.classList.has('visible'),false);
+  settle();end();
   assert.equal(location.reloads,1);
+  assert.equal(history.state.refreshView.section,'diary');
+  assert.equal(history.state.refreshView.filter,'water');
+  assert.equal(history.state.refreshView.day,'2026-12-30');
+  assert.equal(content.style.transform,'');
   assert.equal(hint.textContent,'');
+});
+
+test('an interrupted spring cannot refresh a different view',async()=>{
+  const {click,content,location,start,move,end}=pullGesture();
+  start();move(90);end();
+  const old=content.spring;
+  await click('tab:settings');
+  old.onfinish();
+  assert.equal(content.style.transform,'');
+  assert.equal(location.reloads,0);
+});
+
+test('reduced motion keeps the prompt and refresh gesture without displacement or delay',()=>{
+  const {window,hint,content,location,start,move,end}=pullGesture();
+  window.matchMedia=()=>({matches:true});
+  start();move(79);
+  assert.equal(hint.textContent,'Pull to refresh');
+  end();
+  assert.equal(location.reloads,0);
+  start();move(80);
+  assert.equal(content.style.transform,'');
+  assert.equal(hint.textContent,'Release to refresh');
+  end();
+  assert.equal(location.reloads,1);
+  assert.equal(content.spring,undefined);
 });
 
 test('owners see real Ring connection steps and never see recording checks from stale responses',async()=>{

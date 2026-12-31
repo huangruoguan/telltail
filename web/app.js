@@ -109,7 +109,7 @@ function notify(message) {
   timeout = setTimeout(() => toast.textContent='',3500);
 }
 function clearView() {
-  cancelPull();
+  resetPull();
   turn++;
   clearTimeout(lockTimer);
   state=null;
@@ -146,6 +146,8 @@ function top() {
   return '<header><div class="bar">'+button('reload',logo,'brand','title="Refresh Telltail"')+nav()+
     '<div class="account">'+(state.demo?'<span class="sample">Sample diary</span>':'')+
     button('account',icon('user-round',21),'account-btn','aria-label="Account"')+'</div></div>'+
+    '<svg class="pull-meter" viewBox="0 0 32 32" aria-hidden="true">'+
+    '<circle cx="16" cy="16" r="13" pathLength="100"/><path d="M16 10v12m-5-5 5 5 5-5"/></svg>'+
     '<div class="pull-hint" role="status"></div></header>';
 }
 function datePicker() {
@@ -456,11 +458,13 @@ function settings() {
     (localOnly?'':'<p class="build-info" id="build-info"></p>');
 }
 function draw(interactive=true) {
+  resetPull();
   app.innerHTML=top()+'<main class="content" aria-label="'+tabs[section][0]+'">'+({overview,diary:journal,settings}[section]())+'</main>';
   if(section==='settings') showBuild();
   if (interactive) lockLater();
 }
 function modal(title,body) {
+  resetPull();
   sheet.innerHTML='<div class="sheet-inner"><div class="sheet-head"><h2 id="sheetTitle">'+safe(title)+'</h2>'+
     square('close','x','Close')+'</div>'+body+'<p id="error" role="alert"></p></div>';
   if (!sheet.open) sheet.showModal();
@@ -623,42 +627,74 @@ function failure(e) {
 // against the new session before restoring the private view.
 function reloadPage() {
   if(!state || pending || sheet.open) return;
+  resetPull();
   const day=state.day===state.today?null:state.day;
   history.replaceState({refreshView:{section,journalView,filter,day}},'','/');
   window.scrollTo(0,0);
   location.reload();
 }
-// A new single-finger pull must start at the top. Don't hijack a scroll
-// returning to the top, a pinch, or a gesture inside a sheet.
+// Only the page moves. Both navigation bars stay anchored to the viewport.
+const refreshDistance=80;
 let pull;
-function cancelPull() {
-  if(pull) pull.hint.textContent='';
+function resetPull() {
+  if(!pull) return;
+  pull.spring?.cancel();
+  pull.content.style.transform='';
+  pull.meter.style.removeProperty('--progress');
+  pull.meter.style.removeProperty('--drop');
+  pull.meter.classList.remove('ready','visible');
+  pull.hint.textContent='';
   pull=null;
 }
+function releasePull(commit=false) {
+  if(!pull || pull.spring) return;
+  const current=pull;
+  const {content,meter,hint}=current;
+  const refresh=commit && current.ready;
+  const settle=()=>{
+    if(pull!==current) return;
+    resetPull();
+    if(refresh) reloadPage();
+  };
+  if(!content.style.transform || !content.animate) return settle();
+  hint.textContent=refresh?'Refreshing…':'';
+  meter.classList.remove('visible');
+  // A reload would interrupt the spring if started on the touchend frame.
+  current.spring=content.animate([
+    {transform:content.style.transform},{transform:'translate3d(0,0,0)'}
+  ],{duration:320,easing:'cubic-bezier(.2,.9,.3,1.2)',fill:'forwards'});
+  current.spring.onfinish=settle;
+}
 document.addEventListener('touchstart',e=>{
-  cancelPull();
+  if(pull?.spring) return;
+  if(pull) return releasePull();
   if(!state || pending || sheet.open || window.scrollY>0 || e.touches.length!==1 ||
     e.target.closest('nav, dialog, input, select, textarea')) return;
   const {clientX:x,clientY:y}=e.touches[0];
-  pull={x,y,hint:app.querySelector('.pull-hint'),ready:false};
+  pull={x,y,hint:app.querySelector('.pull-hint'),meter:app.querySelector('.pull-meter'),
+    content:app.querySelector('main.content'),reduced:window.matchMedia('(prefers-reduced-motion: reduce)').matches};
 },{passive:true});
 document.addEventListener('touchmove',e=>{
-  if(!pull) return;
-  if(e.touches.length!==1 || window.scrollY>0 || !e.cancelable) return cancelPull();
+  if(!pull || pull.spring) return;
+  if(e.touches.length!==1 || window.scrollY>0 || !e.cancelable) return releasePull();
   const {clientX,clientY}=e.touches[0];
   const distance=clientY-pull.y;
-  if(distance<=Math.abs(clientX-pull.x)) return cancelPull();
+  if(distance<=Math.abs(clientX-pull.x)) return releasePull();
   e.preventDefault();
-  pull.ready=distance>=80;
+  pull.ready=distance>=refreshDistance;
   const label=pull.ready?'Release to refresh':distance>=12?'Pull to refresh':'';
   if(pull.hint.textContent!==label) pull.hint.textContent=label;
+  if(pull.reduced) return;
+  // Start close to the finger, then resist more as the pull approaches 160px.
+  const drop=160*distance/(200+distance);
+  pull.content.style.transform='translate3d(0,'+drop+'px,0)';
+  pull.meter.style.setProperty('--drop',drop+'px');
+  pull.meter.style.setProperty('--progress',Math.min(1,distance/refreshDistance));
+  pull.meter.classList.add('visible');
+  pull.meter.classList.toggle('ready',pull.ready);
 },{passive:false});
-document.addEventListener('touchcancel',cancelPull);
-document.addEventListener('touchend',()=>{
-  const ready=pull?.ready;
-  cancelPull();
-  if(ready) reloadPage();
-});
+document.addEventListener('touchcancel',()=>releasePull());
+document.addEventListener('touchend',()=>releasePull(true));
 async function boot() {
   clearView();
   const id=turn;
@@ -795,7 +831,7 @@ window.addEventListener('pageshow',e=>{if(e.persisted) boot()});
 // Recheck an open diary when a meal window or home date changes. Background
 // refreshes must never dismiss a form or extend the screen's inactivity timer.
 async function refresh(resuming=false) {
-  if(document.hidden || !state || pending) return;
+  if(document.hidden || !state || pending || pull) return;
   const id=turn, current=state, today=dateOf(Date.now());
   const isDue=current.meals.some(m=>
     m.pending ||
@@ -812,7 +848,7 @@ async function refresh(resuming=false) {
     }
     const followToday=current.day===current.today && current.today!==today;
     const diary=await api.read(followToday ? today : current.day);
-    if(id!==turn || current!==state || sheet.open || pending) return;
+    if(id!==turn || current!==state || sheet.open || pending || pull) return;
     state=diary;
     draw(false);
   } catch (e) {
@@ -822,7 +858,11 @@ async function refresh(resuming=false) {
     reconnect('Unable to refresh','Reconnect to load your private diary.');
   }
 }
-document.addEventListener('visibilitychange',()=>{checkBuild(); refresh(true)});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden) resetPull();
+  checkBuild();
+  refresh(true);
+});
 window.addEventListener('pageshow',()=>checkBuild());
 sheet.addEventListener('close',applyUpdate);
 setInterval(()=>{applyUpdate(); refresh()},30000);
