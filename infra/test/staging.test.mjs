@@ -11,12 +11,13 @@ import {packageAnalysis, packageStaging} from '../../Tools/package-staging.mjs';
 
 const outdir = mkdtempSync(join(tmpdir(), 'telltail-cdk-'));
 after(() => rmSync(outdir, {recursive: true, force: true}));
-const {app, foundation, stack} = createStaging(outdir);
+const {app, foundation, infrastructure, stack} = createStaging(outdir);
 const assembly = app.synth();
 const base = assembly.getStackArtifact(foundation.artifactId).template;
 const release = assembly.getStackArtifact(stack.artifactId).template;
+const infra = assembly.getStackArtifact(infrastructure.artifactId).template;
 // Resolve only explicit cross-stack exports, so every reference is checked.
-const linked = JSON.parse(JSON.stringify(release), (_, value) => {
+const linked = JSON.parse(JSON.stringify({...release,Resources:{...release.Resources,...infra.Resources}}), (_, value) => {
   const name = value?.['Fn::ImportValue'];
   if (!name) return value;
   const output = Object.values(base.Outputs).find(o => o.Export?.Name === name);
@@ -47,12 +48,14 @@ const failures = single('AWS::SQS::Queue', p => p.QueueName === 'telltail-stagin
 function getRole(name) {
   const [id, resource] = Object.entries(template.findResources('AWS::IAM::Role'))
     .find(([id]) => id.startsWith(name));
-  return {...resource.Properties, attr: key => ({'Fn::GetAtt': [id, key]})};
+  return {...resource.Properties, ref: {Ref:id}, attr: key => ({'Fn::GetAtt': [id, key]})};
 }
 const role = getRole('RuntimeRole');
 const analysisRole = getRole('AnalysisRole');
 const github = getRole('GitHub');
 const execution = getRole('Execution');
+const publisher = getRole('InfraGitHub');
+const apply = getRole('InfraExecution');
 
 function grants(identity, expected) {
   assert.equal(identity.ManagedPolicyArns, undefined);
@@ -72,7 +75,7 @@ function grants(identity, expected) {
 }
 
 test('OIDC accepts only the immutable repository identity on main through the release workflow', () => {
-  template.resourceCountIs('AWS::IAM::Role', 4);
+  template.resourceCountIs('AWS::IAM::Role', 6);
   const provider = single('AWS::IAM::OIDCProvider');
   assert.equal(provider.Url, 'https://token.actions.githubusercontent.com');
   assert.deepEqual(provider.ClientIdList, ['sts.amazonaws.com']);
@@ -92,7 +95,7 @@ test('OIDC accepts only the immutable repository identity on main through the re
     'token.actions.githubusercontent.com:job_workflow_ref':
       'huangruoguan/telltail/.github/workflows/deploy.yml@refs/heads/main',
   }});
-  for (const [identity, service] of [[execution, 'cloudformation'], [role, 'lambda'], [analysisRole, 'lambda']]) {
+  for (const [identity, service] of [[execution, 'cloudformation'], [apply, 'cloudformation'], [role, 'lambda'], [analysisRole, 'lambda']]) {
     assert.deepEqual(identity.AssumeRolePolicyDocument.Statement, [{
       Action: 'sts:AssumeRole', Effect: 'Allow', Principal: {Service: service + '.amazonaws.com'},
     }]);
@@ -199,7 +202,7 @@ test('configuration stays out of the template and Lambda environment', () => {
   }
   assert.deepEqual(base.Outputs.OpenAISecretArn.Value, openAI.ref);
   assert.deepEqual(web.Environment.Variables, {
-    PILOT_TABLE: table.ref, PILOT_SECRET: config.ref, PILOT_ORIGIN: api.attr('ApiEndpoint'),
+    PILOT_TABLE: table.ref, PILOT_SECRET: config.ref, PILOT_ORIGIN: api.attr('ApiEndpoint'), JOBS_URL: jobs.ref,
   });
   assert.equal(web.Handler, 'aws/index.handler');
   assert.equal(web.Runtime, 'nodejs24.x');
@@ -214,11 +217,16 @@ test('configuration stays out of the template and Lambda environment', () => {
   template.resourceCountIs('AWS::Events::Rule', 0);
 });
 
-test('web can only read the original secret, update the pilot item and write its own logs', () => {
+test('web adds only transactional diary and budget access and send to the jobs queue', () => {
   assert.deepEqual(web.Role, role.attr('Arn'));
   assert.equal(role.ManagedPolicyArns, undefined);
   template.resourceCountIs('AWS::IAM::Policy', 0);
   assert.equal(role.Policies.length, 1);
+  const source = {ArnEquals: {'lambda:SourceFunctionArn': functionARN(web)}};
+  const keys = {...source, Null: {'dynamodb:LeadingKeys': 'false'},
+    'ForAllValues:StringLike': {'dynamodb:LeadingKeys': ['ANALYSIS#STATE', 'DIARY#????-??-??']}};
+  const webPolicy = linked.Resources.WebAccess.Properties;
+  assert.deepEqual(webPolicy.RoleName, role.ref);
   assert.deepEqual(role.Policies[0].PolicyDocument.Statement, [
     {Effect: 'Allow', Action: 'secretsmanager:GetSecretValue', Resource: config.ref},
     {Effect: 'Allow', Action: 'dynamodb:UpdateItem', Resource: table.attr('Arn'),
@@ -226,14 +234,27 @@ test('web can only read the original secret, update the pilot item and write its
         'ForAllValues:StringEquals': {'dynamodb:LeadingKeys': ['staging-v1']}}},
     {Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: logs.attr('Arn')},
   ]);
+  assert.deepEqual(webPolicy.PolicyDocument.Statement, [
+    {Effect: 'Allow', Action: 'dynamodb:GetItem', Resource: table.attr('Arn'), Condition: keys},
+    {Effect: 'Allow', Action: 'dynamodb:UpdateItem', Resource: table.attr('Arn'),
+      Condition: {...keys, 'ForAnyValue:StringEquals': {'dynamodb:EnclosingOperation': ['TransactWriteItems']}}},
+    {Effect: 'Allow', Action: 'sqs:SendMessage', Resource: jobs.attr('Arn'), Condition: source},
+  ]);
 });
 
-test('the worker is isolated from the household, web configuration, failure queue and all triggers', () => {
+test('one mapping in infrastructure, no public worker or database and config permissions', () => {
   template.resourceCountIs('AWS::Lambda::Function', 2);
-  for (const type of ['AWS::Lambda::EventSourceMapping', 'AWS::Lambda::Url', 'AWS::Scheduler::Schedule',
+  const trigger = single('AWS::Lambda::EventSourceMapping');
+  assert.equal(base.Resources[trigger.id], undefined);
+  assert.deepEqual(infra.Resources[trigger.id].DependsOn, ['WebAccess','WorkerAccess']);
+  assert.deepEqual(linked.Resources[trigger.id].Properties, {BatchSize:1, Enabled:true, EventSourceArn:jobs.attr('Arn'),
+    Tags:[{Key:'TelltailStack',Value:'telltail-infrastructure'}],
+    FunctionName:functionARN(worker), ScalingConfig:{MaximumConcurrency:2}});
+  for (const type of ['AWS::Lambda::Url', 'AWS::Scheduler::Schedule',
     'AWS::SecretsManager::ResourcePolicy']) template.resourceCountIs(type, 0);
   assert.deepEqual(worker.Role, analysisRole.attr('Arn'));
-  assert.deepEqual(worker.Environment.Variables, {OPENAI_SECRET_ARN: openAI.ref});
+  assert.deepEqual(worker.Environment.Variables,
+    {OPENAI_SECRET_ARN: openAI.ref, JOBS_ARN: jobs.attr('Arn'), WEB_ARN:functionARN(web)});
   assert.equal(worker.Handler, 'aws/analysis.handler');
   assert.equal(worker.Runtime, 'nodejs24.x');
   assert.deepEqual(worker.Architectures, ['arm64']);
@@ -241,11 +262,15 @@ test('the worker is isolated from the household, web configuration, failure queu
   assert.equal(workerLogs.RetentionInDays, 7);
   const allowed = grants(analysisRole, ['secretsmanager:GetSecretValue', 'sqs:ReceiveMessage', 'sqs:DeleteMessage',
     'sqs:GetQueueAttributes', 'logs:CreateLogStream', 'logs:PutLogEvents']);
+  const workerPolicy=linked.Resources.WorkerAccess.Properties;
+  assert.deepEqual(workerPolicy.RoleName,analysisRole.ref);
+  assert.deepEqual(workerPolicy.PolicyDocument.Statement,[{Effect:'Allow', Action:'lambda:InvokeFunction',
+    Resource:functionARN(web),Condition:{ArnEquals: {'lambda:SourceFunctionArn': functionARN(worker)}}}]);
   assert.deepEqual(allowed['secretsmanager:GetSecretValue'].Condition,
     {ArnEquals: {'lambda:SourceFunctionArn': functionARN(worker)}});
   for (const [action, policy] of Object.entries(allowed)) {
     const target = action.startsWith('sqs:') ? jobs.attr('Arn') :
-      action.startsWith('logs:') ? workerLogs.attr('Arn') : openAI.ref;
+      action.startsWith('logs:') ? workerLogs.attr('Arn') : action==='lambda:InvokeFunction'?functionARN(web):openAI.ref;
     assert.deepEqual(policy.Resource, target, action);
   }
 });
@@ -279,10 +304,11 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
   assert.deepEqual(zips.sort(), [web, worker].map(f => 'asset.' + f.Code.S3Key).sort());
   const workerArchive = join(outdir, 'asset.' + worker.Code.S3Key);
   assert.deepEqual(readFileSync(workerArchive), readFileSync(packageAnalysis()));
-  assert.equal(execFileSync('/usr/bin/unzip', ['-Z1', workerArchive], {encoding: 'utf8'}).trim(), 'aws/analysis.mjs');
+  assert.deepEqual(execFileSync('/usr/bin/unzip', ['-Z1', workerArchive], {encoding: 'utf8'}).trim().split('\n'),
+    ['aws/analysis.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-clip.mjs','backend/video.mjs']);
   const archive = join(outdir, 'asset.' + web.Code.S3Key);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
-  assert.equal(new Set(entries).size, 32);
+  assert.equal(new Set(entries).size, 34);
   assert.ok(entries.includes('backend/household.mjs'));
   assert.ok(entries.includes('backend/recording-check.mjs'));
   assert.ok(entries.includes('backend/ring-clip.mjs'));
@@ -299,14 +325,13 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
   assert.deepEqual(readFileSync(archive), readFileSync(packageStaging()));
 });
 
-test('the packaged worker rejects invocation without inspecting a job or loading dependencies', async () => {
+test('the packaged worker rejects malformed deliveries without reading secrets or logging events', async () => {
   const unpacked = join(outdir, 'analysis');
   execFileSync('/usr/bin/unzip', ['-q', join(outdir, 'asset.' + worker.Code.S3Key), '-d', unpacked]);
   const path = join(unpacked, 'aws/analysis.mjs');
-  assert.doesNotMatch(readFileSync(path, 'utf8'), /import|require\(|process\.|console\.|fetch\(/);
+  assert.doesNotMatch(readFileSync(path, 'utf8'), /console\.|PILOT_SECRET|client-dynamodb|client-sqs/);
   const {handler} = await import(pathToFileURL(path).href);
-  const event = new Proxy({}, {get() { throw Error('Unexpected event access'); }});
-  await assert.rejects(handler(event), {message: 'Analysis is disabled.'});
+  await assert.rejects(handler({Records:[]}), {message: 'Analysis job unavailable.'});
 });
 
 test('the packaged receiver serves the PWA and rejects unsigned motion before reading configuration', async () => {
@@ -341,4 +366,101 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
     assert.deepEqual(Buffer.from(image.body, 'base64'), readFileSync(join(unpacked, 'web', path)));
   }
   assert.equal((await send('GET', '/assets/unknown.webp')).statusCode, 404);
+});
+
+test('infrastructure workflow cannot modify the foundation or bypass the change set and its own service role', () => {
+  assert.equal(publisher.RoleName, 'telltail-infrastructure-github');
+  const trust=structuredClone(github.AssumeRolePolicyDocument);
+  trust.Statement[0].Condition.StringEquals['token.actions.githubusercontent.com:job_workflow_ref'] =
+    'huangruoguan/telltail/.github/workflows/infrastructure.yml@refs/heads/main';
+  assert.deepEqual(publisher.AssumeRolePolicyDocument,trust);
+  const a=grants(publisher,['iam:PassRole','cloudformation:GetTemplate','cloudformation:DescribeStacks',
+    'cloudformation:CreateChangeSet','cloudformation:DescribeChangeSet','cloudformation:ExecuteChangeSet']);
+  const target=name=>({'Fn::Join':['',['arn:aws:cloudformation:us-east-2:',{Ref:'AWS::AccountId'},':stack/telltail-'+name+'/*']]});
+  assert.deepEqual(a['iam:PassRole'].Resource,apply.attr('Arn'));
+  assert.deepEqual(a['iam:PassRole'].Condition,{StringEquals:{'iam:PassedToService':'cloudformation.amazonaws.com'}});
+  assert.deepEqual(a['cloudformation:GetTemplate'].Resource,[target('foundation'),target('infrastructure')]);
+  assert.deepEqual(a['cloudformation:DescribeStacks'].Resource,[target('infrastructure'),target('staging')]);
+  for(const op of ['CreateChangeSet','DescribeChangeSet','ExecuteChangeSet']) {
+    const rule=a['cloudformation:'+op];
+    assert.deepEqual(rule.Resource,target('infrastructure'));
+    const scope=[rule.Condition.StringLike['cloudformation:ChangeSetName']].flat();
+    assert.equal(scope[0],'telltail-ci-*');
+    if(op!=='CreateChangeSet') assert.deepEqual(scope.slice(1),[{'Fn::Join':['',[
+      'arn:aws:cloudformation:us-east-2:',{Ref:'AWS::AccountId'},':changeSet/telltail-ci-*/*']]}]);
+  }
+  assert.deepEqual(a['cloudformation:CreateChangeSet'].Condition.ArnEquals,
+    {'cloudformation:RoleArn':apply.attr('Arn')});
+});
+
+test('only two runtime roles have boundaries, each exactly covering the baseline and approved supplement',()=>{
+  template.resourceCountIs('AWS::IAM::ManagedPolicy',2);
+  for(const [identity,key] of [[role,'WebAccess'],[analysisRole,'WorkerAccess']]){
+    const limit=base.Resources[identity.PermissionsBoundary.Ref];
+    assert.equal(limit.Type,'AWS::IAM::ManagedPolicy');
+    assert.equal(limit.Properties.Roles,undefined);
+    assert.deepEqual(limit.Properties.PolicyDocument.Statement,[
+      ...identity.Policies[0].PolicyDocument.Statement,
+      ...linked.Resources[key].Properties.PolicyDocument.Statement
+    ]);
+  }
+  for(const identity of [github,execution,publisher,apply]) assert.equal(identity.PermissionsBoundary,undefined);
+});
+
+test('infrastructure execution is restricted to bounded role policies and worker mapping operations',()=>{
+  assert.equal(apply.RoleName,'telltail-infrastructure-cloudformation');
+  const statements=apply.Policies[0].PolicyDocument.Statement;
+  assert.equal(apply.Policies.length,1);
+  assert.equal(apply.ManagedPolicyArns,undefined);
+  const mapping={'Fn::Join':['',['arn:aws:lambda:us-east-2:',{Ref:'AWS::AccountId'},':event-source-mapping:*']]};
+  const fn={ArnEquals:{'lambda:FunctionArn':functionARN(worker)}};
+  const marker={'aws:RequestTag/TelltailStack':'telltail-infrastructure'};
+  const existing={'aws:ResourceTag/TelltailStack':'telltail-infrastructure'};
+  const stack={
+    'aws:ResourceTag/aws:cloudformation:stack-name':'telltail-infrastructure',
+    'aws:ResourceTag/aws:cloudformation:logical-id':'AnalysisTrigger',
+  };
+  const request={
+    'aws:RequestTag/aws:cloudformation:stack-name':'telltail-infrastructure',
+    'aws:RequestTag/aws:cloudformation:logical-id':'AnalysisTrigger',
+  };
+  const writeKeys={
+    Null:{'aws:TagKeys':'false'},
+    'ForAllValues:StringEquals':{'aws:TagKeys':['TelltailStack','aws:cloudformation:stack-id',
+      'aws:cloudformation:stack-name','aws:cloudformation:logical-id']},
+  };
+  assert.deepEqual(statements,[
+    {Action:'iam:GetRolePolicy', Effect:'Allow',Resource:[analysisRole.attr('Arn'),role.attr('Arn')]},
+    ...[role,analysisRole].map(identity=>({Action:['iam:DeleteRolePolicy','iam:PutRolePolicy'],Effect:'Allow',
+      Resource:identity.attr('Arn'),Condition:{ArnEquals:{'iam:PermissionsBoundary':identity.PermissionsBoundary}}})),
+    {Action:'lambda:CreateEventSourceMapping', Effect:'Allow', Resource:'*',
+      Condition:{...fn,...writeKeys,StringEquals:{...marker,'aws:RequestedRegion':'us-east-2'},
+        StringEqualsIfExists:request}},
+    {Action:['lambda:DeleteEventSourceMapping','lambda:GetEventSourceMapping','lambda:UpdateEventSourceMapping'],
+      Effect:'Allow',Resource:mapping,Condition:{...fn,StringEquals:existing,StringEqualsIfExists:stack}},
+    {Action:'lambda:TagResource',Effect:'Allow',Resource:mapping,
+      Condition:{...writeKeys,StringEquals:marker,StringEqualsIfExists:{...existing,...stack,...request}}},
+    {Action:'lambda:ListTags',Effect:'Allow',Resource:mapping,
+      Condition:{StringEquals:existing,StringEqualsIfExists:stack}},
+    {Action:'lambda:UntagResource',Effect:'Allow',Resource:mapping,Condition:{
+      StringEquals:{...existing,...stack},Null:{'aws:TagKeys':'false'},
+      'ForAllValues:StringEquals':{'aws:TagKeys':['TelltailStack']}}},
+  ]);
+});
+
+test('deployment and one-time enrollment scripts work against the synthesized assembly with a fake control plane',()=>{
+  const opts={encoding:'utf8',timeout:10000,env:{TMPDIR:tmpdir(),PATH:'/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}};
+  const artifact=join(outdir,'enroll.py');
+  execFileSync('python3',['-B',join(import.meta.dirname,'../../Tools/package-enrollment.py'),
+    join(outdir,'telltail-foundation.template.json'),artifact],opts);
+  execFileSync('python3',['-B',join(import.meta.dirname,'infrastructure_test.py'),outdir,artifact],opts);
+});
+
+test('read-only enrollment reviewer accepts only the observed dependency chain and the six property changes',()=>{
+  const opts={encoding:'utf8',timeout:10000,env:{TMPDIR:tmpdir(),PATH:'/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}};
+  const reviewer=join(outdir,'review.py');
+  execFileSync('python3',['-B',join(import.meta.dirname,'../../Tools/package-enrollment.py'),
+    join(outdir,'telltail-foundation.template.json'),reviewer,'--review-only'],opts);
+  assert.doesNotMatch(readFileSync(reviewer,'utf8'),/create-change-set|execute-change-set|delete-change-set|\bAPPLY\b/);
+  execFileSync('python3',['-B',join(import.meta.dirname,'review_enrollment_test.py'),outdir,reviewer],opts);
 });

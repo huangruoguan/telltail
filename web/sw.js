@@ -1,5 +1,5 @@
 // Cache only the public UI. Never intercept login redirects, API calls or media.
-const version = 'telltail-shell-24';
+const version = 'telltail-shell-25';
 const assets = ['/', '/styles.css', '/app.js', '/client.js', '/manifest.webmanifest',
   '/assets/portrait.webp', '/assets/wordmark.webp', '/assets/paper.webp', '/assets/mealtime.webp',
   '/assets/journal.webp', '/assets/icons.svg', '/assets/icon-180.png',

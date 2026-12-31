@@ -8,6 +8,7 @@ import {accounts, change, snapshot} from './diary.mjs';
 import {example} from './sample.mjs';
 import {ringStaging,ringRealm} from './ring-staging.mjs';
 import {householdStore,householdAccess} from './household.mjs';
+import {localDay,checkDay} from './time.mjs';
 
 const assets = new Map([
   ['/','text/html'], ['/app.js','text/javascript'], ['/client.js','text/javascript'],
@@ -36,7 +37,7 @@ async function payload(req) {
   try {return JSON.parse(raw)} catch {throw new RequestError(400,'Invalid JSON.')}
 }
 
-export function createApp({db,origin,secret,clientID,clientSecret,demo=false,googleRequest,clock=Date.now,ringConfig,continuation,diagnostic}) {
+export function createApp({db,origin,secret,clientID,clientSecret,demo=false,googleRequest,clock=Date.now,ringConfig,continuation,diagnostic,analysis}) {
   const site = new URL(origin);
   const secure = site.protocol === 'https:';
   const loopback = ['localhost','127.0.0.1'].includes(site.hostname);
@@ -53,6 +54,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
   const ring=home && ringStaging({store:home,clock,config:ringConfig,continuation});
   const access=home && householdAccess({store:home,crypto,ownerEmail:ringConfig.ownerEmail,clock});
   const recording=home && diagnostic?.(home);
+  const jobs=home && analysis?.(home,ring);
   // The standalone preview and Google-only server retain per-user diaries.
   const diaries = !home && accounts(db,crypto);
   const logins = access || sessions(db);
@@ -86,7 +88,8 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         return send(200,{ok:true});
       }
       if (ring && post && path==='/ring/webhook') {
-        ring.webhook(await readBody(req,'application/json',65536),req.headers['x-signature']);
+        const received=ring.webhook(await readBody(req,'application/json',65536),req.headers['x-signature']);
+        await jobs?.admit(received);
         return send(200,{ok:true});
       }
       if (!get) requireThat(post && req.headers.origin===origin && req.headers['x-telltail']==='1',403);
@@ -150,6 +153,11 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       }
       requireThat(user,401,'Sign in to view your diary.');
       requireThat(!member || path==='/api/v1/diary',403,'Only the owner can do that.');
+      if(jobs && post && path==='/api/v1/analysis') {
+        const command=await payload(req);
+        requireThat(principal(sid)==='owner',403);
+        return send(200,await jobs.control(command));
+      }
       if(access && path==='/api/v1/household') {
         return send(200,access.sharing(sid,post?await payload(req):undefined));
       }
@@ -175,6 +183,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       requireThat(path==='/api/v1/diary',404,'Page not found.');
       const body = post ? await payload(req) : undefined;
       const {diary,revision} = home ? home.read() : diaries.read(user);
+      const previous=jobs && post && {timeZone:diary.timeZone,schedule:diary.schedule};
       const now = clock();
       if (post) {
         requireThat(principal(sid)===user,401);
@@ -183,9 +192,22 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         requireThat(body?.revision===revision,409,'The diary changed. Refresh before saving.');
         change(diary,member ? {action:'preferences',name:diary.name,timeZone:diary.timeZone,schedule:cmd.schedule} : cmd,now);
       }
-      // Receiving metadata cannot establish meal coverage or a missed meal.
       const display=ring ? {...diary,trackingSince:null,watchers:[]} : diary;
+      let analysisView;
+      if(jobs) {
+        const day=query.get('day') || localDay(now,diary.timeZone);
+        checkDay(day);
+        requireThat(day<=localDay(now,diary.timeZone));
+        analysisView=await jobs.display(diary,day,user==='owner',previous);
+        display.trackingSince=analysisView.since;
+        display.visits=[...diary.visits,...analysisView.page.visits];
+        display.gaps=[...diary.gaps,...analysisView.page.gaps];
+      }
       const view = snapshot(display,revision+(post?1:0),query.get('day'),now,demo);
+      if(analysisView) {
+        view.monitoring=analysisView.monitoring;
+        if(!member) view.analysis=analysisView.analysis;
+      }
       if(ring) {
         view.access=user;
         if(member) {

@@ -8,6 +8,7 @@ import {vault,hash} from '../auth.mjs';
 import {blank} from '../diary.mjs';
 import {ringRealm} from '../ring-staging.mjs';
 import {stagingHandler} from '../../aws/staging.mjs';
+import {runJob} from '../../aws/analysis.mjs';
 import {container} from './mp4.mjs';
 
 const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
@@ -58,14 +59,21 @@ function harness(t,override={},aws=false) {
     googleRequest,ringConfig:{...config,request},...override};
   const app=createApp({db,origin,...cfg,clock:()=>env.now});
   t.after(()=>{app.emit('close');db.close()});
+  const rows=new Map(),queue=[];
+  const store={
+    async claim(){if(env.busy) throw Error('Busy'); return {data:env.blob}},
+    async read(key){return rows.get(key)},
+    async finish(lock,bytes,updates=[]){
+      if(env.failed) throw Error('Failure');
+      if(bytes) env.blob=bytes;
+      for(const [key,value] of updates) rows.set(key,value);
+    }
+  };
+  const run=event=>stagingHandler({origin,store,clock:()=>env.now,configuration:async()=>cfg,
+    enqueue:aws==='analysis'?async id=>{if(env.queueDown) throw Error();queue.push(id)}:undefined})(event);
   async function send(url,{cookie='',raw,type=json,headers={}}={}) {
     if(aws) {
-      const store={
-        async claim(){if(env.busy) throw Error('Busy'); return {data:env.blob}},
-        async finish(lock,bytes){if(env.failed) throw Error('Failure'); if(bytes) env.blob=bytes}
-      };
       // Simulate a fresh Lambda and SQLite connection for every HTTP request.
-      const run=stagingHandler({origin,store,clock:()=>env.now,configuration:async()=>cfg});
       const [rawPath,rawQueryString='']=url.split('?');
       const r=await run({version:'2.0',rawPath,rawQueryString,cookies:cookie.split('; '),
         headers:{host:'test.example.org','content-type':type,...headers},
@@ -119,7 +127,8 @@ function harness(t,override={},aws=false) {
       data:{id,type,attributes:{source,timestamp:at,sub_type:'human'}}},null,1);
     return send('/ring/webhook',{raw,headers:{'x-signature':sig(raw)}});
   };
-  return {env,calls,db,send,login,exchange,redirect,post,session,diary,link,choose,event};
+  return {env,calls,db,send,login,exchange,redirect,post,session,diary,link,choose,event,queue,rows,
+    broker:analysisJob=>run({analysisJob})};
 }
 
 test('AWS pilot keeps Google, Ring and camera state across cold starts and never acknowledges a failed write',async t=>{
@@ -750,4 +759,332 @@ test('owner-only hostname diagnostic consumes one attempt without reading media 
     assert.deepEqual(await h.diary(owner),before);
     assert.deepEqual(h.calls.map(c=>c.opts.method),['GET','POST']);
   }
+});
+
+// Synthetic first-party boundaries. No live access, recordings, keys or SDK.
+async function pilot(t) {
+  const h=harness(t,{},'analysis'),e=h.env;
+  e.devices=structuredClone(devices);
+  e.devices.data[0].attributes.name='Tuanz Cam';
+  const cookie=await h.link();
+  await h.choose(cookie);
+  const diary=()=>h.diary(cookie);
+  const mode=async mode=>{
+    const {revision,analysis:{version}}=await diary();
+    return (await h.post('analysis',cookie,{mode,revision,version})).status;
+  };
+  const arm=async()=>{assert.equal(await mode('once'),200)};
+  const motion=async(at=eight)=>{
+    e.now=at;
+    e.at=at;
+    assert.equal((await h.event()).status,200);
+    e.now+=75000;
+    return h.queue.at(-1);
+  };
+  const target='https://download-us-east-1.prod.phoenix.devices.amazon.dev/v1/download?security_token=temporary';
+  const count={history:0,get:0,uploads:0,paid:0,deletes:0,saves:0};
+  e.recording=async(url,options)=>{
+    if(url.includes('/history/')) {
+      count.history++;
+      const history={type:'history-events',id:e.historyID??'recording',attributes:{
+        event_type:'motion',start:e.at,end:e.at+(e.length??33000)},
+        relationships:{source:{data:{type:'devices',id:'food'}}}};
+      return Response.json({data:e.noHistory?[]:[history]});
+    }
+    if(url.endsWith('/configurations')) return Response.json({data:{type:'device-configurations',
+      attributes:{image_enhancements:{privacy_zones:e.zones===undefined?[]:e.zones}}}});
+    if(url.endsWith('/download')) {
+      e.download=JSON.parse(options.body);
+      return new Response(null,{status:e.readiness?.shift()??e.ringStatus??303,headers:{location:target}});
+    }
+    throw Error();
+  };
+  const request=async(url,o)=>{
+    if(url===target) {
+      count.get++;
+      e.getOptions=o;
+      await e.downloading?.();
+      return new Response(container(),{headers:{'content-type':'video/mp4',...(e.noLength?{}:{'x-media-length':String(e.download.duration)}),
+        'x-media-timestamp':String(e.download.timestamp+(e.offset??0))}});
+    }
+    if(url==='https://api.openai.com/v1/files') {
+      count.uploads++;
+      e.form=o.body;
+      if(e.uploadLost) throw Error();
+      await e.uploading?.();
+      return Response.json({id:'file-synthetic'});
+    }
+    if(url.endsWith('/files/file-synthetic') && o.method==='DELETE') {
+      count.deletes++;
+      return Response.json({deleted:!e.cleanupFailed});
+    }
+    if(url==='https://api.openai.com/v1/responses') {
+      count.paid++;
+      e.body=JSON.parse(o.body);
+      if(e.lost) throw Error();
+      await e.processing?.();
+      if(e.reject) return new Response(null,{status:e.reject});
+      const visits=[{from:0,to:30,station:'dispenser',activity:'EATING_DRY',clearIntake:false,intakeSeconds:[],
+        sound:'dry_clicks',soundSeconds:[1,21],headDown:[{from:0,to:12},{from:16,to:28}],summary:'She ate kibble.'}];
+      return Response.json({status:'completed',usage:e.noUsage?undefined:{
+        input_tokens:e.input??10000,output_tokens:500,input_tokens_details:{cached_tokens:0,cache_write_tokens:0}
+      },output:[
+        {type:'video_read_call',call_id:'x',start_seconds:0,end_seconds:30},
+        {type:'video_read_call_output',call_id:'x',output:{audio:{start_seconds:0,end_seconds:30},
+          frames:Array.from({length:e.sparse?10:Math.ceil(e.download.duration/1000)},(_,timestamp_seconds)=>({timestamp_seconds}))}},
+        {type:'message',content:[{type:'output_text',text:e.bad?'bad':JSON.stringify({visits})}]}
+      ]});
+    }
+    throw Error();
+  };
+  async function run(id) {
+    await runJob(id,{remaining:()=>420000,secret:async()=>e.missingKey?null:'sk-test',request,
+      sleep:async ms=>{e.now+=ms},jitter:()=>0,async call(message){
+        const result=await h.broker(message);
+        if(!result.action) throw Error('Broker failed');
+        if(message.step==='finish' && ++count.saves===1 && e.lostSave) throw Error();
+        if(message.step==='start' && e.lostStart) throw Error();
+        return result;
+      }});
+  }
+  return {...h,e,cookie,view:diary,mode,arm,motion,run,count};
+}
+
+test('default off, owner-only versioned controls, no browser job route or replay on arming',async t=>{
+  const h=await pilot(t);
+  assert.equal((await h.view()).analysis.mode,'off');
+  assert.equal(await h.mode('auto'),409);
+  assert.equal((await h.post('analysis',h.cookie,{mode:'once',version:'stale'})).status,409);
+  assert.equal((await h.post('analysis',h.cookie,{mode:'off'},'https://evil.invalid')).status,403);
+  assert.equal((await h.post('analysis',h.cookie,{analysisJob:{step:'prepare'}})).status,422);
+  assert.equal((await h.post('analysis/job',h.cookie,{step:'prepare'})).status,404);
+  await h.motion();
+  assert.equal(h.queue.length,0);
+  await h.arm();
+  await h.event({at:eight});
+  await h.event({source:'yard'});
+  await h.event({at:eight+3600000});
+  assert.equal(h.queue.length,0);
+  assert.equal((await h.post('household',h.cookie,{action:'share',email:'other@gmail.com'})).status,200);
+  h.e.claims={email:'other@gmail.com',email_verified:true,sub:'member'};
+  const member=await h.login();
+  assert.equal((await h.diary(member)).analysis,undefined);
+  assert.equal((await h.post('analysis',member,{mode:'off'})).status,403);
+  assert.equal((await h.view()).analysis.mode,'once');
+});
+
+test('cold-start end-to-end, one dry visit, owner review, safe settlement retry and recording deduplication',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  const id=await h.motion();
+  assert.match(id,/^[a-f0-9-]{36}$/);
+  await h.event({at:eight});
+  assert.equal(h.queue.length,1);
+  h.e.lostSave=true;
+  await h.run(id);
+  await h.run(id);
+  const d=await h.view();
+  assert.deepEqual(h.count,{history:1,get:1,uploads:1,paid:1,deletes:1,saves:2});
+  assert.equal(d.analysis.mode,'off');
+  assert.equal(d.analysis.tested,true);
+  assert.equal(d.analysis.used,100000);
+  assert.equal(d.analysis.attempts,1);
+  assert.equal(d.visits.length,1);
+  assert.match(d.visits[0].summary,/24 seconds.*Clicks/);
+  assert.equal(d.meals[0].ate,true);
+  assert.equal(h.e.getOptions.headers,undefined);
+  assert.equal(h.e.download.audio_options.audio_enabled,true);
+  assert.equal(h.e.form.get('expires_after[seconds]'),'3600');
+  assert.equal(h.e.body.store,false);
+  assert.equal(h.e.body.max_tool_calls,6);
+  assert.equal(h.e.body.max_output_tokens,4096);
+  assert.ok(h.rows.has('DIARY#2026-12-30'));
+  for(const row of h.rows.values()) assert.doesNotMatch(row.toString(),/file-synthetic|security_token|PETKIT|sk-test|ftyp/);
+  assert.doesNotMatch(JSON.stringify(d),/file-synthetic|security_token|sk-test|recordingID/);
+  assert.equal(await h.mode('auto'),200);
+  await h.run(await h.motion(eight+2*minute));
+  assert.equal(h.count.paid,1);
+  h.e.historyID='other';
+  await h.run(await h.motion(eight+4*minute));
+  assert.equal(h.count.paid,2);
+  assert.equal((await h.view()).visits.length,2);
+  assert.equal((await h.view()).analysis.mode,'auto');
+});
+
+test('queue failure is retryable, orphan dispatch after a failed commit cannot authorize a download',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  h.e.now=eight;
+  h.e.failed=true;
+  assert.equal((await h.event()).status,503);
+  h.e.failed=false;
+  await h.run(h.queue[0]);
+  assert.equal(h.count.history,0);
+  h.e.queueDown=true;
+  assert.equal((await h.event()).status,503);
+  h.e.queueDown=false;
+  await h.motion();
+  assert.equal(h.queue.length,2);
+  await h.run(h.queue[1]);
+  assert.equal(h.count.paid,1);
+});
+
+for(const [flag,value,reason,cost,paid,deletes] of [
+  ['lost',true,'uncertain',1000000,1,1],['lostStart',true,'uncertain',1000000,0,1],
+  ['noUsage',true,'uncertain',1000000,1,1],['input',150000,'overspend',1220000,1,1],
+  ['cleanupFailed',true,'cleanup',100000,1,3],['uploadLost',true,'cleanup',0,0,0],
+  ['missingKey',true,'credentials',0,0,0],['reject',429,'quota',1000000,1,1],
+  ['reject',401,'credentials',1000000,1,1],['reject',503,'uncertain',1000000,1,1],
+  ['bad',true,'interrupted',100000,1,1],['sparse',true,'interrupted',100000,1,1]
+]) test('no paid retry on '+flag+' '+value,async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  h.e[flag]=value;
+  const id=await h.motion();
+  await h.run(id);
+  await h.run(id);
+  const {analysis}=await h.view();
+  assert.equal(analysis.mode,'off');
+  assert.equal(analysis.reason,reason);
+  assert.equal(analysis.used,cost);
+  assert.equal(h.count.paid,paid);
+  assert.equal(h.count.deletes,deletes);
+  assert.ok(h.count.uploads<=1);
+  assert.equal(await h.mode('auto'),409);
+});
+
+test('only one outstanding reservation, crash after paid fence stops all jobs and holds one dollar',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  const id=await h.motion(),a=await h.broker({step:'prepare',id});
+  await h.motion(eight+2*minute);
+  assert.equal(h.queue.length,1);
+  assert.equal((await h.broker({step:'prepare',id})).action,'stop');
+  const pair={id,attempt:a.attempt};
+  assert.equal((await h.broker({...pair,step:'upload',start:a.at,length:a.durationMs})).action,'proceed');
+  assert.equal((await h.broker({...pair,step:'start',attempt:'wrong'})).action,'stop');
+  assert.equal((await h.broker({...pair,step:'start'})).action,'proceed');
+  assert.equal((await h.broker({...pair,step:'start'})).action,'stop');
+  h.e.now+=8*minute;
+  await h.run(id);
+  const s=(await h.view()).analysis;
+  assert.equal(s.reason,'uncertain');
+  assert.equal(s.used,1000000);
+  assert.equal(s.busy,false);
+  assert.equal(s.attempts,1);
+  assert.equal(h.count.get,0);
+});
+
+test('concurrent auto jobs wait behind the single durable reservation',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  await h.run(await h.motion());
+  assert.equal(await h.mode('auto'),200);
+  h.e.historyID='auto';
+  const id=await h.motion(eight+2*minute);
+  assert.equal((await h.broker({step:'prepare',id})).action,'download');
+  const second=await h.motion(eight+4*minute);
+  assert.notEqual(id,second);
+  assert.equal((await h.broker({step:'prepare',id:second})).action,'wait');
+  assert.equal((await h.view()).analysis.used,1100000);
+});
+
+test('pause during download, upload or inference prevents further disclosure and settles any started call',async t=>{
+  for(const step of ['downloading','uploading','processing']) {
+    const h=await pilot(t);
+    await h.arm();
+    h.e[step]=async()=>{assert.equal(await h.mode('off'),200)};
+    await h.run(await h.motion());
+    const d=await h.view();
+    assert.equal(d.visits.length,0);
+    assert.equal(h.count.paid,step==='processing'?1:0);
+    assert.equal(h.count.uploads,step==='downloading'?0:1);
+    assert.equal(h.count.deletes,h.count.uploads);
+    assert.equal(d.analysis.used,h.count.paid*100000);
+  }
+});
+
+test('unknown or configured zones, wrong interval, repeated not-ready history and stale jobs never reach OpenAI',async t=>{
+  for(const scenario of [{zones:null},{zones:[{}]},{offset:-1001},{noHistory:true},{ringStatus:425},{expired:true}]) {
+    const h=await pilot(t);
+    await h.arm();
+    const id=await h.motion();
+    Object.assign(h.e,scenario);
+    if(scenario.expired) h.e.now+=6*minute;
+    await h.run(id);
+    assert.equal(h.count.uploads,0);
+    assert.ok(h.count.history<=7);
+    if(scenario.zones!==undefined) assert.equal((await h.view()).analysis.reason,'privacy');
+    if(scenario.expired) assert.equal(h.count.history,0);
+  }
+});
+
+test('readiness polls reuse the same interval and a complete HTTP 200 can omit length',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  h.e.noLength=true;
+  h.e.readiness=[416,425,303];
+  await h.run(await h.motion());
+  assert.equal(h.count.paid,1);
+  assert.equal(h.count.history,3);
+  const requests=h.calls.filter(c=>c.url.endsWith('/download')).map(c=>c.opts.body);
+  assert.equal(new Set(requests).size,1);
+  assert.equal((await h.view()).analysis.tested,true);
+});
+
+test('grace does not control analysis, but camera or monitoring edits cancel outstanding work',async t=>{
+  for(const edit of ['grace','camera','monitoring','revoke']) {
+    const h=await pilot(t);
+    await h.arm();
+    const id=await h.motion(eight+2*minute);
+    const d=await h.view();
+    if(edit==='camera') await h.choose(h.cookie,'yard');
+    else if(edit==='revoke') await h.event({type:'device_removed'});
+    else {
+      const command={action:'preferences',name:d.name,timeZone:d.timeZone,schedule:{...d.schedule,[edit]:1}};
+      assert.equal((await h.post('diary',h.cookie,{revision:d.revision,command})).status,200);
+    }
+    await h.run(id);
+    assert.equal(h.count.paid,edit==='grace'?1:0);
+    if(edit==='revoke' || edit==='camera') assert.equal((await h.view()).analysis.mode,'off');
+  }
+});
+
+test('one bounded refresh for an expired Ring grant, no reauthorization or catch-up',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  await h.run(await h.motion(eight+5*60*minute));
+  assert.equal(h.calls.filter(c=>c.url.includes('oauth.ring.com')).length,2);
+  assert.equal(h.count.paid,1);
+});
+
+test('long recordings have one bounded analysis and leave a coverage gap',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  h.e.length=180000;
+  await h.run(await h.motion());
+  assert.ok(h.e.download.duration<=150000);
+  assert.equal(h.count.paid,1);
+  const d=await h.view();
+  assert.equal(d.analysis.last.complete,false);
+  assert.equal(d.analysis.tested,false);
+  assert.equal(d.meals[0].gap,true);
+});
+
+test('two consecutive invalid auto results stop further spending and require a new successful test',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  await h.run(await h.motion());
+  assert.equal(await h.mode('auto'),200);
+  h.e.bad=true;
+  for(let i=1;i<=3;i++) {
+    h.e.historyID='recording'+i;
+    await h.run(await h.motion(eight+2*i*minute));
+  }
+  const d=await h.view();
+  assert.equal(h.count.paid,3);
+  assert.equal(d.analysis.used,300000);
+  assert.equal(d.analysis.mode,'off');
+  assert.equal(d.analysis.tested,false);
+  assert.equal(d.analysis.reason,'interrupted');
 });

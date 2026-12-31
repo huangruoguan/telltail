@@ -41,7 +41,7 @@ function clipDuration(headers) {
 const verifiedDownloadHost='download-us-east-1.prod.phoenix.devices.amazon.dev';
 // Ring supplies a temporary capability in Location.
 // Reject ambiguous authorities and dot segments before URL normalization.
-function downloadTarget(location) {
+export function downloadTarget(location) {
   check(location && location.length<=16384 && !/[^\x21-\x7e]|[\\#,]/.test(location),
     'Ring returned a missing or malformed download redirect.');
   const match=/^https:\/\/([a-z0-9.-]+)(?::443)?(\/[^?]*)\?(.+)$/i.exec(location);
@@ -130,18 +130,7 @@ export async function withRingClip({ringToken,hardwareID,request,clock=Date.now,
         mediaLengthMs:reportedMs(response.headers.get('x-media-length')),
         mediaDurationMs:reportedMs(response.headers.get('x-media-duration'))};
     }
-    const timestamp=response.headers.get('x-media-timestamp');
-    start=Number(timestamp);
-    check(/^\d+$/.test(timestamp) && Number.isSafeInteger(start) && start>0,'Ring did not supply a valid clip start time.');
-    reported=clipDuration(response.headers);
-    const actualMs=reported??durationMs;
-    check(Math.abs(actualMs-durationMs)<=timingToleranceMs,'Ring returned a different clip duration.');
-    const offset=start-at;
-    check(Math.abs(offset)<=timingToleranceMs,'The returned recording started over one second outside the requested start time.');
-    // Check the returned interval against the actual boundaries, without padding them.
-    check(!window || (start>=window.opens && start+actualMs<=window.monitoringEnds),
-      'The recording was outside the approved time range.'+
-      (offset?' It started '+Math.abs(offset)+' ms '+(offset<0?'early.':'late.'):''));
+    ({start,reported}=interval(response,at,durationMs,window));
     bytes=await readMP4(response,limit);
   } catch(e) {
     if(response?.body && !response.body.locked) await response.body.cancel().catch(()=>{});
@@ -156,4 +145,39 @@ export async function withRingClip({ringToken,hardwareID,request,clock=Date.now,
   try {
     return await consume(bytes,start,reported);
   } finally {bytes.fill(0)}
+}
+
+function interval(response,at,durationMs,window) {
+  const timestamp=response.headers.get('x-media-timestamp');
+  const start=Number(timestamp);
+  check(/^\d+$/.test(timestamp) && Number.isSafeInteger(start) && start>0,'Ring did not supply a valid clip start time.');
+  const reported=clipDuration(response.headers);
+  const actualMs=reported??durationMs;
+  check(Math.abs(actualMs-durationMs)<=timingToleranceMs,'Ring returned a different clip duration.');
+  const offset=start-at;
+  check(Math.abs(offset)<=timingToleranceMs,'The returned recording started over one second outside the requested start time.');
+  // Check the returned interval against the actual boundaries, without padding them.
+  check(!window || (start>=window.opens && start+actualMs<=window.monitoringEnds),
+    'The recording was outside the approved time range.'+
+    (offset?' It started '+Math.abs(offset)+' ms '+(offset<0?'early.':'late.'):''));
+  return {start,reported};
+}
+
+// A worker receives a single short-lived capability, never a Ring bearer token.
+export async function consumeDownload({target,at,durationMs,bounds},request,consume) {
+  const response=await request(downloadTarget(target),{method:'GET',redirect:'error',
+    credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(30000)});
+  let bytes;
+  try {
+    check(response.status===200 && durationMs>0 && durationMs<=150000);
+    const {start,reported}=interval(response,at,durationMs,bounds);
+    // A complete HTTP 200 may omit the length. Partial 206 was rejected.
+    const length=reported??durationMs;
+    check(length<=150000);
+    bytes=await readMP4(response,48*1024*1024);
+    return await consume(bytes,start,length);
+  } finally {
+    bytes?.fill(0);
+    if(!response.body?.locked) await response.body?.cancel().catch(()=>{});
+  }
 }

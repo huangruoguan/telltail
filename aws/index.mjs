@@ -1,12 +1,16 @@
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {DynamoDBClient,UpdateItemCommand} from '@aws-sdk/client-dynamodb';
+import {DynamoDBClient,GetItemCommand,TransactWriteItemsCommand,UpdateItemCommand} from '@aws-sdk/client-dynamodb';
+import {SQSClient,SendMessageCommand} from '@aws-sdk/client-sqs';
 import {SecretsManagerClient,GetSecretValueCommand} from '@aws-sdk/client-secrets-manager';
 import {stagingHandler} from './staging.mjs';
 
 const dynamo=new DynamoDBClient({maxAttempts:2});
 const secrets=new SecretsManagerClient({maxAttempts:2});
-const {PILOT_TABLE,PILOT_SECRET,PILOT_ORIGIN}=process.env;
+const sqs=new SQSClient({maxAttempts:1});
+const {PILOT_TABLE,PILOT_SECRET,PILOT_ORIGIN,JOBS_URL}=process.env;
+const enqueue=id=>sqs.send(new SendMessageCommand({QueueUrl:JOBS_URL,MessageBody:id,DelaySeconds:75}),
+  {abortSignal:AbortSignal.timeout(3000)});
 let cache;
 async function configuration() {
   if(cache?.until>Date.now()) return cache.config;
@@ -40,11 +44,26 @@ const store={
       }
     }
   },
-  async finish({owner},data) {
-    await update({UpdateExpression:(data?'SET payload=:data ':'')+'REMOVE leaseId, leaseUntil',
+  async read(key) {
+    const result=await dynamo.send(new GetItemCommand({TableName:PILOT_TABLE,Key:{pk:{S:key}},ConsistentRead:true}));
+    if(!result.Item) return;
+    if(!result.Item.payload?.B) throw Error();
+    return result.Item.payload.B;
+  },
+  async finish({owner},data,changes=[]) {
+    const params={UpdateExpression:(data?'SET payload=:data ':'')+'REMOVE leaseId, leaseUntil',
       ConditionExpression:'leaseId=:owner',
-      ExpressionAttributeValues:{':owner':{S:owner},...(data?{':data':{B:data}}:{})}});
+      ExpressionAttributeValues:{':owner':{S:owner},...(data?{':data':{B:data}}:{})}};
+    if(!changes.length) return update(params);
+    // The lease condition fences every update, including a stale worker
+    // racing a pause request. SDK retries reuse the transaction token.
+    const item=(key,fields)=>({Update:{TableName:PILOT_TABLE,Key:{pk:{S:key}},...fields}});
+    await dynamo.send(new TransactWriteItemsCommand({ClientRequestToken:owner,TransactItems:[
+      item('staging-v1',params),
+      ...changes.map(([key,bytes])=>item(key,{UpdateExpression:'SET payload=:data',
+        ExpressionAttributeValues:{':data':{B:bytes}}}))
+    ]}));
   }
 };
 
-export const handler=stagingHandler({origin:PILOT_ORIGIN,configuration,store});
+export const handler=stagingHandler({origin:PILOT_ORIGIN,configuration,store,enqueue});

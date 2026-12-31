@@ -6,7 +6,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const webFiles=[
   'aws/index.mjs','aws/staging.mjs',
-  ...['analysis','auth','diary','feeding','household','monitoring','recording-check','ring','ring-clip','ring-staging',
+  ...['analysis','analysis-jobs','auth','budget','diary','feeding','household','monitoring','recording-check','ring','ring-clip','ring-staging',
     'sample','server','time','watchers']
     .map(name=>'backend/'+name+'.mjs'),
   ...['index.html','app.js','client.js','styles.css','manifest.webmanifest','sw.js','assets/icons.svg',
@@ -19,7 +19,8 @@ export function packageStaging() {
 }
 
 export function packageAnalysis() {
-  return buildPackage('telltail-staging-analysis.zip',['aws/analysis.mjs']);
+  return buildPackage('telltail-staging-analysis.zip',['aws/analysis.mjs','backend/analysis.mjs',
+    'backend/auth.mjs','backend/feeding.mjs','backend/ring-clip.mjs','backend/video.mjs']);
 }
 
 // Use the same explicit inputs from the standalone build and CDK synthesis.

@@ -7,13 +7,14 @@ const check=ok=>requireThat(ok,502,'Analysis unavailable.');
 const timeout=ms=>AbortSignal.timeout(ms);
 const options={redirect:'error',cache:'no-store'};
 
-async function upload(request,auth,bytes) {
+async function upload(request,auth,bytes,guard) {
   const form=new FormData();
   form.append('purpose','user_data');
   form.append('expires_after[anchor]','created_at');
   form.append('expires_after[seconds]','3600');
   form.append('file',new Blob([bytes],{type:'video/mp4'}),'observation.mp4');
-  const response=await request(api+'/files',{...options,method:'POST',headers:auth,body:form,signal:timeout(90000)});
+  const response=await request(api+'/files',{...options,method:'POST',headers:auth,body:form,signal:timeout(guard?45000:90000)});
+  if(!response.ok) guard?.rejected(response.status);
   check(response.ok);
   const {id}=await response.json();
   check(typeof id==='string' && /^file[-_][a-z0-9_-]+$/i.test(id));
@@ -32,7 +33,7 @@ async function erase(request,auth,id) {
   throw new RequestError(502,'Temporary upload cleanup could not be verified.');
 }
 
-async function inspect(request,auth,id,includeAudio) {
+async function inspect(request,auth,id,includeAudio,guard) {
   const body={model:'gpt-6.3-astra',store:false,tools:[{type:'video_read',execution:'server'}],
     instructions,text:{format},input:[{role:'user',content:[
       {type:'input_video_reference',execution:'server',file_id:id},
@@ -40,10 +41,18 @@ async function inspect(request,auth,id,includeAudio) {
         'Request frames and audio together with video_read. If audio is unavailable use frames alone.':
         'This recording is silent. Read only frames and report no sound cues.')}
     ]}]};
+  if(guard) {
+    body.max_output_tokens=4096;
+    body.max_tool_calls=6;
+    body.service_tier='default';
+    await guard.start();
+  }
   const result=await request(api+'/responses',{...options,method:'POST',headers:{...auth,'Content-Type':'application/json'},
-    signal:timeout(180000),body:JSON.stringify(body)});
+    signal:timeout(guard?120000:180000),body:JSON.stringify(body)});
+  if(!result.ok) guard?.rejected(result.status);
   check(result.ok);
   const response=await result.json();
+  guard?.usage(response.usage);
   check(response.status==='completed' && Array.isArray(response.output));
   const calls=new Map(response.output.filter(c=>c.type==='video_read_call' && c.call_id &&
     (!c.status || c.status==='completed')).map(c=>[c.call_id,c]));
@@ -87,7 +96,7 @@ async function inspect(request,auth,id,includeAudio) {
 
 // Take ownership of the MP4 buffer. Both the Ring worker and the
 // one-shot local calibration tool use the same upload and cleanup path.
-export async function analyzeClip(bytes,{apiKey,request=fetch,stillSelected=()=>true,includeAudio=false}) {
+export async function analyzeClip(bytes,{apiKey,request=fetch,stillSelected=()=>true,includeAudio=false,guard}) {
   const auth={Authorization:'Bearer '+apiKey};
   let id;
   try {
@@ -95,14 +104,18 @@ export async function analyzeClip(bytes,{apiKey,request=fetch,stillSelected=()=>
       check(apiKey && stillSelected() && bytes.length>12 && bytes.length<=maxSize &&
         bytes.toString('ascii',4,8)==='ftyp');
       id=await upload(request,auth,bytes);
+      guard?.uploaded();
     } finally {bytes.fill(0)}
     check(stillSelected());
-    return await inspect(request,auth,id,includeAudio);
+    return await inspect(request,auth,id,includeAudio,guard);
   } catch {
     // Provider errors can contain request bodies, URLs and credentials.
     throw new RequestError(502,'Analysis unavailable.');
   } finally {
-    if(id) await erase(request,auth,id);
+    if(id) {
+      try {await erase(request,auth,id)}
+      catch(e) {guard?.cleanupFailed();throw e}
+    }
   }
 }
 

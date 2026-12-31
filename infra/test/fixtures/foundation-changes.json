@@ -1,0 +1,48 @@
+{
+  "Status": "CREATE_COMPLETE",
+  "ExecutionStatus": "AVAILABLE",
+  "Changes": [
+    {"Type":"Resource","ResourceChange":{
+      "LogicalResourceId":"AnalysisRoleB82598CC","ResourceType":"AWS::IAM::Role","Action":"Modify",
+      "Replacement":"False","Scope":["Properties"],"Details":[
+        {"Target":{"Name":"PermissionsBoundary","Attribute":"Properties","RequiresRecreation":"Never"},
+         "ChangeSource":"ResourceReference","CausingEntity":"AnalysisRoleBoundary63A35D9E","Evaluation":"Static"},
+        {"Target":{"Name":"PermissionsBoundary","Attribute":"Properties","RequiresRecreation":"Never"},
+         "ChangeSource":"DirectModification","Evaluation":"Dynamic"}
+      ]}},
+    {"Type":"Resource","ResourceChange":{
+      "LogicalResourceId":"AnalysisRoleBoundary63A35D9E","ResourceType":"AWS::IAM::ManagedPolicy",
+      "Action":"Add","Scope":[],"Details":[]}},
+    {"Type":"Resource","ResourceChange":{
+      "LogicalResourceId":"ExecutionB02F1F83","ResourceType":"AWS::IAM::Role","Action":"Modify",
+      "Replacement":"False","Scope":["Properties"],"Details":[
+        {"Target":{"Name":"Policies","Attribute":"Properties","RequiresRecreation":"Never"},
+         "ChangeSource":"ResourceAttribute","CausingEntity":"RuntimeRoleFD8790A4.Arn","Evaluation":"Dynamic"},
+        {"Target":{"Name":"Policies","Attribute":"Properties","RequiresRecreation":"Never"},
+         "ChangeSource":"ResourceAttribute","CausingEntity":"AnalysisRoleB82598CC.Arn","Evaluation":"Dynamic"}
+      ]}},
+    {"Type":"Resource","ResourceChange":{
+      "LogicalResourceId":"GitHub38B7EEC4","ResourceType":"AWS::IAM::Role","Action":"Modify",
+      "Replacement":"False","Scope":["Properties"],"Details":[
+        {"Target":{"Name":"Policies","Attribute":"Properties","RequiresRecreation":"Never"},
+         "ChangeSource":"ResourceAttribute","CausingEntity":"ExecutionB02F1F83.Arn","Evaluation":"Dynamic"}
+      ]}},
+    {"Type":"Resource","ResourceChange":{
+      "LogicalResourceId":"InfraExecutionF08F8EEB","ResourceType":"AWS::IAM::Role",
+      "Action":"Add","Scope":[],"Details":[]}},
+    {"Type":"Resource","ResourceChange":{
+      "LogicalResourceId":"InfraGitHub84A2D7F6","ResourceType":"AWS::IAM::Role",
+      "Action":"Add","Scope":[],"Details":[]}},
+    {"Type":"Resource","ResourceChange":{
+      "LogicalResourceId":"RuntimeRoleBoundaryCB7F4DD3","ResourceType":"AWS::IAM::ManagedPolicy",
+      "Action":"Add","Scope":[],"Details":[]}},
+    {"Type":"Resource","ResourceChange":{
+      "LogicalResourceId":"RuntimeRoleFD8790A4","ResourceType":"AWS::IAM::Role","Action":"Modify",
+      "Replacement":"False","Scope":["Properties"],"Details":[
+        {"Target":{"Name":"PermissionsBoundary","Attribute":"Properties","RequiresRecreation":"Never"},
+         "ChangeSource":"ResourceReference","CausingEntity":"RuntimeRoleBoundaryCB7F4DD3","Evaluation":"Static"},
+        {"Target":{"Name":"PermissionsBoundary","Attribute":"Properties","RequiresRecreation":"Never"},
+         "ChangeSource":"DirectModification","Evaluation":"Dynamic"}
+      ]}}
+  ]
+}

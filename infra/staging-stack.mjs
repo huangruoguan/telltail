@@ -6,21 +6,25 @@ import {
 } from 'aws-cdk-lib';
 import flags from 'aws-cdk-lib/recommended-feature-flags.json' with {type: 'json'};
 import {packageAnalysis, packageStaging} from '../Tools/package-staging.mjs';
-import {addDelivery, analysisName, bucketPattern, functionArn, functionName, region, service} from './delivery.mjs';
+import {InfrastructureStack, additionalGrants, boundary} from './infrastructure.mjs';
+import {addDelivery, infrastructureName, analysisName, bucketPattern, functionArn, functionName, region, service} from './delivery.mjs';
 
 const analysisTimeout = Duration.minutes(7);
 
 export function createStaging(outdir) {
   const app = new App({outdir, analyticsReporting: false, context: {
-    ...flags, '@aws-cdk/core:defaultCrossStackReferences': 'strong',
+    ...flags, '@aws-cdk/core:defaultCrossStackReferences': 'strong', 'aws:cdk:enable-path-metadata': true,
   }});
   const foundation = new FoundationStack(app, 'telltail-foundation', {
     env: {region}, synthesizer: new BootstraplessSynthesizer(),
   });
+  const infrastructure = new InfrastructureStack(app, infrastructureName, {
+    env: {region}, synthesizer: new BootstraplessSynthesizer(),
+  }, foundation);
   const stack = new StagingStack(app, service, {
     env: {region}, synthesizer: new CliCredentialsStackSynthesizer({fileAssetsBucketName: bucketPattern}),
   }, foundation);
-  return {app, foundation, stack};
+  return {app, foundation, infrastructure, stack};
 }
 
 function analysisResources(stack) {
@@ -30,7 +34,7 @@ function analysisResources(stack) {
   secret.applyRemovalPolicy(RemovalPolicy.RETAIN);
   new CfnOutput(stack, 'OpenAISecretArn', {value: secret.ref});
 
-  // Future jobs contain identifiers and a timestamp only. No media or credentials.
+  // Each job contains a random UUID only.
   const queueOptions = {encryption: sqs.QueueEncryption.SQS_MANAGED, enforceSSL: true, maxMessageSizeBytes: 4096};
   const queueName = analysisName + '-jobs';
   // Use the fixed source ARN to avoid a circular dependency between the two queues.
@@ -49,24 +53,26 @@ function analysisResources(stack) {
     logGroupName: '/aws/lambda/' + analysisName,
     retention: logs.RetentionDays.ONE_WEEK, removalPolicy: RemovalPolicy.DESTROY,
   });
+  const baseline = [
+    new iam.PolicyStatement({
+      actions: ['secretsmanager:GetSecretValue'], resources: [secret.ref],
+      conditions: {ArnEquals: {'lambda:SourceFunctionArn': functionArn(stack, analysisName)}},
+    }),
+    new iam.PolicyStatement({
+      actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage', 'sqs:GetQueueAttributes'], resources: [jobs.queueArn],
+    }),
+    new iam.PolicyStatement({
+      actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resources: [logGroup.logGroupArn],
+    }),
+  ];
   const role = new iam.Role(stack, 'AnalysisRole', {
+    permissionsBoundary: boundary(stack, 'AnalysisRole', baseline, additionalGrants(stack).worker),
     assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
     inlinePolicies: {
-      Analysis: new iam.PolicyDocument({statements: [
-        new iam.PolicyStatement({
-          actions: ['secretsmanager:GetSecretValue'], resources: [secret.ref],
-          conditions: {ArnEquals: {'lambda:SourceFunctionArn': functionArn(stack, analysisName)}},
-        }),
-        new iam.PolicyStatement({
-          actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage', 'sqs:GetQueueAttributes'], resources: [jobs.queueArn],
-        }),
-        new iam.PolicyStatement({
-          actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resources: [logGroup.logGroupArn],
-        }),
-      ]}),
+      Analysis: new iam.PolicyDocument({statements: baseline}),
     },
   });
-  return {role, logGroup, secret};
+  return {role, logGroup, secret, jobs};
 }
 
 class FoundationStack extends Stack {
@@ -92,26 +98,28 @@ class FoundationStack extends Stack {
       retention: logs.RetentionDays.ONE_WEEK,
       removalPolicy: RemovalPolicy.DESTROY,
     });
+    const analysis = analysisResources(this);
+    const baseline = [
+      new iam.PolicyStatement({
+        actions: ['secretsmanager:GetSecretValue'], resources: [config.ref],
+      }),
+      new iam.PolicyStatement({
+        actions: ['dynamodb:UpdateItem'], resources: [state.tableArn],
+        conditions: {Null: {'dynamodb:LeadingKeys': 'false'},
+          'ForAllValues:StringEquals': {'dynamodb:LeadingKeys': ['staging-v1']}},
+      }),
+      new iam.PolicyStatement({
+        actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resources: [logGroup.logGroupArn],
+      }),
+    ];
     const role = new iam.Role(this, 'RuntimeRole', {
+      permissionsBoundary: boundary(this, 'RuntimeRole', baseline, additionalGrants(this, state, analysis.jobs).web),
       assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
       inlinePolicies: {
-        TelltailPilot: new iam.PolicyDocument({statements: [
-          new iam.PolicyStatement({
-            actions: ['secretsmanager:GetSecretValue'], resources: [config.ref],
-          }),
-          new iam.PolicyStatement({
-            actions: ['dynamodb:UpdateItem'], resources: [state.tableArn],
-            conditions: {Null: {'dynamodb:LeadingKeys': 'false'},
-              'ForAllValues:StringEquals': {'dynamodb:LeadingKeys': ['staging-v1']}},
-          }),
-          new iam.PolicyStatement({
-            actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resources: [logGroup.logGroupArn],
-          }),
-        ]}),
+        TelltailPilot: new iam.PolicyDocument({statements: baseline}),
       },
     });
 
-    const analysis = analysisResources(this);
     addDelivery(this, api, role, analysis.role);
     this.resources = {api, role, state, config, logGroup, analysis};
     new CfnOutput(this, 'ConfigArn', {value: config.ref});
@@ -134,10 +142,10 @@ export class StagingStack extends Stack {
         PILOT_TABLE: state.tableName,
         PILOT_SECRET: config.ref,
         PILOT_ORIGIN: api.apiEndpoint,
+        JOBS_URL: analysis.jobs.queueUrl,
       },
     });
 
-    // Phase 1 deliberately has no producer, event source mapping or invocation permission.
     new lambda.Function(this, 'Analysis', {
       functionName: analysisName, role: analysis.role, logGroup: analysis.logGroup,
       runtime: lambda.Runtime.NODEJS_24_X,
@@ -145,7 +153,8 @@ export class StagingStack extends Stack {
       handler: 'aws/analysis.handler',
       code: lambda.Code.fromAsset(packageAnalysis()),
       memorySize: 512, timeout: analysisTimeout,
-      environment: {OPENAI_SECRET_ARN: analysis.secret.ref},
+      environment: {OPENAI_SECRET_ARN: analysis.secret.ref, JOBS_ARN: analysis.jobs.queueArn,
+        WEB_ARN: functionArn(this, functionName)},
     });
 
     const route = new gateway.HttpRoute(this, 'Proxy', {

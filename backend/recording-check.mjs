@@ -95,7 +95,7 @@ function tracks(bytes) {
 
 // Resolve one stored receipt against the first page of device history. Do not
 // guess from proximity, follow pagination links or fetch an adjacent event.
-async function resolveRecording({store,receiptId,request,clock=Date.now,beforeDownload}) {
+export async function resolveRecording({store,receiptId,request,clock=Date.now,beforeDownload,analysisSince}) {
   const grant=store.getGrant();
   const receipt=grant?.receipts.find(r=>r.id===receiptId);
   const {diary,revision}=store.read();
@@ -119,6 +119,7 @@ async function resolveRecording({store,receiptId,request,clock=Date.now,beforeDo
       method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),
       headers:{Authorization:'Bearer '+token,Hardware_Id:hardwareID,'User-Agent':'Telltail/0.1'}
     });
+    if(analysisSince!==undefined && [416,425,503].includes(response.status)) return {wait:true};
     check(response.status===200);
     history=await response.json();
   } catch {throw new RequestError(502,'Ring history unavailable.')}
@@ -134,6 +135,7 @@ async function resolveRecording({store,receiptId,request,clock=Date.now,beforeDo
       event_type==='motion' && Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
       start>0 && start<=at && at<=end;
   });
+  if(!matches.length && analysisSince!==undefined) return {wait:true};
   requireThat(matches.length>0,422,'No matching camera motion covered that time on the first history page. No clip was requested.');
   requireThat(matches.length===1,422,'Several recordings covered that time. No clip was requested.');
   const {id,attributes:{start,end}}=matches[0];
@@ -141,6 +143,19 @@ async function resolveRecording({store,receiptId,request,clock=Date.now,beforeDo
   // The five-second request and the hard authorization bounds are distinct.
   const bounds={opens:Math.max(start,window.opens,window.since,grant.linkedAt),
     monitoringEnds:Math.min(end,window.monitoringEnds)};
+  if(analysisSince!==undefined) {
+    bounds.opens=Math.max(bounds.opens,analysisSince);
+    // Leave room for independent start and duration rounding. Keep strict
+    // history, consent and window bounds, even on a full-length request.
+    const pad=bounds.monitoringEnds-bounds.opens>=10000?1000:0;
+    const begin=bounds.opens+pad;
+    const limit=Math.min(bounds.monitoringEnds-2*pad,begin+149000);
+    check(bounds.monitoringEnds>at && at>=bounds.opens && selected());
+    if(limit+5000>clock()) return {wait:true};
+    check(clock()<=limit+120000);
+    return {id,token,hardwareID,deviceID,at:begin,limit,bounds,
+      truncated:limit<bounds.monitoringEnds-2*pad};
+  }
   const limit=Math.min(bounds.monitoringEnds,at+5000);
   check(limit>at && limit+5000<=clock() && selected());
   await beforeDownload?.();

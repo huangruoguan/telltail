@@ -5,6 +5,7 @@ import {
 
 export const region = 'us-east-2';
 export const service = 'telltail-staging';
+export const infrastructureName = 'telltail-infrastructure';
 export const functionName = service + '-web';
 export const analysisName = service + '-analysis';
 export const bucketPattern = 'telltail-1517973494-${AWS::AccountId}-${AWS::Region}';
@@ -93,4 +94,76 @@ export function addDelivery(stack, api, runtime, analysisRole) {
   });
   new CfnOutput(stack, 'GitHubRoleArn', {value: github.roleArn});
   new CfnOutput(stack, 'ReleaseBucket', {value: bucket.bucketName});
+  addInfrastructureDelivery(stack, providerArn, [runtime, analysisRole]);
+}
+
+// Bootstrap owns both sides of this delegation. The infrastructure stack
+// cannot update its publisher, its execution role or either boundary.
+function addInfrastructureDelivery(stack, providerArn, roles) {
+  const mapping = stack.formatArn({service: 'lambda', resource: 'event-source-mapping',
+    resourceName: '*', arnFormat: ArnFormat.COLON_RESOURCE_NAME});
+  const worker = {ArnEquals: {'lambda:FunctionArn': functionArn(stack, analysisName)}};
+  const requested = {'aws:RequestTag/TelltailStack': infrastructureName};
+  const marked = {'aws:ResourceTag/TelltailStack': infrastructureName};
+  const stackTags = source => ({
+    [`aws:${source}/aws:cloudformation:stack-name`]: infrastructureName,
+    [`aws:${source}/aws:cloudformation:logical-id`]: 'AnalysisTrigger',
+  });
+  const owned = {StringEquals: marked, StringEqualsIfExists: stackTags('ResourceTag')};
+  // CloudFormation can include its reserved keys alongside the template tag.
+  // ForAllValues alone would accept a missing set of keys.
+  const tagKeys = (...keys) => ({
+    Null: {'aws:TagKeys': 'false'},
+    'ForAllValues:StringEquals': {'aws:TagKeys': keys},
+  });
+  const writeKeys = tagKeys('TelltailStack', 'aws:cloudformation:stack-id',
+    'aws:cloudformation:stack-name', 'aws:cloudformation:logical-id');
+  const execution = new iam.Role(stack, 'InfraExecution', {
+    roleName: infrastructureName + '-cloudformation',
+    assumedBy: new iam.ServicePrincipal('cloudformation.amazonaws.com'),
+    inlinePolicies: {ApplyInfrastructure: policy([
+      allow(['iam:GetRolePolicy'], roles.map(r => r.roleArn)),
+      ...roles.map(r => allow(['iam:PutRolePolicy', 'iam:DeleteRolePolicy'], [r.roleArn], {
+        ArnEquals: {'iam:PermissionsBoundary': r.permissionsBoundary.managedPolicyArn},
+      })),
+      // Lambda assigns the mapping UUID at creation. Check both the create
+      // and dependent tag authorization, before resource tags necessarily exist.
+      allow(['lambda:CreateEventSourceMapping'], ['*'], {...worker, ...writeKeys,
+        StringEquals: {...requested, 'aws:RequestedRegion': region},
+        StringEqualsIfExists: stackTags('RequestTag')}),
+      allow(['lambda:GetEventSourceMapping', 'lambda:UpdateEventSourceMapping', 'lambda:DeleteEventSourceMapping'],
+        [mapping], {...worker, ...owned}),
+      // Lambda's tag APIs do not support lambda:FunctionArn. Do not overwrite
+      // a different marker or conflicting CloudFormation ownership tags.
+      allow(['lambda:TagResource'], [mapping], {...writeKeys, StringEquals: requested,
+        StringEqualsIfExists: {...marked, ...stackTags('ResourceTag'), ...stackTags('RequestTag')}}),
+      allow(['lambda:ListTags'], [mapping], owned),
+      // Require independent CloudFormation ownership evidence for removal.
+      allow(['lambda:UntagResource'], [mapping], {...tagKeys('TelltailStack'),
+        StringEquals: {...marked, ...stackTags('ResourceTag')}}),
+    ])},
+  });
+  const stackArn = name => stack.formatArn({service: 'cloudformation', resource: 'stack', resourceName: name + '/*'});
+  const target = stackArn(infrastructureName);
+  const named = {StringLike: {'cloudformation:ChangeSetName': 'telltail-ci-*'}};
+  new iam.Role(stack, 'InfraGitHub', {
+    roleName: infrastructureName + '-github',
+    assumedBy: new iam.WebIdentityPrincipal(providerArn, {StringEquals: {
+      [issuer + ':aud']: 'sts.amazonaws.com', [issuer + ':sub']: subject,
+      [issuer + ':job_workflow_ref']: workflow.replace('/deploy.yml@', '/infrastructure.yml@'),
+    }}),
+    inlinePolicies: {PublishInfrastructure: policy([
+      pass([execution], 'cloudformation.amazonaws.com'),
+      allow(['cloudformation:GetTemplate'], [stackArn('telltail-foundation'), target]),
+      allow(['cloudformation:DescribeStacks'], [target, stackArn(service)]),
+      allow(['cloudformation:CreateChangeSet'], [target], {...named,
+        ArnEquals: {'cloudformation:RoleArn': execution.roleArn},
+        Null: {'cloudformation:TemplateUrl': 'true', 'cloudformation:ImportResourceTypes': 'true'},
+      }),
+      allow(['cloudformation:DescribeChangeSet', 'cloudformation:ExecuteChangeSet'], [target], {
+        StringLike: {'cloudformation:ChangeSetName': ['telltail-ci-*',
+          stack.formatArn({service: 'cloudformation', resource: 'changeSet', resourceName: 'telltail-ci-*/*'})]},
+      }),
+    ])},
+  });
 }

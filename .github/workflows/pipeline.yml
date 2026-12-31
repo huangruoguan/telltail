@@ -8,6 +8,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: telltail-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     name: Test, synthesize and package
@@ -31,8 +35,10 @@ jobs:
         run: |
           make aws-synth
           bash -n .github/scripts/deploy.sh
+          python3 -B .github/scripts/infrastructure.py infra/cdk.out validate
+          python3 -B Tools/package-enrollment.py infra/cdk.out/telltail-foundation.template.json infra/cdk.out/telltail-enroll.py
           mkdir release
-          cp infra/cdk.out/{telltail-staging.template.json,asset.*.zip} release/
+          cp infra/cdk.out/{telltail-*.template.json,asset.*.zip} release/
           cd release
           sha256sum *.json *.zip > SHA256SUMS
       - name: Save administrator template separately
@@ -40,7 +46,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: telltail-foundation
-          path: infra/cdk.out/telltail-foundation.template.json
+          path: |
+            infra/cdk.out/telltail-foundation.template.json
+            infra/cdk.out/telltail-enroll.py
           if-no-files-found: error
           retention-days: 14
       - name: Save the tested release
@@ -52,10 +60,28 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish:
+  infrastructure:
     needs: verify
     if: github.repository == 'huangruoguan/telltail' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: read
       id-token: write
+    uses: ./.github/workflows/infrastructure.yml
+
+  publish:
+    needs: infrastructure
+    if: contains(fromJSON('["verified","current","deferred"]'), needs.infrastructure.outputs.status)
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/deploy.yml
+
+  first-install:
+    needs: [infrastructure, publish]
+    if: needs.infrastructure.outputs.status == 'deferred'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/infrastructure.yml
+    with:
+      after-install: true

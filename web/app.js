@@ -111,6 +111,16 @@ function mealRow(m) {
     '<span class="meal-time">'+windowLabel(m)+'</span>'+verdict(m)+icon('chevron-right',17),'meal-row');
 }
 function mealNotices() {
+  if(state.monitoring) {
+    const a=state.analysis;
+    const gap=state.meals.some(m=>m.gap);
+    const text=gap?'Part of this window could not be checked.':state.meals.some(m=>m.pending)?
+      'A visit is waiting for analysis.':'Meal push alerts are off.';
+    const label=analysisLabel()+' · '+text;
+    return a?button('analysis',icon('notebook-pen',22)+'<span><b>'+safe(label)+'</b><small>'+
+      safe(analysisSummary(a))+'</small></span>'+icon('chevron-right',17),a.warning || a.reason || gap?'notice gap':'notice'):
+      '<div class="notice">'+icon('notebook-pen',22)+'<span>'+safe(label)+'</span></div>';
+  }
   if(state.access==='member') return '<div class="notice">'+icon('notebook-pen',22)+
     '<span><b>Shared diary</b><small>You can edit meal times in Settings. Video analysis and meal alerts are off.</small></span></div>';
   if(state.ringTest) return button('camera',icon('video',22)+
@@ -161,7 +171,7 @@ function journal() {
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key).push(v);
   }
-  return '<div class="headline"><h1>Visit diary</h1></div>'+
+  return '<div class="headline"><h1>Visit diary</h1>'+(state.monitoring?datePicker():'')+'</div>'+
     '<p class="diary-note">The diary covers visits during meal monitoring, including any water breaks seen then.</p>'+
     '<div class="filters">'+Object.entries(filters).map(([key,name])=>button('filter:'+key,name,
       key===filter?'selected':'','aria-pressed="'+(filter===key)+'"')).join('')+'</div>'+
@@ -275,10 +285,64 @@ function cameraPicker() {
   const check=test?.check?.refresh || test?.hostnameCheck?.refresh?'<p>Refresh shared cameras before running the check.</p>':
     test?.hostnameCheck?.challenge?button('reviewCheck','Review hostname check','secondary wide'):
     test?.check?.challenge?button('reviewCheck',test.check.durationOnly?'Review duration check':'Review one-time recording check','secondary wide'):'';
-  modal('Feeding camera','<p>'+(test?safe(ringStatus())+' Automatic analysis is off.':
+  modal('Feeding camera','<p>'+(test?safe(ringStatus())+' '+analysisLabel()+'.':
     'These are sample cameras. Choose one camera for meal monitoring. Events from other cameras are ignored.')+'</p>'+
     '<form data-form="camera">'+options+'<label class="camera"><input type="radio" name="device" value="" '+
     (state.selectedCamera?'':'checked')+'>'+icon('cloud-off')+'None</label>'+submit('Save selection')+'</form>'+check+manage);
+}
+const usd=amount=>'$'+(amount/1e6).toFixed(2);
+function analysisLabel() {
+  return state.analysis?.reason?'Analysis paused for review':state.analysis?.blocked?'Analysis limit reached':
+    state.monitoring==='once'?'One recording armed':state.monitoring==='auto'?'Meal analysis on':'Meal analysis off';
+}
+function analysisSummary(a) {
+  return (a.warning?'$50 warning · ':'')+usd(a.used)+' of $80 estimated over 31 days · '+a.attempts+'/15 today';
+}
+function analysisPanel() {
+  const a=state.analysis;
+  if(!a) return;
+  const reasons={
+    camera:'Check Ring access and the selected camera.',
+    privacy:'The camera has privacy zones or their status could not be verified. No upload was authorized.',
+    credentials:'Check the project key and its permissions.',
+    quota:'Check API credits and rate limits before trying again.',
+    uncertain:'A request may have been charged. The $1 hold remains in the estimate. Check API usage.',
+    cleanup:'Temporary file deletion is unconfirmed. Check OpenAI files and usage.',
+    overspend:'The last request cost more than its $1 reservation. Review pricing and usage.',
+    interrupted:'Analysis was interrupted. Review Ring and API usage before trying again.'
+  };
+  const last=a.last;
+  const active=a.mode!=='off';
+  const attention=reasons[a.reason] || (a.blocked==='daily'?'The daily limit resets at midnight Pacific.':
+    a.blocked?'There is less than $1 of budget left for another request.':'');
+  modal('Meal analysis','<p><b>'+analysisLabel()+'</b><br>'+safe(analysisSummary(a))+'</p>'+
+    (attention?'<p role="alert">'+attention+'</p>':'')+
+    (last?'<p>Last result · '+safe(dateOf(last.at))+' at '+clock(last.at)+' · '+last.count+(last.count===1?' visit':' visits')+' · '+
+      (last.cost===null?'Cost unknown':usd(last.cost))+(last.complete?'':' · Partial coverage')+'</p>':'')+
+    (active?button('mode:off','Pause analysis','primary wide'):'')+
+    (a.busy?'<p>A recording is in progress. Pausing stops new requests. A request already sent may still be charged.</p>':'')+
+    '<p>Only new motion on Tuanz Cam during '+state.meals.map(windowLabel).join(' and ')+
+    ' ('+safe(state.timeZone)+') qualifies. Anyone in this household can edit the schedule.</p>'+
+    '<p>Up to 150 seconds of video and sound, including possible conversations, go to OpenAI. Telltail requests deletion after analysis and keeps a text diary.</p>'+
+    '<p>Telltail holds $1 per request and allows 15 attempts per Pacific day. The $50 warning appears here. The $80 cutoff covers only this app’s estimate. Actual charges may differ.</p>'+
+    (!a.ready?'<p>Select Tuanz Cam in Feeding camera first.</p>':active || a.blocked || a.busy?'':
+      button('mode:once','Analyze one new recording','primary wide')+
+      (a.tested && !a.reason?button('mode:auto','Enable automatic analysis','secondary wide'):'')));
+}
+async function changeAnalysis(mode) {
+  if(pending || !state.analysis) return;
+  pending=true;
+  const id=turn;
+  try {
+    await api.analysis(mode,state.analysis.version,state.revision);
+    const result=await api.read(state.day);
+    if(id!==turn) return;
+    state=result;
+    sheet.close();
+    draw();
+    notify(analysisLabel());
+    broadcast?.postMessage('update');
+  } finally {pending=false}
 }
 function settings() {
   const selected = state.cameras.find(c=>c.id===state.selectedCamera);
@@ -289,6 +353,7 @@ function settings() {
       'Monitoring · '+periodLabel(state.schedule.monitoring)+'  /  Grace · '+periodLabel(state.schedule.grace))+
     (member?'':setting('camera','video','Feeding camera',(state.demo?'Sample · ':'')+(selected?.name || 'None selected'))+
       '<div class="ring-shortcut">'+ringLink+'</div>')+
+    (state.analysis?setting('analysis','notebook-pen',analysisLabel(),analysisSummary(state.analysis)):'')+
     setting('connection','bell','Meal checks and alerts','View deadlines · Push alerts off')+'</section><section class="panel">'+
     (state.access==='owner'?setting('household','user-round','Household','Share this diary with one person'):'')+
     setting('account','shield-check','Account and privacy',state.demo?'Temporary preview':'Signed in with Google')+
@@ -371,7 +436,7 @@ function preferences() {
     periodField('monitoring','Monitoring period','How long to watch for motion after dispensing.',s.monitoring)+
     periodField('grace','Grace period','How long to wait after dispensing before flagging a missed meal.',s.grace)+'</div>'+
     '<div class="schedule-preview" aria-live="polite"></div>'+
-    '<small class="schedule-note">'+(state.access?'This schedule applies to the whole household. Video analysis and alerts are off.':
+    '<small class="schedule-note">'+(state.access?'The whole household uses these windows. Longer monitoring can increase GPT costs when analysis is on.':
       'Longer monitoring can increase GPT costs. Changing the schedule recalculates past meals.')+'</small>'+
     submit('Save changes')+'</form>');
   const form=sheet.querySelector('form');
@@ -407,7 +472,7 @@ function alertDetails() {
     (rule?' It also counts '+rule.seconds+' seconds with her head down in that bowl within '+rule.windowSeconds+
       ' seconds of one visit. She can look up between dips. Pauses and drinking don’t count.':'')+'</p>'+
     '<p>If no eating is detected, the status reads “Not yet” before the deadline and “Missed” afterward. The camera can miss a meal.</p>'+
-    (state.access?'<p>During the Ring connection test, video analysis, meal verdicts and push alerts are off.</p>':
+    (state.access?'<p>'+analysisLabel()+'. Push alerts are off.</p>':
       '<p>Push alerts are off. This diary shows meal status when you open it. Ring and GPT are not connected.</p>')+
     button('preferences','Edit schedule','secondary wide'));
 }
@@ -481,6 +546,8 @@ async function act(action) {
     }
     case 'calendar': return modal('Choose a day','<form data-form="calendar">'+dayInput(state.day)+submit('View day')+'</form>'+
       button('day:'+state.today,'Go to today','text-btn'));
+    case 'analysis':return analysisPanel();
+    case 'mode':return changeAnalysis(arg);
     case 'household':return household();
     case 'stopSharing':return reviewSharing({id:arg,email:sheet.querySelector('.shared-address b').textContent});
     case 'preferences': return preferences();

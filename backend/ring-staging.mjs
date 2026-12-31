@@ -240,10 +240,12 @@ export function ringStaging({store,clock,config,continuation}) {
     const id=hash(JSON.stringify([account,motion.deviceID,motion.eventID]));
     const requestID=hash(motion.requestID);
     const receipts=record.receipts.filter(r=>r.at>clock()-receiptTTL);
-    if(receipts.some(r=>r.id===id || r.requestID===requestID)) return;
+    const duplicate=receipts.find(r=>r.id===id || r.requestID===requestID);
+    if(duplicate) return {id:duplicate.id,duplicate:true};
     requireThat(receipts.length<600,503,'Staging receipt capacity reached.');
     receipts.push({at,id,requestID,source:hash(motion.deviceID)});
     save({...record,receipts});
+    return {id};
   }
   function status(diary) {
     const record=current();
