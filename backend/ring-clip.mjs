@@ -14,8 +14,10 @@ function statusMessage(status) {
   return 'Ring’s media endpoint returned HTTP '+status+'.';
 }
 
-// Ring supplies a temporary capability in Location. Accept only the regional
-// download service and its download path, never a generic cloud storage host.
+// This exception is the exact TLS-verified hostname returned by Ring.
+// Do not expand it to other regions or to a suffix match on amazon.dev.
+const verifiedDownloadHost='download-us-east-1.prod.phoenix.devices.amazon.dev';
+// Ring supplies a temporary capability in Location.
 // Reject ambiguous authorities and dot segments before URL normalization.
 function downloadTarget(location) {
   check(location && location.length<=16384 && !/[^\x21-\x7e]|[\\#,]/.test(location),
@@ -25,7 +27,8 @@ function downloadTarget(location) {
   const url=URL.parse(location);
   check(url && url.protocol==='https:' && !url.port && !url.username && !url.password &&
     url.hostname===match[1].toLowerCase() &&
-    /^download-[a-z0-9]+(?:-[a-z0-9]+){0,5}(?:\.prod)?\.(?:ring|amazonvision)\.com$/.test(url.hostname),
+    (url.hostname===verifiedDownloadHost ||
+      /^download-[a-z0-9]+(?:-[a-z0-9]+){0,5}(?:\.prod)?\.(?:ring|amazonvision)\.com$/.test(url.hostname)),
     'Ring redirected to a host outside the approved download services.');
   check(match[2]==='/v1/download' && url.pathname===match[2],
     'Ring redirected to an unrecognized download path.');

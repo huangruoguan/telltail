@@ -4,6 +4,7 @@ import {activeWindows,meals} from './monitoring.mjs';
 import {withRingClip} from './ring-clip.mjs';
 
 const check=ok=>requireThat(ok,422,'Cannot verify this recording.');
+const checkVersion=4;
 
 // Only offer the latest signed motion for the selected camera. The browser
 // cannot choose a device, timestamp, recording length or arbitrary URL.
@@ -12,10 +13,13 @@ function latest(store,clock,hostnameOnly=false) {
   const device=diary.link?.selected, now=clock();
   const home=store.loadHome();
   if(!device || !grant || grant.account!==diary.link.account) return;
+  const previousCheck=home.recordingCheckVersion===3 && home.recordingCheckUsed===true &&
+    home.recordingDiagnosticsUsed===true;
   if(hostnameOnly) {
-    if(home.recordingCheckVersion!==3 || home.recordingCheckUsed!==true ||
-      home.recordingDiagnosticsUsed!==true || home.hostnameCheckUsed!==undefined) return;
-  } else if(home.recordingCheckVersion!==undefined || home.hostnameCheckUsed!==undefined) return;
+    if(!previousCheck || home.hostnameCheckUsed!==undefined) return;
+  } else if(home.recordingCheckVersion!==undefined || home.hostnameCheckUsed!==undefined) {
+    if(!previousCheck || home.hostnameCheckUsed!==true) return;
+  }
   // Preserve the old markers on rollback. A spent diagnostic can only be
   // followed up on the unique, selected feeding camera approved for this test.
   if(home.recordingCheckUsed!==undefined || home.recordingDiagnosticsUsed!==undefined) {
@@ -28,7 +32,7 @@ function latest(store,clock,hostnameOnly=false) {
     .sort((a,b)=>b.at-a.at)[0];
   if(!receipt || receipt.at+10000>now || !activeWindows(diary,device,receipt.at)
     .some(w=>meals.includes(w.id) && w.activity==='EATING_DRY')) return;
-  const purpose=hostnameOnly?'ring-hostname-v1':'recording-diagnostics-v3';
+  const purpose=hostnameOnly?'ring-hostname-v1':'recording-diagnostics-v'+checkVersion;
   const challenge=hash(JSON.stringify([purpose,store.id,grant.linkedAt,revision,receipt.id,receipt.at]));
   return {receiptId:receipt.id,challenge,refresh:grant.creds.expiresAt<=now+30000};
 }
@@ -47,9 +51,9 @@ export function recordingDiagnostic({store,clock,request,commit}) {
       requireThat(authorized() && latest(store,clock,hostnameOnly)?.challenge===event.challenge,409,'Camera access changed.');
       // Spend the single attempt before making the media request. An unclear
       // network outcome or a lost response must not trigger a second download.
-      const marker=hostnameOnly?{hostnameCheckUsed:true}:
-        {recordingCheckUsed:true,recordingDiagnosticsUsed:true,recordingCheckVersion:3};
-      store.updateHome({...store.loadHome(),...marker});
+      // A hostname check performed on this release cannot rearm a download.
+      const marker=hostnameOnly?{hostnameCheckUsed:true}:{recordingCheckUsed:true,recordingDiagnosticsUsed:true};
+      store.updateHome({...store.loadHome(),...marker,recordingCheckVersion:checkVersion});
       await commit();
     }});
   }

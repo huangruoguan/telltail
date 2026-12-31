@@ -311,7 +311,7 @@ const legacyContext='telltail:pilot:v1:test.example.org';
 const homeState=(key,blob)=>key.open(blob.subarray(8),'telltail:home:v1:test.example.org');
 
 const route='ring/check-recording';
-test('only one new Tuanz Cam attempt after spent diagnostics, including a signed GET or blocked redirect',async t=>{
+test('only one Tuanz Cam attempt after hostname verification, including a signed GET or blocked redirect',async t=>{
   for(const status of [200,301,303]) {
     const secret=randomBytes(32).toString('base64'),key=vault(secret);
     const h=harness(t,{secret},true);
@@ -322,7 +322,8 @@ test('only one new Tuanz Cam attempt after spent diagnostics, including a signed
     await h.post('household',owner,share);
     const prior=homeState(key,h.env.blob),row=prior.household[0],context='household:'+row.id;
     const home=key.open(Buffer.from(row.body,'base64'),context);
-    row.body=key.seal({...home,recordingCheckUsed:true,recordingDiagnosticsUsed:true},context).toString('base64');
+    row.body=key.seal({...home,recordingCheckUsed:true,recordingDiagnosticsUsed:true,
+      recordingCheckVersion:3,hostnameCheckUsed:true},context).toString('base64');
     h.env.blob=Buffer.concat([Buffer.from('TT-HOME1'),key.seal(prior,'telltail:home:v1:test.example.org')]);
     h.env.now=eight;
     await h.event();
@@ -333,11 +334,11 @@ test('only one new Tuanz Cam attempt after spent diagnostics, including a signed
     const member=await h.login();
     h.calls.length=0;
     assert.equal((await h.post(route,member,offer)).status,403);
-    const oldChallenge=hash(JSON.stringify(['recording-diagnostics-v2',home.id,eight-minute,
+    const oldChallenge=hash(JSON.stringify(['recording-diagnostics-v3',home.id,eight-minute,
       (await h.diary(owner)).revision,hash(JSON.stringify([account,'food','event-'+eight])),eight]));
     assert.equal((await h.post(route,owner,{challenge:oldChallenge})).status,409);
     assert.equal(h.calls.length,0);
-    const location='https://download-us-east-1.ring.com/v1/download?security_token=fixture-only';
+    const location='https://download-us-east-1.prod.phoenix.devices.amazon.dev/v1/download?security_token=fixture-only';
     h.env.recording=(url,opts)=>{
       if(url===location) {
         assert.equal(opts.method,'GET');
@@ -352,7 +353,7 @@ test('only one new Tuanz Cam attempt after spent diagnostics, including a signed
       const saved=homeState(key,h.env.blob).household[0];
       assert.deepEqual(key.open(Buffer.from(saved.body,'base64'),context),
         {...home,member:{...home.member,subject:key.account(home.realm+':second')},
-          recordingCheckUsed:true,recordingDiagnosticsUsed:true,recordingCheckVersion:3});
+          recordingCheckUsed:true,recordingDiagnosticsUsed:true,recordingCheckVersion:4,hostnameCheckUsed:true});
       assert.equal(url,'https://api.amazonvision.com/v1/devices/food/media/video/download');
       assert.equal(opts.redirect,'manual');
       assert.deepEqual(JSON.parse(opts.body),{timestamp:eight,duration:5000,audio_options:{audio_enabled:true}});
@@ -365,7 +366,9 @@ test('only one new Tuanz Cam attempt after spent diagnostics, including a signed
     assert.equal((await h.post(route,owner,offer)).status,409);
     await h.event();
     h.env.now+=minute;
-    assert.equal((await h.diary(owner)).ringTest.check,undefined);
+    const after=(await h.diary(owner)).ringTest;
+    assert.equal(after.check,undefined);
+    assert.equal(after.hostnameCheck,undefined);
     assert.deepEqual(h.calls.map(c=>c.opts.method),status===303?['GET','POST','GET']:['GET','POST']);
   }
 });
@@ -703,7 +706,7 @@ test('owner-only hostname diagnostic consumes one attempt without reading media 
         return Response.json({data:[{type:'history-events',id:'fixture-motion',attributes:{
           event_type:'motion',start:eight-5000,end:eight+30000},relationships:{source:{data:{type:'devices',id:'food'}}}}]});
       const saved=homeState(key,h.env.blob).household[0];
-      assert.deepEqual(key.open(Buffer.from(saved.body,'base64'),context),{...home,hostnameCheckUsed:true});
+      assert.deepEqual(key.open(Buffer.from(saved.body,'base64'),context),{...home,hostnameCheckUsed:true,recordingCheckVersion:4});
       assert.equal(url,'https://api.amazonvision.com/v1/devices/food/media/video/download');
       assert.equal(opts.redirect,'manual');
       assert.deepEqual(JSON.parse(opts.body),{timestamp:eight,duration:1000,audio_options:{audio_enabled:false}});

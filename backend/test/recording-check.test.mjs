@@ -67,7 +67,14 @@ test('follow-up rejects a different or ambiguous camera and cannot be rearmed by
   cameras[0].name='Tuanz Cam';
   home.hostnameCheckUsed=true;
   assert.equal(diagnostic.offer(true),undefined);
+  assert.ok(diagnostic.offer().challenge);
+  await assert.rejects(diagnostic.run(hostname,()=>true),{status:409});
+  cameras.push({id:'other',name:'Tuanz Cam'});
   assert.equal(diagnostic.offer(),undefined);
+  cameras.pop();
+  home.recordingCheckVersion=4;
+  assert.equal(diagnostic.offer(),undefined);
+  assert.equal(diagnostic.offer(true),undefined);
 });
 
 test('one exact receipt selects at most five seconds, cut off at monitoring end, and checks actual track headers',async()=>{
@@ -191,6 +198,8 @@ test('the in-memory byte limit applies without Content-Length and the reader cle
 });
 
 const signed='https://download-us-west-2.ring.com/v1/download?security_token=fixture%2Bonly%3D&req_type=video_download';
+const verifiedHost='download-us-east-1.prod.phoenix.devices.amazon.dev';
+const verifiedURL=signed.replace('download-us-west-2.ring.com',verifiedHost);
 function redirected(location=signed,{status=303,selected=()=>true,follow}={}) {
   const calls=[];
   const request=async(url,opts)=>{
@@ -205,7 +214,7 @@ function redirected(location=signed,{status=303,selected=()=>true,follow}={}) {
 }
 
 test('one trusted 303 uses a clean GET, preserves the signed query and shares the original timeout',async()=>{
-  for(const location of [signed,'https://download-us-east-2.amazonvision.com/v1/download?X-Amz-Signature=synthetic']) {
+  for(const location of [signed,verifiedURL,'https://download-us-east-2.amazonvision.com/v1/download?X-Amz-Signature=synthetic']) {
     const f=redirected(location);
     assert.equal(await f.run(),container().length);
     assert.equal(f.calls.length,2);
@@ -216,6 +225,21 @@ test('one trusted 303 uses a clean GET, preserves the signed query and shares th
     assert.equal(get.opts.signal,post.opts.signal);
     assert.deepEqual(get.opts,{method:'GET',redirect:'manual',credentials:'omit',cache:'no-store',
       referrerPolicy:'no-referrer',signal:post.opts.signal});
+  }
+});
+
+test('the Amazon device download exception allows only the approved hostname and signed HTTPS path',async()=>{
+  for(const location of [
+    ...['amazon.dev','prod.phoenix.devices.amazon.dev','other.'+verifiedHost,verifiedHost+'.invalid',
+      'evil-'+verifiedHost,verifiedHost+'.',verifiedHost+':8443',verifiedHost+'@example.org',
+      verifiedHost.replace('us-east-1','us-east-2'),verifiedHost.replace('.prod.','.test.')]
+      .map(host=>verifiedURL.replace(verifiedHost,host)),
+    verifiedURL.replace('https:','http:'),verifiedURL.replace('/v1/download','/v1/other'),
+    verifiedURL.replace('security_token','unknown'),verifiedURL+'#fragment'
+  ]) {
+    const f=redirected(location);
+    await assert.rejects(f.run(),{status:502});
+    assert.equal(f.calls.length,1);
   }
 });
 
