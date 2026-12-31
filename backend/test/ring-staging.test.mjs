@@ -557,7 +557,7 @@ async function pilot(t) {
       },output:[
         {type:'video_read_call',call_id:'x',start_seconds:0,end_seconds:30},
         {type:'video_read_call_output',call_id:'x',output:{audio:{start_seconds:0,end_seconds:30},
-          frames:Array.from({length:e.sparse?10:Math.ceil(e.download.duration/1000)},(_,timestamp_seconds)=>({timestamp_seconds}))}},
+          frames:Array.from({length:e.sparse?10:Math.ceil(e.download.duration/1000)-(e.omitted??0)},(_,timestamp_seconds)=>({timestamp_seconds}))}},
         {type:'message',content:[{type:'output_text',text:e.bad?'bad':JSON.stringify({visits,otherEvent:e.otherEvent??null})}]}
       ]});
     }
@@ -1094,17 +1094,134 @@ test('one bounded refresh for an expired Ring grant, no reauthorization or catch
   assert.equal(h.count.paid,1);
 });
 
-test('long recordings have one bounded analysis and leave a coverage gap',async t=>{
+test('an overlong recording fails from metadata without any media, authorization, charge or retry',async t=>{
   const h=await pilot(t);
   await h.arm();
   h.e.length=180000;
-  await h.run(await h.motion());
-  assert.ok(h.e.download.duration<=150000);
-  assert.equal(h.count.paid,1);
+  const id=await h.motion();
+  await h.run(id);
+  await h.run(id);
+  assert.equal(h.e.download,undefined);
+  assert.equal(h.calls.some(c=>c.url.endsWith('/media/video/download')),false);
+  assert.deepEqual(h.count,{history:1,get:0,uploads:0,paid:0,deletes:0,saves:0});
   const d=await h.view();
-  assert.equal(d.analysis.last.complete,false);
+  assert.deepEqual(d.analysis.last,{at:eight,status:'failed',code:'duration',cost:0});
+  assert.deepEqual(d.analysis.failedChecks,[{at:new Date(eight).toISOString(),meal:'breakfast',code:'duration'}]);
+  assert.equal(d.analysis.mode,'off');
   assert.equal(d.analysis.tested,false);
+  assert.equal(d.analysis.attempts,0);
+  assert.equal(d.analysis.used,0);
+  assert.deepEqual(d.visits,[]);
+  assert.deepEqual(d.otherEvents,[]);
   assert.equal(d.meals[0].gap,true);
+  assert.equal(d.meals[0].pending,false);
+});
+
+test('a single uninspected second fails the entire review, including valid-looking visits and private events',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  h.e.omitted=1;
+  h.e.otherEvent={type:'HUMAN',summary:'A person approached the camera.'};
+  const id=await h.motion();
+  await h.run(id);
+  await h.run(id);
+  const d=await h.view();
+  assert.equal(d.analysis.last.status,'failed');
+  assert.equal(d.analysis.last.code,'incomplete');
+  assert.equal(d.analysis.used,100000);
+  assert.equal(d.analysis.attempts,1);
+  assert.equal(h.count.paid,1);
+  assert.equal(h.count.deletes,1);
+  assert.equal(d.meals[0].ate,false);
+  assert.equal(d.meals[0].gap,true);
+  assert.deepEqual(d.visits,[]);
+  assert.deepEqual(d.otherEvents,[]);
+  assert.doesNotMatch(JSON.stringify(d),/person approached|HUMAN|file-synthetic|security_token/);
+});
+
+test('failures stay on the selected day through a successful non-meal, the deadline and later eating',async t=>{
+  const h=await morning(t);
+  const plan=planOf(await h.view());
+  plan[0].start=480;
+  await savePlan(h,plan);
+  h.e.length=180000;
+  await h.run(await h.motion(eight+minute));
+  h.e.length=33000;
+  h.e.historyID='short';
+  h.e.omitted=1;
+  await h.run(await h.motion(eight+3*minute));
+  h.e.visits=[];
+  h.e.omitted=0;
+  h.e.historyID='no-food';
+  await h.run(await h.motion(eight+5*minute));
+  const later=await h.view();
+  assert.equal(later.analysis.mode,'auto');
+  assert.equal(later.analysis.last.complete,true);
+  assert.deepEqual(later.analysis.failedChecks.map(f=>f.code),['duration','incomplete']);
+  assert.equal(later.meals[0].ate,false);
+  assert.equal(later.meals[0].gap,true);
+  const earlier=await h.send('/api/v1/diary?day=2026-12-29',{cookie:h.cookie});
+  assert.deepEqual(earlier.body.analysis.failedChecks,[]);
+  assert.equal((await h.post('household',h.cookie,share)).status,200);
+  h.e.claims=second;
+  const member=await h.diary(await h.login());
+  assert.equal(member.meals[0].gap,true);
+  assert.equal(member.analysis,undefined);
+  assert.doesNotMatch(JSON.stringify(member),/failedChecks|incomplete|duration|31-day/);
+  h.e.now=eight+60*minute;
+  const due=await h.view();
+  assert.equal(due.meals[0].alert,false);
+  assert.equal(due.meals[0].gap,true);
+  delete h.e.visits;
+  h.e.historyID='confirmed-breakfast';
+  await h.run(await h.motion(eight+65*minute));
+  const ate=await h.view();
+  assert.equal(ate.meals[0].ate,true);
+  assert.equal(ate.meals[0].alert,false);
+  assert.deepEqual(ate.analysis.failedChecks,later.analysis.failedChecks);
+  assert.equal(h.count.paid,4);
+});
+
+test('a rejected OpenAI request reports an API failure while preserving the unknown charge hold',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  h.e.reject=503;
+  await h.run(await h.motion());
+  const d=await h.view();
+  assert.equal(d.analysis.reason,'uncertain');
+  assert.equal(d.analysis.last.status,'failed');
+  assert.equal(d.analysis.last.code,'api');
+  assert.equal(d.analysis.last.cost,null);
+  assert.equal(d.analysis.used,1000000);
+  assert.equal(d.meals[0].pending,false);
+  assert.equal(d.meals[0].gap,true);
+  assert.equal(h.count.paid,1);
+});
+
+test('a sixteenth attempt is a daily limit failure without another queued job, download or charge',async t=>{
+  const h=await pilot(t);
+  h.e.visits=[];
+  await h.arm();
+  for(let i=0;i<15;i++) {
+    if(i===1) assert.equal(await h.mode('auto'),200);
+    h.e.historyID='check-'+i;
+    await h.run(await h.motion(eight+2*i*minute));
+  }
+  const prior=await h.view();
+  assert.equal(prior.analysis.blocked,'daily');
+  assert.equal(prior.analysis.last.complete,true);
+  const counts={...h.count};
+  await h.motion(eight+30*minute);
+  const view=await h.view();
+  assert.equal(view.analysis.last.status,'failed');
+  assert.equal(view.analysis.last.code,'daily');
+  assert.equal(view.analysis.last.cost,0);
+  assert.equal(view.analysis.attempts,15);
+  assert.equal(view.analysis.used,prior.analysis.used);
+  assert.equal(view.meals[0].gap,true);
+  assert.equal(view.meals[0].alert,false);
+  assert.equal(h.queue.length,15);
+  assert.deepEqual(h.count,counts);
 });
 
 test('two consecutive invalid auto results stop further spending and require a new successful test',async t=>{

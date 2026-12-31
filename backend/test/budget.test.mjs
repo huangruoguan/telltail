@@ -1,6 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {balance,reserveAttempt,estimate,reserve,ceiling,warning} from '../budget.mjs';
+import {analysisJobs} from '../analysis-jobs.mjs';
+import {hash} from '../auth.mjs';
+import {blank} from '../diary.mjs';
 import {jobID} from '../../aws/analysis.mjs';
 
 const now=Date.parse('2027-01-28T23:59:00-08:00');
@@ -26,6 +29,34 @@ test('15 attempts per Pacific day and only one active attempt',()=>{
   assert.equal(reserveAttempt(state,now+60000),true);
   state.active={};
   assert.equal(reserveAttempt(state,now+60001),false);
+});
+test('a blocked motion remains a failed check for its own date after the spending limit resets',async()=>{
+  const at=Date.parse('2026-12-31T08:06:00-08:00');
+  let time=at;
+  const trackingSince=new Date(at-3600000).toISOString();
+  const diary={...blank(),trackingSince,link:{account:'test',selected:'food',cameras:[{id:'food',name:'Tuanz Cam'}]}};
+  const receipt={at,id:'motion',source:hash('food')};
+  const grant={account:'test',linkedAt:at-3600000,receipts:[receipt]};
+  const charges=[{at:at-86400000,day:'2026-12-30',cost:ceiling-reserve+1}];
+  const records=new Map([['ANALYSIS#STATE',{mode:'auto',pending:[],charges,since:at-3600000,
+    camera:hash(JSON.stringify([grant.account,grant.linkedAt,'food',trackingSince]))}]]);
+  const jobs=()=>analysisJobs({home:{read:()=>({diary}),getGrant:()=>grant},clock:()=>time,
+    read:k=>structuredClone(records.get(k)),write:(k,v)=>records.set(k,structuredClone(v)),
+    enqueue:()=>assert.fail('no job allowed'),request:()=>assert.fail('no media allowed')});
+  await jobs().admit(receipt);
+  await jobs().admit({...receipt,duplicate:true});
+  const day='2026-12-31';
+  const before=await jobs().display(diary,day,true);
+  assert.equal(before.analysis.blocked,'budget');
+  assert.deepEqual(before.analysis.last,{status:'failed',code:'budget',at,cost:0});
+  assert.equal(before.analysis.attempts,0);
+  assert.deepEqual(records.get('ANALYSIS#STATE').charges,charges);
+  assert.equal(before.analysis.failedChecks.length,1);
+  time+=31*86400000;
+  const after=await jobs().display(diary,day,true);
+  assert.equal(after.analysis.blocked,null);
+  assert.deepEqual(after.analysis.failedChecks,before.analysis.failedChecks);
+  assert.deepEqual((await jobs().display(diary,'2027-01-31',true)).analysis.failedChecks,[]);
 });
 test('standard and long context rates, cache writes, conservative rounding and invalid usage',()=>{
   assert.equal(estimate({input:9165,output:627,cached:0,cacheWrite:0}),98400);

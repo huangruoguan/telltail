@@ -176,6 +176,10 @@ details.analysis-info b{white-space:nowrap}
 .analysis-info p{margin-top:8px;line-height:1.45}
 .analysis-info summary{cursor:pointer;color:var(--accent);font-weight:600;padding:9px 0}
 .last-result{margin:0;line-height:1.5}
+.check-failures{list-style:none;margin:0;padding:0;font-size:14px;line-height:1.45}
+.check-failures li{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:12px;padding:9px 0}
+.check-failures li+li{border-top:1px solid var(--line)}
+.check-failures time{color:var(--muted);font-variant-numeric:tabular-nums}
 .notice{width:100%;border-radius:18px;display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;gap:14px;padding:16px 22px;text-align:left;margin-bottom:16px}
 .notice.missed{background:var(--alert-wash);color:var(--alert);box-shadow:inset 0 0 0 1px #94493f26}
 .notice.gap{background:var(--accent-wash);color:var(--accent-hover)}

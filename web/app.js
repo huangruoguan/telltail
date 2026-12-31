@@ -54,6 +54,33 @@ function rangeLabel(from,to) {
   return (start.slice(-2)===end.slice(-2)?start.slice(0,-3):start)+'–'+end;
 }
 const windowLabel=m=>rangeLabel(clock(m.opens),clock(m.monitoringEnds));
+const checkErrors={
+  duration:'Recording too long.',
+  daily:'Daily check limit reached.',
+  budget:'Spending limit reached.',
+  quota:'OpenAI usage or rate limit reached.',
+  overspend:'The check exceeded its spending allowance.',
+  incomplete:'Some seconds of the recording were not checked.',
+  analysis:'The video review failed.',
+  api:'OpenAI rejected the request.',
+  unavailable:'Ring didn’t make the recording available in time.',
+  camera:'Couldn’t verify the Ring recording.',
+  privacy:'Couldn’t confirm camera privacy settings.',
+  credentials:'OpenAI authorization failed.',
+  download:'Couldn’t download the recording.',
+  upload:'Couldn’t upload the recording.',
+  schedule:'The meal plan changed before the check started.',
+  cancelled:'The check was cancelled.',
+  expired:'The check timed out.',
+  busy:'Too many checks were waiting.',
+  cleanup:'Couldn’t confirm deletion of the temporary upload.',
+  uncertain:'The cost of the request couldn’t be confirmed.'
+};
+const checkReason=code=>Object.hasOwn(checkErrors,code)?checkErrors[code]:'Couldn’t verify the recording.';
+const failedChecks=()=>state.access==='owner'?state.analysis?.failedChecks??[]:[];
+const checkSummary=f=>clock(f.at)+' · '+checkReason(f.code);
+const failureList=checks=>'<ul class="check-failures">'+checks.map(f=>
+  '<li><time>'+clock(f.at)+'</time><span>'+checkReason(f.code)+'</span></li>').join('')+'</ul>';
 const shortPeriod=n=>n%60?n+'m':(n/60)+'h';
 const duration = seconds => {
   const n = Math.round(seconds);
@@ -116,28 +143,43 @@ function mealRow(m) {
     verdict(m)+icon('chevron-right',17),'meal-row');
 }
 function mealNotices() {
-  const gaps=state.meals.filter(m=>m.gap);
-  const a=state.access==='owner' && state.analysis;
+  const today=state.day===state.today;
+  const a=today && state.access==='owner' && state.analysis;
   const warnings=[];
   if(state.skippedMeals?.length)
     warnings.push('The clock change skipped '+new Intl.ListFormat('en-US').format(state.skippedMeals.map(m=>m.name))+'.');
-  if(gaps.length) warnings.push('Monitoring interrupted for '+new Intl.ListFormat('en-US').format(gaps.map(m=>m.name))+'.');
   if(a?.reason) warnings.push('Meal watch paused for review');
   if(a?.blocked) warnings.push(a.blocked==='daily'?'Daily limit reached':'Spending limit reached');
   if(a?.warning && a.blocked!=='budget') warnings.push('$50 spending warning');
   // The server deliberately omits the camera selection for members.
-  const missingCamera=state.access!=='member' && !state.selectedCamera;
+  const missingCamera=today && state.access!=='member' && !state.selectedCamera;
   if(missingCamera && !a?.reason) warnings.push('No Ring camera selected');
   let warning='';
   if(warnings.length) {
-    const body=icon(gaps.length?'cloud-off':'circle-alert',22)+'<span><b>'+safe(warnings[0])+'</b>'+
+    const body=icon('circle-alert',22)+'<span><b>'+safe(warnings[0])+'</b>'+
       warnings.slice(1).map(message=>'<small>'+safe(message)+'</small>').join('')+'</span>';
     let action;
     if(a?.reason || a?.blocked || a?.warning) action='analysis';
     else if(missingCamera) action='camera';
-    else if(gaps.length===1) action='meal:'+gaps[0].id;
     warning=action?button(action,body+icon('chevron-right',17),'notice gap'):'<div class="notice gap">'+body+'</div>';
   }
+  // One card per affected meal. A later successful non-eating check cannot
+  // clear an earlier failure. Only confirmed eating resolves that meal.
+  const checks=failedChecks();
+  function failed(action,title,items) {
+    const latest=items.at(-1);
+    return button(action,icon('cloud-off',22)+'<span><b>'+safe(title)+'</b>'+
+      (latest?'<small>'+checkSummary(latest)+'</small>':'')+'</span>'+icon('chevron-right',17),'notice gap');
+  }
+  for(const meal of state.meals) {
+    if(meal.ate) continue;
+    const items=checks.filter(f=>f.meal===meal.id);
+    if(!meal.gap && !items.length) continue;
+    const title=items.length>1?items.length+' checks failed for '+meal.name:meal.name+' check failed';
+    warning+=failed('meal:'+meal.id,title,items);
+  }
+  const unassigned=checks.filter(f=>!f.meal);
+  if(unassigned.length) warning+=failed('analysis','Recording check failed',unassigned);
   const alerts=state.meals.filter(m=>m.alert && !m.ate && !m.gap && !m.pending);
   return warning+alerts.map(m=>button('meal:'+m.id,icon('bell',21)+'<span><b>Missed '+safe(m.name)+
     '</b><small>No eating detected by '+clock(m.deadline)+'.'+
@@ -176,7 +218,7 @@ function eventList() {
   return '<div class="panel list">'+events.map(e=>
     '<article class="visit-row event-row">'+icon('event-'+e.type.toLowerCase(),44)+
     '<span class="entry-title"><b>'+eventFilters[e.type]+'</b><small>'+clock(e.at)+'</small></span>'+
-    '<span class="entry-copy">'+safe(e.summary)+(e.complete?'':'<small>Partial coverage</small>')+'</span></article>'
+    '<span class="entry-copy">'+safe(e.summary)+(e.complete===false?'<small>Recording check failed</small>':'')+'</span></article>'
   ).join('')+'</div>';
 }
 function journal() {
@@ -296,7 +338,14 @@ function analysisPanel() {
     interrupted:'Meal watch was interrupted. Review Ring and API usage before trying again.'
   };
   const last=a.last;
+  const checks=failedChecks();
+  const failed=last?.status==='failed' || last?.complete===false;
   const event=Object.hasOwn(eventLabels,last?.eventType)?eventLabels[last.eventType]:null;
+  const result=last && dateOf(last.at)===state.day ?
+    '<small class="last-result">Last result · '+pretty(state.day,'short')+' at '+clock(last.at)+'<br>'+
+      (failed?'<b>Failed</b> · '+checkReason(last.code):
+        safe(last.count)+(last.count===1?' cat visit':' cat visits')+(event?' · '+event:''))+
+      ' · '+(last.cost===null?'Cost unknown':usd(last.cost))+'</small>':'';
   const active=a.mode!=='off';
   const attention=reasons[a.reason] || (a.blocked==='daily'?'The daily limit resets at midnight Pacific.':
     a.blocked?'There is less than $1 of budget left for another request.':'');
@@ -313,12 +362,12 @@ function analysisPanel() {
     '<div class="analysis-info">'+(a.ready?'<b>Tuanz Cam</b> · ':'')+
     (state.meals.length?new Intl.ListFormat('en-US').format(state.meals.map(windowLabel)):'No monitoring windows on this date')+
     '<small>'+safe(state.timeZone)+'</small>'+
-    '<p>Each check sends up to 150 seconds of video and audio to OpenAI. Audio can include conversations. Telltail requests deletion and keeps a text diary.</p>'+
+    '<p>Each check can send up to 150 seconds of video and audio to OpenAI. Longer recordings fail before upload. Audio can include conversations. Telltail requests deletion and keeps a text diary.</p>'+
     '<p>The $80 cutoff is an estimate. Actual charges may differ.</p></div>'+
     actions+
-    (last?'<small class="last-result">Last result · '+pretty(dateOf(last.at),'short')+' at '+clock(last.at)+
-      '<br>'+safe(last.count)+(last.count===1?' cat visit':' cat visits')+(event?' · '+event:'')+
-      ' · '+(last.cost===null?'Cost unknown':usd(last.cost))+(last.complete?'':' · Partial coverage')+'</small>':'')+
+    result+
+    (checks.length?'<details class="analysis-info"><summary>Failed checks · '+pretty(state.day,'short')+
+      ' ('+checks.length+')</summary>'+failureList(checks)+'</details>':'')+
     '<details class="analysis-info"><summary>What counts as eating?</summary>'+
     '<p>During a meal window, a visit to the PETKIT tray counts if she takes bites or licks of dry food in at least two different seconds.</p>'+
     (rule?'<p>It also counts if she spends at least <b>'+safe(rule.seconds)+' seconds</b> total with her head down in the tray within any <b>'+
@@ -516,9 +565,10 @@ function preferences() {
 function mealDetail(id) {
   const m = state.meals.find(item=>item.id===id);
   const related=state.visits.filter(v=>Date.parse(v.start)<Date.parse(m.monitoringEnds) && Date.parse(v.end)>Date.parse(m.opens));
-  const reason=m.gap?'Monitoring was interrupted and may have missed a visit.':
-    m.ate && related.some(v=>v.activity===m.food)?'':
+  const checks=m.ate?[]:failedChecks().filter(f=>f.meal===id);
+  const reason=m.ate && related.some(v=>v.activity===m.food)?'':
     m.ate?(m.basis==='headDown'?'She met the head-down eating threshold at the PETKIT tray.':'She ate at the PETKIT tray.'):
+    m.gap?(checks.length>1?'Some checks failed. ':'A recording check failed. ')+'This meal won’t be marked missed.':
     !m.started?'This meal window hasn’t started yet.':
     !m.monitored?'Telltail doesn’t have a full monitoring history for this meal.':
     m.pending?'A recording is still being checked.':
@@ -526,6 +576,7 @@ function mealDetail(id) {
   modal(m.name,'<div class="meal-detail"><strong>'+activityLabels[m.food]+'</strong>'+verdict(m)+'</div>'+
     '<p>'+pretty(state.day,'short')+' · Monitoring '+windowLabel(m)+'<br>Missed-meal check at '+clock(m.deadline)+'</p>'+
     (reason?'<p>'+reason+'</p>':'')+
+    (checks.length?failureList(checks):'')+
     (related.length?list(related):''));
 }
 const localOnly=['127.0.0.1','localhost'].includes(location.hostname);

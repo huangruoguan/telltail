@@ -46,25 +46,35 @@ test('the resolver clamps the recording to the history, grant, camera, consent a
     assert.deepEqual(info.bounds,{opens:expected,monitoringEnds:at+3000});
     assert.equal(info.at,expected);
     assert.equal(info.limit,at+3000);
-    assert.equal(info.truncated,false);
+    assert.equal(info.failure,undefined);
     assert.deepEqual(f.calls,['GET']);
   }
 });
 
-test('long recordings allow for rounding and report limited coverage without widening consent',async()=>{
+test('the full eligible interval must fit, including rounding headroom',async()=>{
   const f=fixture();
   f.state.diary.schedule.monitoring=120;
-  f.event.attributes.end=at+250000;
+  // A start 5 s earlier and the existing 3 s safety margin leave 149 s.
+  f.event.attributes.end=at+147000;
   f.grant.creds.expiresAt=at+400000;
   assert.deepEqual(await f.run(),{wait:true});
   f.now=at+150000;
   const info=await f.run();
   assert.equal(info.at,at-4000);
   assert.equal(info.limit-info.at,149000);
-  assert.equal(info.truncated,true);
+  assert.equal(info.failure,undefined);
   assert.deepEqual(f.calls,['GET','GET']);
   f.now=info.limit+120001;
   await assert.rejects(f.run(),{status:422});
+  f.now=clock();
+  f.event.attributes.end++;
+  assert.deepEqual(await f.run(),{failure:'duration'});
+  f.event.attributes.end=at+250000;
+  assert.deepEqual(await f.run(),{failure:'duration'});
+  // A recording extending past the monitoring window can still fit the
+  // authorized interval. Never request anything outside that window.
+  f.state.diary.schedule.monitoring=60;
+  assert.equal((await f.run()).limit,at+3000);
 });
 
 test('a missing consent time or ineligible receipt cannot start even a history request',async()=>{

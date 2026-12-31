@@ -52,15 +52,16 @@ export async function resolveRecording({store,receiptId,request,clock=Date.now,a
   check(typeof id==='string' && id.length>0);
   const bounds={opens:Math.max(start,window.opens,window.since,grant.linkedAt,analysisSince),
     monitoringEnds:Math.min(end,window.monitoringEnds)};
-  // Leave room for independent start and duration rounding. Keep strict
-  // history, consent and window bounds, even on a full-length request.
+  // Leave room for Ring's independent start and duration rounding. Never
+  // shorten an eligible recording to fit the spending safeguard.
   const pad=bounds.monitoringEnds-bounds.opens>=10000?1000:0;
   const begin=bounds.opens+pad;
-  const limit=Math.min(bounds.monitoringEnds-2*pad,begin+149000);
+  const limit=bounds.monitoringEnds-2*pad;
   check(bounds.monitoringEnds>at && at>=bounds.opens && selected());
+  // Allow one second of duration rounding inside the worker's 150 s limit.
+  if(limit-begin>149000) return {failure:'duration'};
   // Wait for Ring to finalize the recording before requesting a download.
   if(limit+5000>clock()) return {wait:true};
   check(clock()<=limit+120000);
-  return {id,token,hardwareID,deviceID,at:begin,limit,bounds,
-    truncated:limit<bounds.monitoringEnds-2*pad};
+  return {id,token,hardwareID,deviceID,at:begin,limit,bounds};
 }

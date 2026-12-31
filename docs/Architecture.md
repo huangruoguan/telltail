@@ -36,7 +36,7 @@ flowchart TD
 2. The [job coordinator](../backend/analysis-jobs.mjs) accepts newly authorized motion for the unique selected **Tuanz Cam**. It records pending coverage and enqueues a random ID. With analysis off this step stops before the queue. One-recording mode waits for a new eligible event. Automatic mode requires a separate owner action.
 3. After the queue delay, the worker calls the web Lambda directly. The web Lambda checks consent, time, budget and camera access again. It [matches a single history event](../backend/recording.mjs), checks privacy zones and requests a short-lived Ring download URL. Unavailable or ambiguous evidence cannot authorize a download.
 4. The [worker](../aws/analysis.mjs) uses [workload identity](../aws/identity.mjs) and downloads the MP4 into memory. The [URL checks](../backend/ring-download.mjs) run in both functions. The media host receives no Ring bearer token. The worker rechecks authorization before upload and again before paid analysis.
-5. One [GPT request](GPT-Prompt.md) covers cat visits and other activity. Telltail requests deletion of the temporary upload. The web Lambda validates the result, settles the cost and writes text, evidence times and coverage information. A partial result can support a positive observation while leaving a coverage gap.
+5. One [GPT request](GPT-Prompt.md) covers cat visits and other activity. Telltail requests deletion of the temporary upload. The web Lambda settles any cost and accepts observations only after verifying coverage of every second. A failed check records a time and a reason code. It cannot add a visit, a private event or meal credit.
 
 See [analysis safeguards](Analysis-Staging.md) for retry limits, upload cleanup and the scope of the spending estimate.
 
@@ -48,9 +48,11 @@ The foundation’s `State` table has one string partition key (`pk`) and no sort
 | --- | --- |
 | `staging-v1` | Household membership, sessions, settings, Ring authorization, camera list, motion receipts and short-lived sign-in or linking state. |
 | `ANALYSIS#STATE` | Owner-selected mode, job IDs, deduplication hashes, reservations, cost estimates, elapsed monitoring intervals from plan edits and the last result. The result can include an event category. |
-| `DIARY#YYYY-MM-DD` | Visits, timestamps, supporting evidence, private event descriptions and coverage gaps for the household date. |
+| `DIARY#YYYY-MM-DD` | Visits, timestamps, supporting evidence, private event descriptions, pending checks and failure codes for the household date. |
 
 The shared plan in `staging-v1` stores a stable ID, display name and local serving minute per meal. New IDs come from the server. Renaming, retiming and sorting preserve IDs, and names can repeat. A save reads `ANALYSIS#STATE` and one `DIARY#YYYY-MM-DD` for today in the saved home time zone. The service evaluates all meals in memory and returns their status without writing verdicts to DynamoDB. Opening a past date reads that day on demand.
+
+The daily record retains failed checks in the existing `gaps` list. The owner sees the event times and reasons under **Meal watch** for the selected date. Household members receive the shared meal result without failure codes, motion timestamps or spending details. Overview groups failures by meal. Confirmed eating clears that meal’s failure card without erasing its history. Passing the deadline, resetting a usage limit or successfully checking a different recording without eating does not clear it. A known failure before a deadline prevents an unsupported missed verdict. Other meals are evaluated independently.
 
 Only the owner can post to `/api/v1/analysis`. The encrypted payload of `ANALYSIS#STATE` stores one `mode` value (`off`, `once` or `auto`). The next webhook checks that value. It survives closing the PWA and deploying application updates. A one-recording request returns to `off` after settlement. Automatic analysis continues until paused by the owner or a safeguard.
 

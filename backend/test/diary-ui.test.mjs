@@ -146,8 +146,8 @@ test('monitoring and spending warnings follow the date and precede the meals sum
   data.meals[0].gap=true;
   data.analysis={used:51000000,attempts:3,mode:'off',tested:true,ready:true,warning:true};
   const overview=await click('tab:overview');
-  assert.match(overview,/<\/header><main[^>]*><div class="date-control".*data-action="analysis".*Monitoring interrupted for Breakfast.*\$50 spending warning.*Meals observed/);
-  assert.equal(overview.match(/class="notice/g).length,1);
+  assert.match(overview,/<\/header><main[^>]*><div class="date-control".*data-action="analysis".*\$50 spending warning.*data-action="meal:breakfast".*Breakfast check failed.*Meals observed/);
+  assert.equal(overview.match(/class="notice/g).length,2);
   assert.doesNotMatch(overview,/\$51|31-day estimate/);
   assert.match(await click('analysis'),/Meal watch off.*\$51\.00.*3 \/ 15.*Tuanz Cam.*OpenAI.*mode:once.*Check one new recording.*mode:auto.*Turn on automatic meal watch.*Limits and privacy/);
   data.meals[0].gap=false;
@@ -175,7 +175,7 @@ test('members see coverage and missed-meal warnings without the owner’s contro
   const meal=data.meals[0];
   Object.assign(meal,{alert:true,gap:true});
   const html=await click('tab:overview');
-  assert.match(html,/date-control.*data-action="meal:breakfast".*Monitoring interrupted for Breakfast.*Meals observed/);
+  assert.match(html,/date-control.*data-action="meal:breakfast".*Breakfast check failed.*Meals observed/);
   assert.doesNotMatch(html,/data-action="analysis"|camera|spending|limit reached|paused|Missed/i);
   meal.gap=false;
   assert.match(await click('tab:overview'),/date-control.*Missed Breakfast.*Meals observed/);
@@ -190,7 +190,7 @@ test('an owner warning opens the relevant meal, camera or watch controls',async(
   const {click,data}=diary('owner');
   data.analysis={mode:'auto',ready:true};
   data.meals[0].gap=true;
-  assert.match(await click('tab:overview'),/date-control.*data-action="meal:breakfast".*Monitoring interrupted.*Meals observed/);
+  assert.match(await click('tab:overview'),/date-control.*data-action="meal:breakfast".*Breakfast check failed.*Meals observed/);
   data.meals[0].gap=false;
   data.selectedCamera=null;
   assert.match(await click('tab:overview'),/date-control.*data-action="camera".*No Ring camera selected.*Meals observed/);
@@ -198,15 +198,66 @@ test('an owner warning opens the relevant meal, camera or watch controls',async(
   assert.match(await click('tab:overview'),/date-control.*data-action="analysis".*Meal watch paused for review.*Meals observed/);
 });
 
-test('meal details use the qualifying visit and keep one interruption message',async()=>{
+test('a confirmed meal clears its failure card and explanation, including for old records',async()=>{
   const {click,data}=diary('owner');
-  Object.assign(data.meals[0],{ate:true,basis:'headDown'});
+  Object.assign(data.meals[0],{ate:true,basis:'headDown',gap:true});
   Object.assign(data.visits[0],{activity:'EATING_DRY',summary:'She ate at the tray.'});
   const detail=await click('meal:breakfast');
   assert.match(detail,/Ate.*She ate at the tray/);
-  assert.doesNotMatch(detail,/head.down|Repeated food intake/i);
+  assert.doesNotMatch(detail,/head.down|Repeated food intake|failed|interrupt/i);
+  assert.doesNotMatch(await click('tab:overview'),/class="notice|failed|interrupt/i);
   Object.assign(data.meals[0],{ate:false,gap:true});
-  assert.match(await click('meal:breakfast'),/Monitoring was interrupted and may have missed a visit/);
+  assert.match(await click('meal:breakfast'),/A recording check failed. This meal won’t be marked missed/);
+});
+
+test('failures stack with an independent missed meal and persist only on the selected day until eating',async()=>{
+  const {click,api,data}=diary('owner');
+  const yesterday='2026-12-30';
+  const failedChecks=[
+    {meal:'breakfast',at:yesterday+'T16:03:00Z',code:'api'},
+    {meal:'breakfast',at:yesterday+'T16:08:00Z',code:'duration'}
+  ];
+  const breakfast={...data.meals[0],gap:true,alert:false};
+  const lunch={...data.meals[1],alert:true,started:true,due:true};
+  data.analysis={mode:'auto',ready:true,attempts:15,used:1000000,blocked:'daily',failedChecks:[]};
+  api.read=async day=>day===yesterday?{...data,day,meals:[breakfast,lunch],
+    analysis:{...data.analysis,failedChecks}}:data;
+  const past=await click('previous');
+  assert.match(past,/Dec 30.*2 checks failed for Breakfast.*8:08 AM.*Recording too long.*Missed Lunch.*Meals observed/);
+  assert.equal(past.match(/class="notice/g).length,2);
+  assert.doesNotMatch(past,/Daily limit reached|Missed Breakfast|partial/i);
+  const detail=await click('meal:breakfast');
+  assert.match(detail,/8:03 AM.*OpenAI rejected.*8:08 AM.*Recording too long/);
+  assert.match(await click('meal:lunch'),/Missed/);
+  const today=await click('today');
+  assert.match(today,/Daily limit reached/);
+  assert.doesNotMatch(today,/failed for Breakfast|Recording too long|Missed Lunch/);
+  assert.match(await click('previous'),/2 checks failed for Breakfast.*Missed Lunch/);
+  breakfast.ate=true;
+  const recovered=await click('tab:overview');
+  assert.match(recovered,/Missed Lunch.*Ate/);
+  assert.doesNotMatch(recovered,/failed for Breakfast|Recording too long/);
+  assert.doesNotMatch(await click('meal:breakfast'),/check failed|Recording too long/);
+  assert.match(await click('analysis'),/Failed checks.*Dec 30.*8:03 AM.*OpenAI rejected.*8:08 AM.*Recording too long/);
+});
+
+test('only the owner gets failure reasons and untrusted reason codes render as neutral text',async()=>{
+  for(const role of ['member','owner']) {
+    const {click,data}=diary(role);
+    data.meals[0].gap=true;
+    data.analysis={mode:'auto',used:0,attempts:0,ready:true,failedChecks:[
+      {meal:'breakfast',at:data.day+'T16:04:00Z',code:'budget'}
+    ]};
+    const overview=await click('tab:overview');
+    assert.match(overview,/Breakfast check failed/);
+    if(role==='member') {
+      assert.doesNotMatch(overview+await click('meal:breakfast'),/Spending|8:04 AM|budget/);
+    } else {
+      assert.match(overview,/8:04 AM.*Spending limit reached/);
+      data.analysis.failedChecks[0].code='<script>secret';
+      assert.doesNotMatch(await click('tab:overview'),/<script>|secret/);
+    }
+  }
 });
 
 test('Ring shortcut keeps the same icon and uses the phone app or desktop website regardless of screen width',async()=>{
@@ -401,8 +452,8 @@ test('Overview uses dynamic names and single times, counts all meals and keeps o
   assert.match(html,/Missed Supper.*<strong>3<\/strong> of 4.*Meal plan.*Breakfast.*>8 AM<.*>1 PM<.*Tea &amp; &lt;cake&gt;.*>3:15 PM<.*Supper.*Cat passed/);
   assert.doesNotMatch(html,/8–9 AM|<cake>|segments|food-source|Private|View diary/);
   assert.match(await click('meal:third'),/Tea &amp; &lt;cake&gt;.*Monitoring/);
-  data.meals[2].gap=true;
-  assert.match(await click('tab:overview'),/Monitoring interrupted for Tea &amp; &lt;cake&gt;/);
+  Object.assign(data.meals[2],{gap:true,ate:false});
+  assert.match(await click('tab:overview'),/Tea &amp; &lt;cake&gt; check failed/);
   assert.match(await click('preferences'),/value="Tea &amp; &lt;cake&gt;"/);
   data.meals[2].name='Snack';
   const updated=await click('tab:overview');
@@ -457,11 +508,14 @@ test('last result labels only a validated event type, handles previous records a
   data.analysis={mode:'off',ready:true,tested:true,attempts:1,used:60000,last};
   assert.match(await click('analysis'),/1 cat visit · \$0\.06/);
   for(const [type,label] of [['HUMAN','Human'],['OBJECT','Object'],['OTHER','Other']]) {
-    Object.assign(last,{eventType:type,count:0,complete:false});
+    Object.assign(last,{eventType:type,count:0,complete:true});
     const result=await click('analysis');
-    assert.ok(result.includes('0 cat visits · '+label+' · $0.06 · Partial coverage'));
+    assert.ok(result.includes('0 cat visits · '+label+' · $0.06'));
     assert.doesNotMatch(result,/Private|<tag>/);
   }
+  last.complete=false;
+  assert.match(await click('analysis'),/Failed.*Couldn’t verify the recording/);
+  assert.doesNotMatch(await click('analysis'),/Partial|0 cat visits/);
   Object.assign(last,{eventType:'HUMAN',count:1,complete:true});
   assert.match(await click('analysis'),/1 cat visit · Human · \$0\.06/);
   assert.doesNotMatch(await click('tab:settings'),/Last result|Human/);
@@ -477,6 +531,24 @@ test('last result labels only a validated event type, handles previous records a
   }
 });
 
+test('a failed check displays its own reason and cost, with no invented visits or partial status',async()=>{
+  const {click,data}=diary('owner');
+  const last={at:Date.parse(data.visits[0].start),status:'failed',code:'duration',cost:0};
+  data.analysis={mode:'auto',ready:true,attempts:1,used:60000,last};
+  for(const [code,expected] of [['duration','Recording too long'],['incomplete','Some seconds'],
+      ['daily','Daily check limit reached'],['budget','Spending limit reached'],['quota','usage or rate limit']]) {
+    last.code=code;
+    const panel=await click('analysis');
+    assert.match(panel,new RegExp('Failed.*'+expected+'.*\\$0.00'));
+    assert.doesNotMatch(panel,/undefined|Partial|cat visit/i);
+  }
+  last.at-=86400000;
+  assert.doesNotMatch(await click('analysis'),/Last result|Failed/);
+  data.otherEvents[0].complete=false;
+  await click('tab:diary');
+  assert.doesNotMatch(await click('journal:events'),/partial/i);
+});
+
 test('the shipped icon sheet contains exactly the illustrations used by the PWA',async()=>{
   const {click,data,api,boot,app}=diary('owner');
   data.ringTest={linked:true};
@@ -486,6 +558,7 @@ test('the shipped icon sheet contains exactly the illustrations used by the PWA'
   for(const action of ['tab:overview','tab:diary','journal:events','tab:settings','preferences','camera']) pages.push(await click(action));
   data.meals[0].ate=true;
   pages.push(await click('tab:overview'));
+  data.meals[0].ate=false;
   data.meals[0].gap=true;
   pages.push(await click('tab:overview'));
   api.session=async()=>({signedIn:false,demo:true});

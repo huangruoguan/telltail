@@ -52,8 +52,8 @@ export async function runJob(id,{call,authenticate=workloadIdentity,remaining,re
         },
         rejected(status) {
           if([400,401,402,403,413,429].includes(status)) uploading=false;
-          if([401,403].includes(status)) outcome.failure='credentials';
-          if([402,429].includes(status)) outcome.failure='quota';
+          outcome.failure=[401,403].includes(status)?'credentials':
+            [402,429].includes(status)?'quota':'api';
         },
         usage(data){
           const {input_tokens:input,output_tokens:output,input_tokens_details:detail}=data??{};
