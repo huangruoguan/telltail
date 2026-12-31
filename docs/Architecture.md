@@ -1,6 +1,6 @@
 # Telltail household architecture
 
-**Proposal for review before AWS setup.** The local PWA uses a sample diary. Its worker has been exercised with simulated responses. No live camera, OpenAI organization or hosted service is connected.
+**Personal household design.** [Ring staging](Ring-Staging.md) handles motion metadata for a single household. The current storage adapter associates the diary and camera grant with a stable household ID. The analysis, scheduling and notification paths below are planned services.
 
 Telltail analyzes motion from one feeding camera only during two daily dry food windows. A separate scheduled check evaluates each window even if Ring sends nothing. Both paths are designed to work with the phone asleep.
 
@@ -30,7 +30,7 @@ flowchart TD
 
 | Connection | What it authorizes | Where access lives |
 | --- | --- | --- |
-| Google → Telltail | The household owner can read the diary and change settings. | Verify the Google identity on the server and use a secure, HTTP-only session cookie. Restrict the pilot to the owner. |
+| Google → Telltail | Owner and one optional Gmail member can read the diary and edit meal times and periods. | Verify the Google identity on the server and use a secure, HTTP-only session cookie. Reserve profile changes, Ring and sharing controls for the owner. |
 | Ring → Telltail | Read motion and recordings for the selected camera. | Server-side Ring OAuth credentials, encrypted and revocable. |
 | Telltail → OpenAI | Analyze footage using the owner's API funding. | A dedicated project service-account key in Secrets Manager, available only to the worker. |
 

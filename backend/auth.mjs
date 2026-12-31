@@ -47,7 +47,7 @@ const authorize = 'https://accounts.google.com/o/oauth2/v2/auth';
 const tokens = 'https://oauth2.googleapis.com/token';
 const keys = 'https://www.googleapis.com/oauth2/v3/certs';
 const decode = part => JSON.parse(Buffer.from(part, 'base64url').toString());
-export function verifyIdentity(token, jwks, audience, nonce, now = Date.now() / 1000, allowedEmail) {
+export function verifyIdentity(token, jwks, audience, nonce, now = Date.now() / 1000, requireEmail) {
   const parts = token.split('.');
   requireThat(parts.length === 3, 401);
   const [header, claims, signature] = parts;
@@ -62,12 +62,12 @@ export function verifyIdentity(token, jwks, audience, nonce, now = Date.now() / 
     Number.isSafeInteger(p.exp) && p.exp > now && Number.isSafeInteger(p.iat) &&
     p.iat <= now + 60 && p.iat >= now - 660 &&
     typeof p.sub === 'string' && p.sub.length > 0 && p.sub.length <= 255, 401);
-  if (allowedEmail) requireThat(p.email_verified===true && typeof p.email==='string' &&
-    same(p.email.toLowerCase(),allowedEmail.toLowerCase()),401);
-  return p.sub;
+  if (!requireEmail) return {sub:p.sub};
+  requireThat(p.email_verified===true && typeof p.email==='string' && p.email.length>0,401);
+  return {sub:p.sub,email:p.email.toLowerCase()};
 }
 
-export function googleLogin({clientID, clientSecret, origin, allowedEmail,flow=new Map(),clock=Date.now}, request = fetch) {
+export function googleLogin({clientID, clientSecret, origin, requireEmail,flow=new Map(),clock=Date.now}, request = fetch) {
   const redirect = origin + '/auth/callback';
   let cached;
   async function getJSON(url, options) {
@@ -78,11 +78,11 @@ export function googleLogin({clientID, clientSecret, origin, allowedEmail,flow=n
   return {
     begin() {
       for (const [id, f] of flow) if (f.expires <= clock()) flow.delete(id);
-      requireThat(flow.size < (allowedEmail?32:500), 429, 'Try again later.');
+      requireThat(flow.size < (requireEmail?32:500), 429, 'Try again later.');
       const cookie = random(), state = random(), verifier = random(), nonce = random();
       flow.set(hash(cookie), {state, verifier, nonce, expires: clock() + 600000});
       const params = new URLSearchParams({
-        client_id:clientID, redirect_uri:redirect, response_type:'code', scope:allowedEmail?'openid email':'openid',
+        client_id:clientID, redirect_uri:redirect, response_type:'code', scope:requireEmail?'openid email':'openid',
         code_challenge_method:'S256', code_challenge:hash(verifier), nonce, state, prompt:'select_account'
       });
       return {cookie, redirect:authorize + '?' + params};
@@ -101,7 +101,7 @@ export function googleLogin({clientID, clientSecret, origin, allowedEmail,flow=n
         const {keys: jwks} = await getJSON(keys);
         cached = {jwks, expires:clock() + 300000};
       }
-      return verifyIdentity(result.id_token, cached.jwks, clientID, pending.nonce, clock()/1000, allowedEmail);
+      return verifyIdentity(result.id_token, cached.jwks, clientID, pending.nonce, clock()/1000, requireEmail);
     }
   };
 }

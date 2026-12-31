@@ -26,7 +26,7 @@ The foundation owns IAM, the API identity, the private release bucket, the secre
 
 ## Verification and recovery
 
-Run `make aws-deps` once with Node 24 and pnpm 11, then `make aws-synth`. Review both templates under `infra/cdk.out/`. The [packager](../Tools/package-staging.mjs) includes only 25 application files. Cloud credentials, media, local state and tooling are excluded. The [pipeline](../.github/workflows/pipeline.yml) builds once and the [deployment job](../.github/workflows/deploy.yml) verifies that artifact before obtaining AWS access. Deployments are serialized. An older run skips if main has advanced.
+Run `make aws-deps` once with Node 24 and pnpm 11, then `make aws-synth`. Review both templates under `infra/cdk.out/`. The [packager](../Tools/package-staging.mjs) includes only explicitly listed application files. Cloud credentials, media, local state and tooling are excluded. The [pipeline](../.github/workflows/pipeline.yml) builds once and the [deployment job](../.github/workflows/deploy.yml) verifies that artifact before obtaining AWS access. Deployments are serialized. An older run skips if main has advanced.
 
 CloudFormation uses its standard rollback on failed updates. A post-deployment smoke test failure marks the run failed and requires investigation. Revert the offending commit on main to deploy the previous version. Resolve an incomplete rollback or failed initial stack creation as an administrator. The publisher has no stack delete permission.
 
@@ -53,6 +53,14 @@ At household test volume, budget roughly $1 a month before credits, excluding ta
 1. Use `GoogleRedirectURI` from the stack outputs for a Google OAuth web client in testing. Allow the household Google account. The service returns 503 for requests that need configuration until the secret has a valid value.
 2. Put one JSON object in the empty secret identified by the foundation output `ConfigArn` using a separate secure provisioning step. Include `RING_CLIENT_ID`, `RING_CLIENT_SECRET`, `RING_HMAC_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TELLTAIL_OWNER_GOOGLE_EMAIL` and a new 32-byte random base64 `TELLTAIL_KEY`. Keep that key stable for the lifetime of the database. Never paste secrets into chat, shell arguments or project files. The Mac Keychain item stays local unless explicitly transferred. There is no OpenAI key.
 3. Verify HTTPS, Google sign-in, denied anonymous diary access and rejection of an unsigned webhook. Use `TokenExchangeURL`, `AccountLinkURL`, `WebhookURL` and `AppHomepageURL` in Ring staging. Leave production untouched. Follow the [emulator checks](Ring-Staging.md#verify-delivery). A 406 from Ring may require support to allow cloud egress. Review costs before adding infrastructure.
+
+## Single-household upgrade
+
+The [household storage adapter](../backend/household.mjs) gives the diary and Ring grant a common random household ID. The old SQLite columns named `owner` on those two records now hold the household ID. Login identities and membership are separate. The app continues to use the same encrypted `staging-v1` DynamoDB item and IAM policy.
+
+**Review recovery before pushing to main.** The first successful dynamic request after deployment can upgrade the encrypted snapshot, including an incoming webhook. Preserve a protected pre-upgrade recovery point in AWS before rollout. Never export decrypted credentials. An old Lambda cannot open the new format. A code-only rollback after conversion would return 503. Prefer a compatible forward fix. Before restoring an earlier snapshot, reconcile changed settings, token rotations and revocations. Reauthorize through Ring if necessary.
+
+The upgrade runs under the existing lease. It preserves the diary revision, saved times, selected camera, active credentials and unexpired receipts. A legacy default cat name or the previous spelling becomes Tuanz. Custom names are preserved. Inconsistent records or failed writes leave the old snapshot in place. Keep the original configured owner, Ring client ID, encryption key and API origin. Only after verifying the owner session and motion delivery should the owner [share access](Ring-Staging.md#share-the-household-diary).
 
 ## Operational limits
 

@@ -1,4 +1,4 @@
-# Tuanzi’s four Ring clips
+# Tuanz’s four Ring clips
 
 The owner confirmed both dry meals and the canned dinner. The water recording tests whether drinking triggers a false meal. These recordings informed the camera rules, so a match on all four does not measure accuracy on new footage.
 
@@ -11,7 +11,7 @@ The owner confirmed both dry meals and the canned dinner. The water recording te
 | Dinner | No meal | Canned food | 0–33 s, 47–75 s and 90–118 s |
 | Water | Drinking | Drinking | 11–48 s |
 
-The intervals are estimated bouts near each station. They can include brief pauses. They do not measure how much Tuanzi consumed. The dinner gaps of 14 and 15 seconds are a good reason to allow head lifts.
+The intervals are estimated bouts near each station. They can include brief pauses. They do not measure how much Tuanz consumed. The dinner gaps of 14 and 15 seconds are a good reason to allow head lifts.
 
 The Mac prototype uses [Vision](https://developer.apple.com/documentation/vision/detecting-animal-body-poses-with-vision) for cat detection and pose. Telltail adds fixed camera geometry, motion around the bowls and timing rules. The same frames produced the same decisions with and without the prototype’s original audio peak counts. Its text comes from templates.
 
@@ -45,4 +45,4 @@ The reported total was $0.58534 before rounding each line. Breakfast and lunch a
 
 Run `make compare-apple` for a local replay. It prints only activity intervals and selected sound statistics. The files are read in breakfast, lunch, dinner and water order. The test writes no diary entries and saves no media. Use the same program on new files with `.build/apple-comparison path/to/clip.mp4`.
 
-Before turning on alerts, freeze the rules and compare both methods on new day and night footage. Include brief dips, empty-bowl visits, a person refilling water, the dispenser running alone, and Tuanzi walking by. Track false meal detections separately from missed meals. A false meal can suppress a needed alert.
+Before turning on alerts, freeze the rules and compare both methods on new day and night footage. Include brief dips, empty-bowl visits, a person refilling water, the dispenser running alone, and Tuanz walking by. Track false meal detections separately from missed meals. A false meal can suppress a needed alert.

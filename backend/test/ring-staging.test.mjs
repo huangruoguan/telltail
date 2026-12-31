@@ -4,6 +4,9 @@ import {createHmac,randomBytes,generateKeyPairSync,sign} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {Readable} from 'node:stream';
 import {createApp} from '../server.mjs';
+import {vault,hash} from '../auth.mjs';
+import {blank} from '../diary.mjs';
+import {ringRealm} from '../ring-staging.mjs';
 import {stagingHandler} from '../../aws/staging.mjs';
 
 const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
@@ -77,13 +80,13 @@ function harness(t,override={},aws=false) {
     await app.listeners('request')[0](req,res);
     return res;
   }
-  async function login() {
+  async function login(previous) {
     const start=await send('/auth/google');
     const params=new URL(start.headers.Location).searchParams;
     nonce=params.get('nonce');
     assert.equal(params.get('scope'),'openid email');
     const result=await send('/auth/callback?code=one&state='+params.get('state'),
-      {cookie:start.headers['Set-Cookie'].split(';')[0]});
+      {cookie:[previous,start.headers['Set-Cookie'].split(';')[0]].filter(Boolean).join('; ')});
     if(result.headers.Location!=='/') return null;
     return result.headers['Set-Cookie'][1].split(';')[0];
   }
@@ -297,4 +300,177 @@ test('device withdrawal pauses selection, refresh rotates the token, unlink clea
   assert.equal((await h.post('ring/refresh',cookie)).status,403);
   assert.equal((await h.event()).status,200);
   assert.deepEqual((await h.diary(cookie)).cameras,[]);
+});
+
+const second={sub:'second',email:'fixture.member@gmail.com',email_verified:true};
+const share={action:'share',email:second.email};
+const schedule={breakfast:480,lunch:1080,monitoring:300,grace:60};
+const legacyContext='telltail:pilot:v1:test.example.org';
+const homeState=(key,blob)=>key.open(blob.subarray(8),'telltail:home:v1:test.example.org');
+
+function oldPilot(key) {
+  const realm=ringRealm(config),owner=key.account(realm+':subject');
+  const profile={...blank(),name:'Tuanzi',schedule,
+    trackingSince:new Date(eight-2*minute).toISOString(),
+    link:{account,selected:'food',cameras:[{id:'food',name:'Test camera'}]},
+    visits:[{id:'first',activity:'DRINKING',summary:'A drink.',intake:[],
+      start:new Date(eight).toISOString(),end:new Date(eight+5000).toISOString()}]};
+  const grant={owner,account,linkedAt:eight-3*minute,
+    creds:{token:'prior',refresh:'private',expiresAt:eight+900000,hardwareID:'fixture'},
+    receipts:[{at:eight,source:hash('food'),requestID:hash('req-'+eight),id:'previous'}]};
+  return {sessions:[{owner,digest:hash(realm+'old-session'),idle:eight+60*minute,expiry:eight+120*minute}],
+    diaries:[{owner,revision:9,body:key.seal(profile,owner+':9').toString('base64')}],
+    ring_staging:[{owner,realm,body:key.seal(grant,realm+':'+owner).toString('base64')}]};
+}
+
+test('a legacy pilot upgrades exactly once without relinking, resetting settings or losing receipts',async t=>{
+  const secret=randomBytes(32).toString('base64'),key=vault(secret);
+  const h=harness(t,{secret},true),old=oldPilot(key);
+  h.env.now=eight+minute;
+  h.env.blob=key.seal(old,legacyContext);
+  const previous=h.env.blob,cookie='__Host-telltail=old-session';
+  h.env.failed=true;
+  assert.equal((await h.send('/api/v1/diary',{cookie})).status,503);
+  assert.deepEqual(h.env.blob,previous);
+  h.env.failed=false;
+  const d=await h.diary(cookie);
+  assert.equal(d.access,'owner');
+  assert.equal(d.name,'Tuanz');
+  assert.equal(d.revision,9);
+  assert.equal(d.selectedCamera,'food');
+  assert.equal(d.visits[0].summary,'A drink.');
+  assert.equal(d.ringTest.lastMotion,new Date(eight).toISOString());
+  assert.deepEqual(d.schedule,schedule);
+  assert.throws(()=>key.open(h.env.blob,legacyContext));
+  const data=homeState(key,h.env.blob);
+  const id=data.household[0].id;
+  assert.match(id,/^home_/);
+  assert.notEqual(id,old.diaries[0].owner);
+  assert.equal(data.diaries[0].owner,id);
+  assert.equal(data.ring_staging[0].owner,id);
+  const grant=key.open(Buffer.from(data.ring_staging[0].body,'base64'),ringRealm(config)+':'+id);
+  assert.equal(grant.creds.refresh,'private');
+  assert.equal(grant.owner,undefined);
+  assert.equal((await h.event({rid:'req-'+eight})).status,200);
+  assert.equal((await h.diary(cookie)).ringTest.lastMotion,d.ringTest.lastMotion);
+  assert.equal((await h.event()).status,200);
+  assert.equal((await h.diary(await h.login())).ringTest.lastMotion,new Date(h.env.now).toISOString());
+  assert.equal(h.calls.length,0);
+  assert.equal(homeState(key,h.env.blob).household[0].id,id);
+});
+
+test('ambiguous or mismatched legacy state stays untouched',async t=>{
+  const secret=randomBytes(32).toString('base64'),key=vault(secret);
+  const h=harness(t,{secret},true);
+  for(const broken of [
+    x=>x.ring_staging[0].owner='other',
+    x=>x.diaries.push({...x.diaries[0],owner:'other'}),
+    x=>x.ring_staging[0].realm='other',
+    x=>x.diaries[0].body='corrupt',
+    x=>x.ring_staging=[]
+  ]) {
+    const before=oldPilot(key);
+    broken(before);
+    const bytes=key.seal(before,legacyContext);
+    h.env.blob=bytes;
+    assert.equal((await h.send('/api/v1/session')).status,503);
+    assert.deepEqual(h.env.blob,bytes);
+  }
+  assert.equal(h.calls.length,0);
+});
+
+test('the second Google login can edit only the shared meal schedule, including the webhook window',async t=>{
+  const secret=randomBytes(32).toString('base64'),key=vault(secret);
+  const h=harness(t,{secret},true),owner=await h.link();
+  await h.choose(owner);
+  const before=await h.diary(owner);
+  const id=homeState(key,h.env.blob).household[0].id;
+  assert.equal((await h.post('household',owner,share)).status,200);
+  h.env.claims=second;
+  const member=await h.login();
+  assert.ok(member && member!==owner);
+  const shared=await h.diary(member);
+  assert.equal(shared.access,'member');
+  assert.deepEqual(shared.meals,before.meals);
+  assert.equal(shared.selectedCamera,null);
+  assert.deepEqual(shared.cameras,[]);
+  assert.doesNotMatch(JSON.stringify(shared),/example.org|gmail.com|ava1.ring|yard|lastMotion/);
+  const edit={revision:shared.revision,command:{action:'schedule',schedule,name:'Different',timeZone:'UTC',device:'yard'}};
+  assert.equal((await h.post('diary',member,edit)).status,200);
+  assert.equal((await h.post('diary',member,edit)).status,409);
+  const updated=await h.diary(owner);
+  assert.deepEqual(updated.schedule,schedule);
+  assert.equal(updated.name,before.name);
+  assert.equal(updated.timeZone,before.timeZone);
+  assert.equal(updated.selectedCamera,'food');
+  h.env.now=eight+11*60*minute;
+  await h.event({at:eight+5*60*minute});
+  assert.equal((await h.diary(owner)).ringTest.lastMotion,null);
+  await h.event();
+  assert.equal((await h.diary(owner)).ringTest.lastMotion,new Date(h.env.now).toISOString());
+  const state=homeState(key,h.env.blob);
+  assert.deepEqual(state.diaries.map(row=>row.owner),[id]);
+  assert.equal(state.ring_staging[0].owner,id);
+  assert.doesNotMatch(JSON.stringify(state),/fixture.member|gmail.com|access-private/);
+  assert.equal(h.calls.length,5);
+});
+
+test('members cannot change cameras, profile or sharing, or inspect or approve a pending Ring link',async t=>{
+  const h=harness(t);
+  const owner=await h.login();
+  assert.equal((await h.send('/api/v1/household')).status,401);
+  assert.equal((await h.post('household',owner,share,'https://wrong.example')).status,403);
+  for(const email of [google,'','@gmail.com','bad','a@example.org','a@gmail.com,b@gmail.com'])
+    assert.equal((await h.post('household',owner,{...share,email})).status,422);
+  const result=await h.post('household',owner,share);
+  assert.equal(result.status,200);
+  assert.equal((await h.post('household',owner,{...share,email:'third@gmail.com'})).status,409);
+  h.env.claims=second;
+  const member=await h.login();
+  assert.ok(member);
+  assert.equal((await h.send('/api/v1/household',{cookie:member})).status,403);
+  assert.equal((await h.post('household',member,{action:'remove',id:result.body.member.id})).status,403);
+  for(const action of ['preferences','camera','log'])
+    assert.equal((await h.post('diary',member,{revision:0,command:{action}})).status,403);
+  await h.exchange();
+  assert.equal((await h.send(address(h.env.now),{cookie:member})).status,403);
+  const link=await h.redirect(),cookie=member+'; '+link;
+  assert.deepEqual(await h.session(cookie),{signedIn:true,demo:false});
+  for(const path of ['ring/confirm','ring/refresh','ring/cancel'])
+    assert.equal((await h.post(path,cookie)).status,403);
+  await h.send('/auth/logout',{cookie,raw:'{}',headers:{origin,'x-telltail':'1'}});
+  assert.equal((await h.session(member)).signedIn,false);
+  assert.equal((await h.session(owner+'; '+link)).linking.googleEmail,google);
+  assert.equal(h.calls.length,2);
+});
+
+test('only the verified primary address can join and removing access invalidates all existing sessions',async t=>{
+  const h=harness(t,{},true);
+  const owner=await h.login();
+  h.env.claims=second;
+  assert.equal(await h.login(),null);
+  const {member}=(await h.post('household',owner,share)).body;
+  for(const patch of [{email_verified:false},{email:'fixturemember@gmail.com'},{email:undefined},{sub:'subject'}]){
+    h.env.claims={...second,...patch};
+    assert.equal(await h.login(),null);
+  }
+  h.env.claims={...second,email:second.email.toUpperCase()};
+  const a=await h.login(),b=await h.login();
+  assert.ok(a && b);
+  h.env.claims={...second,sub:'replacement'};
+  assert.equal(await h.login(),null);
+  const remove={action:'remove',id:member.id};
+  assert.equal((await h.post('household',owner,remove)).status,200);
+  h.env.claims=second;
+  assert.equal(await h.login(),null);
+  await h.post('household',owner,share);
+  assert.equal((await h.post('household',owner,remove)).status,409);
+  for(const cookie of [a,b]) {
+    assert.equal((await h.session(cookie)).signedIn,false);
+    assert.equal((await h.send('/api/v1/diary',{cookie})).status,401);
+  }
+  assert.ok(await h.login());
+  h.env.claims={...second,email:'outside@gmail.com'};
+  assert.equal(await h.login(owner),null);
+  assert.equal((await h.session(owner)).signedIn,false);
 });

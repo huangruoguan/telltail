@@ -10,13 +10,29 @@ const maps=['google','pending','redirects','exchanges','used'];
 const tables={
   sessions:['digest','owner','idle','expiry'],
   diaries:['owner','revision','body'],
+  household:['id','body'],
   ring_staging:['realm','owner','body']
 };
 const dynamic=new Set(['GET /auth/google','GET /auth/callback','GET /ring/link','POST /auth/logout',
   'POST /ring/token','POST /ring/webhook','GET /api/v1/session','POST /api/v1/ring/confirm',
+  'GET /api/v1/household','POST /api/v1/household',
   'POST /api/v1/ring/cancel','POST /api/v1/ring/refresh','GET /api/v1/diary','POST /api/v1/diary']);
 const error=statusCode=>({statusCode,headers:{'cache-control':'no-store','content-type':'application/json'},
   body:'{"error":"Staging request unavailable."}'});
+
+// A legacy Lambda must fail closed if it encounters a household snapshot.
+// Otherwise it can discard the new table and create an empty second diary.
+const format=Buffer.from('TT-HOME1');
+function unpack(crypto,data,host) {
+  if(!data) return;
+  const bytes=Buffer.from(data);
+  if(bytes.subarray(0,format.length).equals(format)) {
+    const state=crypto.open(bytes.subarray(format.length),'telltail:home:v1:'+host);
+    if(state.household?.length!==1) throw Error('Invalid household state');
+    return state;
+  }
+  return crypto.open(bytes,'telltail:pilot:v1:'+host);
+}
 
 function restore(db,data) {
   for(const [table,columns] of Object.entries(tables)) {
@@ -59,7 +75,6 @@ async function dispatch(app,method,url,headers,raw) {
 
 export function stagingHandler({origin,configuration,store,clock=Date.now}) {
   const host=new URL(origin).host;
-  const context='telltail:pilot:v1:'+host;
   return async function handle(event) {
     let app,db,lock;
     try {
@@ -89,13 +104,13 @@ export function stagingHandler({origin,configuration,store,clock=Date.now}) {
       // Acknowledge only after committing under the same lease. An overlapping
       // delivery gets a retryable response instead of losing a concurrent write.
       lock=await store.claim();
-      const prior=lock.data ? crypto.open(Buffer.from(lock.data),context) : undefined;
+      const prior=unpack(crypto,lock.data,host);
       const continuation=Object.fromEntries(maps.map(k=>[k,new Map((prior?.[k]??[]).filter(([,v])=>v.expires>clock()))]));
       continuation.restore=()=>restore(db,prior);
       app=createApp({...cfg,db,origin,clock,continuation});
       const result=await dispatch(app,method,url,headers,raw);
       const next=snapshot(db,continuation,clock());
-      const sealed=crypto.seal(next,context);
+      const sealed=Buffer.concat([format,crypto.seal(next,'telltail:home:v1:'+host)]);
       if(sealed.length>370000) return error(503);
       await store.finish(lock,sealed);
       lock=undefined;

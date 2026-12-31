@@ -148,7 +148,7 @@ struct Overview: View {
                         Image(systemName:"video.badge.plus").font(.system(size:23)).foregroundStyle(Color.journalAccent)
                         VStack(alignment:.leading,spacing:4) {
                             Text(clips.isEmpty ? "Add a Ring recording" : "No visits detected").font(.round(16,.bold))
-                            Text(clips.isEmpty ? "Import a clip to see Tuanzi’s visits here." : "Review the footage in Diary or add another clip.")
+                            Text(clips.isEmpty ? "Import a clip to see Tuanz’s visits here." : "Review the footage in Diary or add another clip.")
                                 .font(.round(14)).foregroundStyle(Color.mutedInk).fixedSize(horizontal:false,vertical:true)
                         }
                         Spacer()
@@ -187,7 +187,7 @@ struct SummaryCard: View {
             }.padding(.trailing, 4)
             HStack {
                 VStack(alignment:.leading,spacing:7) {
-                    Text("Tuanzi’s meals").font(.journal(17))
+                    Text("Tuanz’s meals").font(.journal(17))
                     HStack(alignment:.firstTextBaseline,spacing:7) {
                         Text("\(count)").font(.journal(42))
                         Text("of 3").font(.journal(22)).foregroundStyle(Color.mutedInk)

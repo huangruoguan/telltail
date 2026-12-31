@@ -29,7 +29,7 @@ test('the diary is read-only, including old commands and injected preference fie
     assert.throws(()=>change(d,{action,id:d.visits[0].id,day,minute:480,activity:'EATING_DRY'},now),{status:403});
   }
   assert.deepEqual(d,before);
-  change(d,{action:'preferences',timeZone:d.timeZone,name:'Tuanzi',schedule:{...d.schedule,video:'hidden'},visits:[]},now);
+  change(d,{action:'preferences',timeZone:d.timeZone,name:'Tuanz',schedule:{...d.schedule,video:'hidden'},visits:[]},now);
   assert.deepEqual(d,before);
 });
 
@@ -42,7 +42,7 @@ test('monitoring follows local dispensing times across DST and is independent of
     assert.equal(dryWindowAt(d,opens+3599999).id,'breakfast');
     assert.equal(dryWindowAt(d,opens+3600000),undefined);
   }
-  const preferences={action:'preferences',timeZone:'UTC',name:'Tuanzi'};
+  const preferences={action:'preferences',timeZone:'UTC',name:'Tuanz'};
   for(const schedule of [{...d.schedule,grace:0},{breakfast:500,lunch:540},
     {...d.schedule,monitoring:0},{...d.schedule,monitoring:2.5},{...d.schedule,grace:'45'},
     {...d.schedule,monitoring:301},{...d.schedule,grace:661}]) {
@@ -182,11 +182,11 @@ test('the database isolates encrypted accounts, detects tampering and rejects st
   const saved=store.read(a).diary;
   for(const field of ['media','replays','token','file_id','url']) assert.ok(!JSON.stringify(saved).includes('"'+field+'"'));
   assert.ok(!JSON.stringify(snapshot(saved,1,day,now,true)).includes('intake'));
-  assert.equal(store.read(a).diary.name,'Tuanzi');
+  assert.equal(store.read(a).diary.name,'Tuanz');
   assert.equal(store.read(b).diary.visits.length,0);
   assert.throws(()=>store.save(a,blank(),0),{status:409});
   const record=db.prepare('SELECT * FROM diaries').get();
-  assert.ok(!Buffer.from(record.body).includes('Tuanzi'));
+  assert.ok(!Buffer.from(record.body).includes('Tuanz'));
   assert.throws(()=>key.open(record.body,b+':1'));
   record.body[28]^=1;
   assert.throws(()=>key.open(record.body,a+':1'));

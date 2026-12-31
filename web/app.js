@@ -87,7 +87,7 @@ function login(demo, failed, linking) {
     (demo ? button('demo','Open sample diary '+icon('arrow-right'),'primary wide')+
       '<p class="hint">'+icon('shield-check',16)+' Local preview · Sample data only</p>' :
       '<a class="google wide" href="/auth/google">'+google+'Continue with Google</a>'+
-      '<p class="hint">'+icon('lock-keyhole',15)+' Your diary is private to your Google account.</p>')+
+      '<p class="hint">'+icon('lock-keyhole',15)+' Use an authorized Google account.</p>')+
     '</div></section></main>';
 }
 function nav() {
@@ -111,6 +111,8 @@ function mealRow(m) {
     '<span class="meal-time">'+windowLabel(m)+'</span>'+verdict(m)+icon('chevron-right',17),'meal-row');
 }
 function mealNotices() {
+  if(state.access==='member') return '<div class="notice">'+icon('notebook-pen',22)+
+    '<span><b>Shared diary</b><small>You can edit meal times in Settings. Video analysis and meal alerts are off.</small></span></div>';
   if(state.ringTest) return button('camera',icon('video',22)+
     '<span><b>Ring connection test</b><small>'+safe(ringStatus())+
     ' Video analysis and meal alerts are off.</small></span>'+icon('chevron-right',17),'notice');
@@ -219,13 +221,15 @@ function cameraPicker() {
 }
 function settings() {
   const selected = state.cameras.find(c=>c.id===state.selectedCamera);
+  const member=state.access==='member';
   return '<div class="headline"><h1>Settings</h1></div><div class="settings"><section class="panel"><div class="pet">'+photo+
-    '<div><h2>'+safe(state.name)+'</h2><small>Meal diary</small></div></div>'+
-    setting('preferences','sliders-horizontal','Profile and schedule',
+    '<div><h2>'+safe(state.name)+'</h2><small>'+(member?'Shared meal diary':'Meal diary')+'</small></div></div>'+
+    setting('preferences','sliders-horizontal',member?'Meal schedule':'Profile and schedule',
       'Monitoring · '+periodLabel(state.schedule.monitoring)+'  /  Grace · '+periodLabel(state.schedule.grace))+
-    setting('camera','video','Feeding camera',(state.demo?'Sample · ':'')+(selected?.name || 'None selected'))+
-    '<div class="ring-shortcut">'+ringLink+'</div>'+
+    (member?'':setting('camera','video','Feeding camera',(state.demo?'Sample · ':'')+(selected?.name || 'None selected'))+
+      '<div class="ring-shortcut">'+ringLink+'</div>')+
     setting('connection','bell','Meal checks and alerts','View deadlines · Push alerts off')+'</section><section class="panel">'+
+    (state.access==='owner'?setting('household','user-round','Household','Share this diary with one person'):'')+
     setting('account','shield-check','Account and privacy',state.demo?'Temporary preview':'Signed in with Google')+
     setting('install','square-plus','Add to Home Screen',localOnly?'Preview on this computer only':'Quick access on your iPhone')+
     setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section></div>';
@@ -244,6 +248,31 @@ const input = (title,name,type,value,attrs='') => '<label>'+title+'<input name="
   '" value="'+safe(value)+'" required '+attrs+'></label>';
 const dayInput = day => input('Date','day','date',day,'min="2000-01-01" max="'+state.today+'"');
 const submit = text => '<button type="submit" class="primary wide">'+text+'</button>';
+async function household(command) {
+  if(state.access!=='owner' || pending) return;
+  const id=turn;
+  pending=true;
+  try {
+    const {member}=await api.household(command);
+    if(id!==turn || (command && !sheet.open)) return;
+    const details='<p>One other person can read '+safe(state.name)+'’s diary and edit meal times, monitoring and grace periods. Only you can manage Ring and sharing.</p>';
+    const prompt=member?
+      '<p class="shared-address">Shared with <b>'+safe(member.email)+'</b></p>'+
+      button('stopSharing:'+member.id,'Stop sharing','secondary wide'):
+      '<form data-form="share">'+input('Their Gmail address','email','email','',
+        'maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"')+
+      '<small>Use their primary Gmail address exactly as it appears at sign-in. No invitation email is sent.</small>'+
+      submit('Review access')+'</form>';
+    modal('Household',details+(command?'<b role="status">'+(member?'Diary shared':'Access removed')+'</b>':'')+prompt);
+  } finally {pending=false}
+}
+function reviewSharing({email,id}) {
+  modal(id?'Stop sharing?':'Share this diary?',
+    '<p><b>'+safe(email)+'</b> '+(id?'will lose access on all devices. The diary and Ring connection will stay in place.':
+      'will be able to read the whole diary and change the meal schedule. You can remove access here anytime.')+'</p>'+
+    '<form data-form="household"><input type="hidden" name="'+(id?'id':'email')+'" value="'+safe(id||email)+'">'+
+    submit(id?'Remove access':'Share diary')+'</form>'+button('household','Cancel','secondary wide'));
+}
 const periodField=(name,title,hint,value)=>'<label class="period"><span>'+title+
   '<small id="'+name+'Hint">'+hint+'</small></span><span class="minute-field">'+
   '<input type="number" name="'+name+'" aria-label="'+title+'" aria-describedby="'+name+'Hint" '+
@@ -270,15 +299,19 @@ function schedulePreview(form) {
 }
 function preferences() {
   const s=state.schedule;
+  const member=state.access==='member';
   const zones=[...new Set([state.timeZone,Intl.DateTimeFormat().resolvedOptions().timeZone,'UTC',...Intl.supportedValuesOf('timeZone')])];
-  modal('Profile & schedule','<form data-form="preferences">'+input('Cat’s name','name','text',state.name,'maxlength="36"')+
-    '<label>Home time zone<select name="timeZone">'+zones.map(z=>'<option>'+safe(z)+'</option>').join('')+'</select></label>'+
+  modal(member?'Meal schedule':'Profile & schedule','<form data-form="preferences">'+
+    (member?'<p>Changes apply to both of you. Times use '+safe(state.timeZone)+'.</p>':
+      input('Cat’s name','name','text',state.name,'maxlength="36"')+
+      '<label>Home time zone<select name="timeZone">'+zones.map(z=>'<option>'+safe(z)+'</option>').join('')+'</select></label>')+
     '<div class="pair">'+input('Breakfast','breakfast','time',inputTime(s.breakfast))+input('Lunch','lunch','time',inputTime(s.lunch))+'</div>'+
     '<div class="periods">'+
-    periodField('monitoring','Monitoring period','How long GPT checks motion after dispensing.',s.monitoring)+
+    periodField('monitoring','Monitoring period','How long to watch for motion after dispensing.',s.monitoring)+
     periodField('grace','Grace period','How long to wait after dispensing before flagging a missed meal.',s.grace)+'</div>'+
     '<div class="schedule-preview" aria-live="polite"></div>'+
-    '<small class="schedule-note">Longer monitoring can increase GPT costs. Changing the schedule recalculates past meals.</small>'+
+    '<small class="schedule-note">'+(state.access?'This schedule applies to the whole household. Video analysis and alerts are off.':
+      'Longer monitoring can increase GPT costs. Changing the schedule recalculates past meals.')+'</small>'+
     submit('Save changes')+'</form>');
   const form=sheet.querySelector('form');
   form.addEventListener('input',()=>schedulePreview(form));
@@ -307,13 +340,13 @@ function alertDetails() {
   const rows=state.meals.map(m=>'<li><div><b>'+meals[m.id][0]+'</b><small>Monitoring '+windowLabel(m)+'</small></div>'+
     '<span>Alert at '+clock(m.deadline)+'</span></li>').join('');
   modal('Meal checks and alerts','<p>'+pretty(state.day,'short')+' · '+safe(state.timeZone)+'</p>'+
-    '<ul class="deadlines">'+rows+'</ul><p>After each serving, GPT checks motion for '+periodLabel(state.schedule.monitoring)+
+    '<ul class="deadlines">'+rows+'</ul><p>After each serving, the monitoring window lasts '+periodLabel(state.schedule.monitoring)+
     '. The missed-meal check is due '+periodLabel(state.schedule.grace)+' after dispensing.</p>'+
     '<p>“Ate” counts repeated bites at the PETKIT tray during the meal window.'+
     (rule?' It also counts '+rule.seconds+' seconds with her head down in that bowl within '+rule.windowSeconds+
       ' seconds of one visit. She can look up between dips. Pauses and drinking don’t count.':'')+'</p>'+
     '<p>If no eating is detected, the status reads “Not yet” before the deadline and “Missed” afterward. The camera can miss a meal.</p>'+
-    (state.ringTest?'<p>During the Ring connection test, video analysis, meal verdicts and push alerts are off.</p>':
+    (state.access?'<p>During the Ring connection test, video analysis, meal verdicts and push alerts are off.</p>':
       '<p>Push alerts are off. This diary shows meal status when you open it. Ring and GPT are not connected.</p>')+
     button('preferences','Edit schedule','secondary wide'));
 }
@@ -340,7 +373,7 @@ async function boot() {
       if(id!==turn) return;
       state=diary;
       draw();
-      if(session.linking) linkReview(session.linking);
+      if(session.linking && state.access==='owner') linkReview(session.linking);
     }
   } catch {
     if(id===turn) reconnect('You’re offline','Connect to load your private diary.');
@@ -359,7 +392,7 @@ async function update(command) {
   pending=true;
   const id=turn;
   try {
-    const result=await api.settings(command.action==='preferences'?null:state.day,state.revision,command);
+    const result=await api.settings(command.action==='camera'?state.day:null,state.revision,command);
     if (id!==turn) return;
     state=result;
     sheet.close();
@@ -387,6 +420,8 @@ async function act(action) {
     }
     case 'calendar': return modal('Choose a day','<form data-form="calendar">'+dayInput(state.day)+submit('View day')+'</form>'+
       button('day:'+state.today,'Go to today','text-btn'));
+    case 'household':return household();
+    case 'stopSharing':return reviewSharing({id:arg,email:sheet.querySelector('.shared-address b').textContent});
     case 'preferences': return preferences();
     case 'meal': return mealDetail(arg);
     case 'install':return modal('Add to Home Screen',(localOnly?'<p>This address only works on the computer running Telltail. Your iPhone will need an HTTPS address it can reach.</p>':'')+
@@ -395,7 +430,9 @@ async function act(action) {
     case 'connection':return alertDetails();
     case 'account':return modal('Account & privacy',state.demo?
       '<p>This sample diary is temporary and separate from Google accounts. Use sample information only. Leaving starts a fresh diary next time.</p>'+button('logout','Leave sample diary','primary wide'):
-      '<p>Signed in with Google. Telltail stores your encrypted diary and account settings. Videos are never kept in the diary.</p>'+button('logout',icon('log-out',18)+'Sign out','primary wide'));
+      (state.access==='member'?'<p>You can read this shared diary and edit its meal schedule. The owner manages Ring and sharing.</p>':
+        '<p>Signed in with Google. Telltail stores your encrypted diary and account settings. Videos are never kept in the diary.</p>')+
+      button('logout',icon('log-out',18)+'Sign out','primary wide'));
     case 'logout':
       await api.signOut();
       broadcast?.postMessage('logout');
@@ -418,12 +455,16 @@ sheet.addEventListener('submit',e=>{
   const data=Object.fromEntries(new FormData(form));
   let command;
   switch(action) {
+    case 'share':return reviewSharing({email:data.email.trim().toLowerCase()});
+    case 'household':
+      household(data.id?{action:'remove',id:data.id}:{action:'share',email:data.email}).catch(failure);
+      return;
     case 'camera':command={action,device:data.device||null};break;
     case 'calendar':read(data.day).catch(failure);return;
     case 'preferences': {
       const schedule={breakfast:minutes(data.breakfast),lunch:minutes(data.lunch),
         monitoring:Number(data.monitoring),grace:Number(data.grace)};
-      command={action,name:data.name,timeZone:data.timeZone,schedule};
+      command=state.access==='member'?{action:'schedule',schedule}:{action,name:data.name,timeZone:data.timeZone,schedule};
       break;
     }
   }
@@ -442,10 +483,10 @@ async function refresh(resuming=false) {
     (!m.started && Date.parse(m.opens)<=Date.now()) ||
     (!m.monitoringEnded && (Date.parse(m.monitoringEnds)<=Date.now() || m.alert)) ||
     (!m.due && Date.parse(m.deadline)<=Date.now()));
-  if(!resuming && !isDue && current.today===today && !current.ringTest?.linked) return;
+  if(!resuming && !isDue && current.today===today && !current.ringTest?.linked && current.access!=='member') return;
   try {
     if(sheet.open) {
-      if(!resuming) return;
+      if(!resuming && current.access!=='member') return;
       const s=await api.session();
       if(id===turn && !s.signedIn) boot();
       return;

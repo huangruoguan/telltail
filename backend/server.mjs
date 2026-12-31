@@ -7,6 +7,7 @@ import {sessions, googleLogin, vault, requireThat, RequestError} from './auth.mj
 import {accounts, change, snapshot} from './diary.mjs';
 import {example} from './sample.mjs';
 import {ringStaging,ringRealm} from './ring-staging.mjs';
+import {householdStore,householdAccess} from './household.mjs';
 
 const assets = new Map([
   ['/','text/html'], ['/app.js','text/javascript'], ['/client.js','text/javascript'],
@@ -48,10 +49,14 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
   const linkName = cookieName + '-ring';
   const cookie = (name,value,ttl) => name+'='+value+'; Path=/; Max-Age='+ttl+'; HttpOnly; SameSite=Lax'+(secure?'; Secure':'');
   const crypto = vault(secret);
-  const diaries = accounts(db,crypto);
-  const logins = sessions(db,ringConfig ? ringRealm(ringConfig) : '');
-  const ring=ringConfig && ringStaging({db,diaries,crypto,clock,config:ringConfig,continuation});
-  const google = demo ? null : googleLogin({clientID,clientSecret,origin,allowedEmail:ringConfig?.ownerEmail,
+  const home=ringConfig && householdStore({db,crypto,realm:ringRealm(ringConfig),restore:continuation?.restore});
+  const ring=home && ringStaging({store:home,clock,config:ringConfig,continuation});
+  const access=home && householdAccess({store:home,crypto,ownerEmail:ringConfig.ownerEmail,clock});
+  // The standalone preview and Google-only server retain per-user diaries.
+  const diaries = !home && accounts(db,crypto);
+  const logins = access || sessions(db);
+  const principal=sid=>access?access.role(sid):logins.get(sid,clock());
+  const google = demo ? null : googleLogin({clientID,clientSecret,origin,requireEmail:Boolean(ring),
     flow:continuation?.google,clock},googleRequest);
   const server=createServer({maxHeaderSize:16384,requestTimeout:15000},async (req,res) => {
     const send = (status,data) => {
@@ -83,11 +88,6 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         ring.webhook(await readBody(req,'application/json',65536),req.headers['x-signature']);
         return send(200,{ok:true});
       }
-      if (ring && get && path==='/ring/link') {
-        const handle=ring.redirect(query);
-        res.setHeader('Set-Cookie',cookie(linkName,handle,600));
-        return go('/');
-      }
       if (!get) requireThat(post && req.headers.origin===origin && req.headers['x-telltail']==='1',403);
       const jar = cookies(req);
       const sid = jar[cookieName];
@@ -104,11 +104,20 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       if (get && path==='/auth/callback' && google) {
         const clear = cookie(flowName,'',0);
         res.setHeader('Set-Cookie',clear);
-        let sub;
-        try {sub = await google.finish(jar[flowName],query)}
+        let identity;
+        try {identity = await google.finish(jar[flowName],query)}
         catch {return go('/?signin=failed')}
+        // Switching accounts must never fall back to the previous owner's
+        // session if the verified Google identity is denied access.
         logins.revoke(sid);
-        const next = logins.create(crypto.account(ring?ring.realm+':'+sub:sub),clock());
+        let next;
+        try {
+          next=access ? access.signIn(identity) : logins.create(crypto.account(identity.sub),clock());
+        } catch(e) {
+          if(!(e instanceof RequestError) || e.status!==401) throw e;
+          res.setHeader('Set-Cookie',[clear,cookie(cookieName,'',0),cookie(linkName,'',0)]);
+          return go('/?signin=failed');
+        }
         res.setHeader('Set-Cookie',[clear,cookie(cookieName,next,604800)]);
         return go('/');
       }
@@ -119,22 +128,33 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         res.setHeader('Set-Cookie',cookie(cookieName,logins.create(owner,clock()),604800));
         return send(200,{ok:true});
       }
+      const user=principal(sid);
+      const member=access && user==='member';
+      if (ring && get && path==='/ring/link') {
+        requireThat(!member,403);
+        const handle=ring.redirect(query);
+        res.setHeader('Set-Cookie',cookie(linkName,handle,600));
+        return go('/');
+      }
       if (post && path==='/auth/logout') {
         logins.revoke(sid);
-        ring?.cancel(jar[linkName]);
+        if(user==='owner') ring?.cancel(jar[linkName]);
         res.setHeader('Set-Cookie',[cookie(cookieName,'',0),cookie(flowName,'',0),cookie(linkName,'',0)]);
         return send(200,{ok:true});
       }
-      const owner = logins.get(sid,clock());
       if (get && path==='/api/v1/session') {
-        const result={signedIn:Boolean(owner),demo};
-        if(ring && jar[linkName]) result.linking=owner ? (ring.preview(jar[linkName])??{expired:true}) : true;
+        const result={signedIn:Boolean(user),demo};
+        if(ring && jar[linkName] && !member) result.linking=user ? (ring.preview(jar[linkName])??{expired:true}) : true;
         return send(200,result);
       }
-      requireThat(owner,401,'Sign in to view your diary.');
+      requireThat(user,401,'Sign in to view your diary.');
+      requireThat(!member || path==='/api/v1/diary',403,'Only the owner can do that.');
+      if(access && path==='/api/v1/household') {
+        return send(200,access.sharing(sid,post?await payload(req):undefined));
+      }
       if (ring && post && path==='/api/v1/ring/confirm') {
         const body=await payload(req);
-        const result=await ring.confirm(owner,jar[linkName],body?.challenge,()=>logins.get(sid,clock())===owner);
+        const result=await ring.confirm(jar[linkName],body?.challenge,()=>principal(sid)==='owner');
         res.setHeader('Set-Cookie',cookie(linkName,'',0));
         return send(200,result);
       }
@@ -144,22 +164,34 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         return send(200,{ok:true});
       }
       if (ring && post && path==='/api/v1/ring/refresh') {
-        await ring.refresh(owner);
+        await ring.refresh();
         return send(200,{ok:true});
       }
       requireThat(path==='/api/v1/diary',404,'Page not found.');
       const body = post ? await payload(req) : undefined;
-      const {diary,revision} = diaries.read(owner);
+      const {diary,revision} = home ? home.read() : diaries.read(user);
       const now = clock();
       if (post) {
+        requireThat(principal(sid)===user,401);
+        const cmd=body?.command;
+        if(member) requireThat(cmd?.action==='schedule',403,'Only the owner can do that.');
         requireThat(body?.revision===revision,409,'The diary changed. Refresh before saving.');
-        change(diary,body.command,now);
+        change(diary,member ? {action:'preferences',name:diary.name,timeZone:diary.timeZone,schedule:cmd.schedule} : cmd,now);
       }
       // Receiving metadata cannot establish meal coverage or a missed meal.
       const display=ring ? {...diary,trackingSince:null,watchers:[]} : diary;
       const view = snapshot(display,revision+(post?1:0),query.get('day'),now,demo);
-      if(ring) view.ringTest=ring.status(owner,diary);
-      if (post) diaries.save(owner,diary,revision);
+      if(ring) {
+        view.access=user;
+        if(member) {
+          view.cameras=[];
+          view.selectedCamera=null;
+        } else view.ringTest=ring.status(diary);
+      }
+      if (post) {
+        if(home) home.save(diary,revision);
+        else diaries.save(user,diary,revision);
+      }
       return send(200,view);
     } catch (e) {
       // Never print URLs, login query strings, tokens, cookies, or diary content.

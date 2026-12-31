@@ -31,7 +31,7 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
                let trigger = request.trigger as? UNCalendarNotificationTrigger,
                trigger.dateComponents == components, request.content.body == meal.reminder { continue }
             let content = UNMutableNotificationContent()
-            content.title = "Check Tuanzi’s \(meal.meal.rawValue.lowercased())"
+            content.title = "Check Tuanz’s \(meal.meal.rawValue.lowercased())"
             content.body = meal.reminder
             content.sound = .default
             let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)

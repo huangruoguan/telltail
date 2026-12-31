@@ -59,7 +59,7 @@ This is a local, single-process prototype. Before public use it needs a deployme
 
 The [CDK app](infra/staging-stack.mjs) defines the receiver and its separately administered trust and data resources. [GitHub Actions](.github/workflows/pipeline.yml) verifies pull requests and continuously deploys successful pushes to `main` after [one-time AWS enrollment](docs/AWS-Staging.md). Run `make aws-deps` once, then `make aws-synth` for local tests and synthesis without AWS credentials.
 
-An opt-in [Ring staging mode](docs/Ring-Staging.md) connects one Google account to one Ring account. It accepts signed events for the chosen camera during the dry meal windows. Its only motion indicator is the most recent qualifying timestamp. It never downloads recordings, calls GPT, writes visits or sends missed-meal alerts. The normal preview and Google-only server leave these routes disabled.
+An opt-in [Ring staging mode](docs/Ring-Staging.md) connects one household to one Ring account. The owner can share the diary and meal schedule with one other Gmail account through **Settings → Household**. Only the owner can change the profile, Ring connection, camera or sharing. It accepts signed events for the chosen camera during the dry meal windows. Its only motion indicator is the most recent qualifying timestamp. It never downloads recordings, calls GPT, writes visits or sends missed-meal alerts. The normal preview and Google-only server leave these routes disabled.
 
 ## Temporary processing
 

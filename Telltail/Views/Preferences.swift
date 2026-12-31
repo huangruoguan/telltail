@@ -67,7 +67,7 @@ struct MealDetail: View {
                 }
                 Text("Meal window · \(schedule.clock(check.start)) – \(schedule.clock(check.deadline))")
                 if check.matches.isEmpty {
-                    Text(check.status == .noVideo ? "There’s no footage for this window. Tuanzi may still have eaten." :
+                    Text(check.status == .noVideo ? "There’s no footage for this window. Tuanz may still have eaten." :
                         "No eating recorded in this window. Water visits, refills and brief bowl checks don’t count.")
                         .foregroundStyle(Color.mutedInk)
                 }
@@ -130,12 +130,12 @@ struct SettingsView: View {
                     Text(station.title).font(.round(15,.semibold))
                 }
             }
-            Text("This profile is calibrated for Tuanzi’s current camera angle. A moved camera may need recalibration.")
+            Text("This profile is calibrated for Tuanz’s current camera angle. A moved camera may need recalibration.")
                 .font(.round(14)).foregroundStyle(Color.mutedInk)
         }.padding(16).surface()
         VStack(alignment:.leading,spacing:8) {
             Label("On this device",systemImage:"lock.fill").font(.journal(17))
-            Text("Video and audio are analyzed locally. Delete saved copies from Diary → Recordings. A likely visit describes behavior. The camera can’t measure how much Tuanzi ate.")
+            Text("Video and audio are analyzed locally. Delete saved copies from Diary → Recordings. A likely visit describes behavior. The camera can’t measure how much Tuanz ate.")
                 .font(.round(14)).foregroundStyle(Color.mutedInk)
         }.padding(16).surface()
     }

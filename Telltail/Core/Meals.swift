@@ -43,7 +43,7 @@ struct MealCheck: Identifiable {
     var id: String { "telltail.\(meal.rawValue).\(Int(start.timeIntervalSince1970))" }
     var reminder: String {
         let context = meal == .dinner ? "canned food" : "dry food"
-        return "No \(context) visit was logged for \(meal.rawValue.lowercased()). Check Tuanzi or review Ring footage. A recording may be missing."
+        return "No \(context) visit was logged for \(meal.rawValue.lowercased()). Check Tuanz or review Ring footage. A recording may be missing."
     }
 }
 

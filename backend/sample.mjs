@@ -5,7 +5,7 @@ import {observations} from './analysis.mjs';
 // Fixed, read-only examples. No user media or Ring event history.
 export function example(now) {
   const d=blank();
-  d.name='Tuanzi';
+  d.name='Tuanz';
   d.link={account:'sample-only',selected:'sample-1',cameras:[
     {id:'sample-1',name:'Feeding area'},{id:'sample-2',name:'Front door'},{id:'sample-3',name:'Backyard'}
   ]};

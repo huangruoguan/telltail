@@ -20,25 +20,17 @@ function once(params,name) {
   return values[0];
 }
 
-export const ringRealm=({clientID,ownerEmail})=>hash(JSON.stringify(['ring-staging',clientID,ownerEmail?.toLowerCase()]));
-export function ringStaging({db,diaries,crypto,clock,config,continuation}) {
-  const {clientID,clientSecret,hmacKey,ownerEmail,request=fetch}=config;
+// Keep the pilot's login namespace and validate it before opening any storage.
+export function ringRealm({clientID,clientSecret,hmacKey,ownerEmail}) {
   if(![clientID,clientSecret,hmacKey].every(string) || !validEmail(ownerEmail))
     throw new Error('Ring staging requires Ring credentials and the allowed Google email.');
-  const realm=ringRealm(config);
+  return hash(JSON.stringify(['ring-staging',clientID,ownerEmail.toLowerCase()]));
+}
+export function ringStaging({store,clock,config,continuation}) {
+  const {clientID,clientSecret,hmacKey,ownerEmail,request=fetch}=config;
   const {pending=new Map(),redirects=new Map(),exchanges=new Map(),used=new Map()}=continuation??{};
   let linking, refreshing;
-  db.exec('CREATE TABLE IF NOT EXISTS ring_staging (realm TEXT PRIMARY KEY, owner TEXT, body BLOB)');
-  const save=(owner,data)=>db.prepare('INSERT OR REPLACE INTO ring_staging VALUES (?,?,?)')
-    .run(realm,owner,crypto.seal(data,realm+':'+owner));
-  function current() {
-    const row=db.prepare('SELECT owner,body FROM ring_staging WHERE realm=?').get(realm);
-    if(row) return {owner:row.owner,...crypto.open(row.body,realm+':'+row.owner)};
-  }
-  function transaction(work) {
-    db.exec('BEGIN IMMEDIATE');
-    try {work();db.exec('COMMIT')} catch(e) {db.exec('ROLLBACK');throw e}
-  }
+  const {getGrant:current,saveGrant:save,transaction}=store;
   function prune() {
     for(const map of [pending,redirects,exchanges,used])
       for(const [id,item] of map) if(item.expires<=clock()) map.delete(id);
@@ -47,9 +39,8 @@ export function ringStaging({db,diaries,crypto,clock,config,continuation}) {
     const record=current();
     if(!record) return;
     const receipts=record.receipts.filter(r=>r.at>clock()-receiptTTL);
-    if(receipts.length!==record.receipts.length) save(record.owner,{...record,receipts});
+    if(receipts.length!==record.receipts.length) save({...record,receipts});
   }
-  continuation?.restore?.();
   expireReceipts();
   const timer=setInterval(()=>{
     prune();
@@ -113,12 +104,12 @@ export function ringStaging({db,diaries,crypto,clock,config,continuation}) {
     const found=match(cookie);
     if(found) return {ringEmail:found.entry.email,googleEmail:ownerEmail,challenge:found.flow.challenge};
   }
-  async function confirm(owner,cookie,challenge,authenticated) {
+  async function confirm(cookie,challenge,authenticated) {
     const found=match(cookie);
     requireThat(found && challenge===found.flow.challenge,400,'This connection expired. Start again in Ring.');
     const {entry,account,flow}=found;
     const old=current();
-    requireThat(!linking && !refreshing && (!old || (old.owner===owner && old.account===account)),
+    requireThat(!linking && !refreshing && (!old || old.account===account),
       409,'A different connection is active. Remove it in Ring first.');
     const {creds}=entry;
     used.set(flow.nonce,{expires:flow.expires});
@@ -137,19 +128,19 @@ export function ringStaging({db,diaries,crypto,clock,config,continuation}) {
       // Ring has now activated this account. Retain its encrypted grant even
       // if discovery needs a retry. A new link always starts with no selection.
       transaction(()=>{
-        const {diary,revision}=diaries.read(owner);
+        const {diary,revision}=store.read();
         bindLegacyRecords(diary);
         diary.link={account,cameras:[],selected:null};
         diary.trackingSince=null;
         diary.watchers=[];
-        diaries.save(owner,diary,revision);
-        save(owner,{account,creds,linkedAt:clock(),receipts:[]});
+        store.save(diary,revision);
+        save({account,creds,linkedAt:clock(),receipts:[]});
       });
       let retryDiscovery=false;
       try {
         const devices=await sharedDevices(creds,request);
         check();
-        setCameras(owner,account,devices);
+        setCameras(account,devices);
       } catch {
         check();
         retryDiscovery=true;
@@ -165,43 +156,43 @@ export function ringStaging({db,diaries,crypto,clock,config,continuation}) {
     }
     if(cookie) redirects.delete(hash(cookie));
   }
-  function disconnect(owner) {
+  function disconnect() {
     transaction(()=>{
-      const {diary,revision}=diaries.read(owner);
+      const {diary,revision}=store.read();
       bindLegacyRecords(diary);
       delete diary.link;
       diary.trackingSince=null;
       diary.watchers=[];
-      diaries.save(owner,diary,revision);
-      db.prepare('DELETE FROM ring_staging WHERE realm=? AND owner=?').run(realm,owner);
+      store.save(diary,revision);
+      store.removeGrant();
     });
   }
-  function setCameras(owner,account,resources) {
+  function setCameras(account,resources) {
     const cameras=sharedCameras(resources);
-    const {diary,revision}=diaries.read(owner);
+    const {diary,revision}=store.read();
     requireThat(diary.link?.account===account,403);
     diary.link.cameras=cameras;
     if(!cameras.some(c=>c.id===diary.link.selected)) {
       diary.link.selected=null;
       diary.trackingSince=null;
     }
-    diaries.save(owner,diary,revision);
+    store.save(diary,revision);
   }
-  async function refresh(owner) {
+  async function refresh() {
     const before=current();
-    requireThat(before?.owner===owner,403);
+    requireThat(before,403);
     requireThat(!linking && !refreshing,409);
     refreshing=true;
     const update=fn=>{
       const latest=current();
-      requireThat(latest?.owner===owner && latest.linkedAt===before.linkedAt,403);
+      requireThat(latest?.account===before.account && latest.linkedAt===before.linkedAt,403);
       fn(latest);
     };
     try {
       let creds=before.creds;
       async function rotate() {
         creds=await exchange(creds.hardwareID,{grant_type:'refresh_token',refresh_token:creds.refresh});
-        update(data=>save(owner,{...data,creds}));
+        update(data=>save({...data,creds}));
       }
       const expiring=creds.expiresAt<=clock()+60000;
       if(expiring) await rotate();
@@ -212,7 +203,7 @@ export function ringStaging({db,diaries,crypto,clock,config,continuation}) {
         await rotate();
         resources=await sharedDevices(creds,request).catch(()=>{requireThat(false,502,'Reconnect in Ring.')});
       }
-      update(()=>setCameras(owner,before.account,resources));
+      update(()=>setCameras(before.account,resources));
     } finally {refreshing=false}
   }
 
@@ -225,12 +216,11 @@ export function ringStaging({db,diaries,crypto,clock,config,continuation}) {
     if(type==='app_integration_removed' && attributes?.source===account) {
       pending.delete(account);
       if(linking?.account===account) linking.revoked=true;
-      if(record?.account===account && (!Number.isSafeInteger(at) || at>=record.linkedAt)) disconnect(record.owner);
+      if(record?.account===account && (!Number.isSafeInteger(at) || at>=record.linkedAt)) disconnect();
       return;
     }
     if(!record || account!==record.account) return;
-    const {owner}=record;
-    const {diary,revision}=diaries.read(owner);
+    const {diary,revision}=store.read();
     if(diary.link?.account!==account) return;
     if(type==='device_removed') {
       // Pause immediately. The owner can rediscover and reselect a device
@@ -241,7 +231,7 @@ export function ringStaging({db,diaries,crypto,clock,config,continuation}) {
         diary.link.selected=null;
         diary.trackingSince=null;
       }
-      diaries.save(owner,diary,revision);
+      store.save(diary,revision);
       return;
     }
     const motion=motionFrom(diary.link,event);
@@ -253,16 +243,16 @@ export function ringStaging({db,diaries,crypto,clock,config,continuation}) {
     if(receipts.some(r=>r.id===id || r.requestID===requestID)) return;
     requireThat(receipts.length<600,503,'Staging receipt capacity reached.');
     receipts.push({at,id,requestID,source:hash(motion.deviceID)});
-    save(owner,{...record,receipts});
+    save({...record,receipts});
   }
-  function status(owner,diary) {
+  function status(diary) {
     const record=current();
-    const linked=record?.owner===owner && record.account===diary.link?.account;
+    const linked=Boolean(record) && record.account===diary.link?.account;
     const since=Math.max(Date.parse(diary.trackingSince),clock()-receiptTTL);
     const last=linked && diary.link.selected && record.receipts
       .filter(r=>r.source===hash(diary.link.selected) && r.at>=since)
       .reduce((latest,r)=>Math.max(latest,r.at),0);
     return {linked,lastMotion:last?new Date(last).toISOString():null};
   }
-  return {token,redirect,preview,confirm,cancel,webhook,status,refresh,realm,close:()=>clearInterval(timer)};
+  return {token,redirect,preview,confirm,cancel,webhook,status,refresh,close:()=>clearInterval(timer)};
 }

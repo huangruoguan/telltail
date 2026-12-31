@@ -109,7 +109,7 @@ struct Visit: Codable, Identifiable, Equatable {
             let pauses = run.count > 1 ? " across \(run.count) bouts" : ""
             return qualifier + verb + time + pauses
         }
-        return "Tuanzi " + actions.joined(separator: ", then ") + "."
+        return "Tuanz " + actions.joined(separator: ", then ") + "."
     }
     static func manual(_ activity: Activity, at time: Date) -> Self {
         Self(cameraID: Camera.feeding.id, start: time, end: time, observations: [.manual(activity, at: time)])

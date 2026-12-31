@@ -217,7 +217,8 @@ test('CDK stages one reproducible application ZIP, without local files or toolin
   assert.deepEqual(zips, ['asset.' + web.Code.S3Key]);
   const archive = join(outdir, zips[0]);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
-  assert.equal(new Set(entries).size, 29);
+  assert.equal(new Set(entries).size, 30);
+  assert.ok(entries.includes('backend/household.mjs'));
   for (const path of entries) {
     assert.match(path, /^(?:aws\/(?:index|staging)\.mjs|backend\/[a-z-]+\.mjs|web\/(?:assets\/)?[\w-]+\.(?:html|js|css|webmanifest|svg|png)|web\/assets\/(?:portrait|wordmark|paper|mealtime|journal)\.webp|web\/assets\/LUCIDE-LICENSE)$/);
   }

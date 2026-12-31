@@ -30,7 +30,7 @@ For AWS, use the [AWS staging guide](AWS-Staging.md). The local launcher and rev
 
 Run `make web-check` to verify the local handlers with simulated providers. This needs no credentials. The remaining steps require a publicly reachable HTTPS staging service, a Google web client and the Ring draft. No service is provisioned by the test command.
 
-Use a dedicated staging origin. Set `PUBLIC_ORIGIN` to its HTTPS origin without a trailing slash. Use the Google web client ID and secret and a separate 32-byte base64 `TELLTAIL_KEY` as in the [sign-in instructions](../README.md#optional-local-google-sign-in). Set `TELLTAIL_OWNER_GOOGLE_EMAIL` to the one Google account allowed to access this pilot. Staging requests the OpenID email scope and checks the signed, verified email. The Ring owner can use a different email. Inject the three Ring credentials into the backend environment. No OpenAI key is required.
+Use a dedicated staging origin. Set `PUBLIC_ORIGIN` to its HTTPS origin without a trailing slash. Use the Google web client ID and secret and a separate 32-byte base64 `TELLTAIL_KEY` as in the [sign-in instructions](../README.md#optional-local-google-sign-in). Set `TELLTAIL_OWNER_GOOGLE_EMAIL` to the Google account that manages this household. Keep the configured owner, Ring client ID and encryption key stable. Staging requests the OpenID email scope and checks the signed, verified email. The Ring owner can use a different email. Inject the three Ring credentials into the backend environment. No OpenAI key is required.
 
 The single-process Node 24 staging entry point is `node backend/server.mjs --ring-staging`. It binds to loopback on `PORT`. Place only this staging service behind a TLS proxy that preserves the host, raw request body, content type and X-Signature. Limit inbound requests, disable caching of private responses and omit query strings, cookies, bodies, signature headers and tokens from logs. Never expose the sample server. Use durable private storage for the encrypted SQLite data and keep the key separate.
 
@@ -44,17 +44,30 @@ Complete the draft app information in Ring. Use Ring-initiated one-way linking. 
 | Webhook URL | `/ring/webhook` |
 | Google authorized redirect URI, set in Google | `/auth/callback` |
 
+## Share the household diary
+
+- Sign in as the configured owner. In **Settings → Household**, enter the other person’s exact primary Gmail address, choose **Review access**, check the address and choose **Share diary**. This enables access immediately. No invitation is sent.
+- The other person signs in through Google on their own phone. Both accounts see the same diary. Either can change the two serving times, monitoring period and grace period. Only the owner can edit the profile, see Ring details, manage cameras or change sharing.
+- **Stop sharing → Remove access** invalidates the member’s sessions on their next request. An open screen can show previously loaded data until refresh. Sharing again requires a fresh login.
+- The server checks the signed, verified email and binds the member to a keyed identifier for that Google account. Membership stays encrypted with the household. The Ring account holder and the Telltail owner may be different people.
+
 ## Verify delivery
 
 1. In **Test → Test with Ring Emulator**, create a virtual user, generate a location, add two virtual cameras and select **Link account**. [Ring Emulator instructions](https://developer.amazon.com/docs/ring/develop.html#test-with-ring-emulator)
-2. Sign in to Telltail with the allowed Google account. Check both addresses before confirming. Use **Settings → Feeding camera** to choose exactly one camera. A new connection has no selection. If discovery fails, select **Refresh shared cameras**.
+2. Sign in to Telltail with the owner’s Google account. Check both addresses before confirming. Use **Settings → Feeding camera** to choose exactly one camera. A new connection has no selection. If discovery fails, select **Refresh shared cameras**.
 3. In the emulator, trigger motion on each virtual camera during a monitoring window. Only the selected device should update the time on Overview. The open overview refreshes within about 30 seconds. Outside the window, neither camera should change it. For an immediate emulator check, temporarily adjust the staging schedule to include the present time, then restore 8 AM and 1 PM Pacific, with monitoring and grace each at 60 minutes.
 4. Unlink the virtual account in Ring. Confirm that camera access disappears before switching to **Test with Ring account**. The primary location owner authorizes **Tuanz Cam** only. Repeat the check with a real event. Stop if an unexpected camera is shared. Manage consent in [Ring My Apps](https://account.ring.com/account/integrations).
 5. Verify removal in Telltail when disconnecting. A signed integration removal clears the grant and camera binding. A signed device removal suspends that device until rediscovery and explicit selection. A 406 from a hosting network may require assistance from Ring. [Ring API reference](https://developer.amazon.com/docs/ring/api-documentation.html)
 
 ## Limits
 
-- One process and one household. Pending grants and redirect handles are held in memory for up to ten minutes. Restart linking after a server restart. The server verifies the nonce against the account returned by Ring. Approval needs an authenticated Telltail session and an explicit same-origin confirmation.
+- One process and one household. Pending grants and redirect handles are held in memory for up to ten minutes. Restart linking after a server restart. The server verifies the nonce against the account returned by Ring. Approval needs an authenticated Telltail owner session and an explicit same-origin confirmation.
 - Linked credentials are encrypted separately from diary contents in `Local/ring-staging.sqlite`. Refreshing the shared cameras renews expiring tokens on demand. Background renewal and a hosted queue are still needed for unattended monitoring.
 - Webhook verification uses the original bytes. The server checks event time, account, camera and applicable monitoring windows before recording a receipt. Encrypted receipts contain a timestamp and hashed identifiers for duplicate suppression. They expire after 24 hours and are pruned on startup and periodically while running. A receipt proves delivery only. No raw webhook or device video is saved.
 - The next test after delivery is to match an eligible event against Ring history and verify a temporary recording fetch. The staging receiver cannot trigger that test or spend API credits.
+
+## Preparing a recording check
+
+The standalone [recording check](../backend/recording-check.mjs) has no web route, default network client or Lambda deployment. Run `node --test backend/test/recording-check.test.mjs` for synthetic MP4 headers and simulated Ring responses.
+
+For a separately approved live test, use one fresh receipt from the selected indoor camera during a meal window. The check requires an exact match on the first motion history page, valid authorization and an unchanged selection. It requests up to five seconds starting at the motion timestamp and ending by the earlier of the recording end and monitoring end. It rejects partial responses and redirects. It reports only the requested duration and track counts, then clears the temporary buffer. An audio track alone cannot establish that eating sounds are audible. No GPT call is involved. Ring can return silent video even when audio is requested. [Ring media clips](https://developer.amazon.com/docs/ring/api-documentation.html#media-clips)

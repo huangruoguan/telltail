@@ -97,7 +97,7 @@ struct JournalView: View {
             let items = store.diary.visits.filter { v in filter == nil || v.observations.contains { $0.activity == filter } }
             let days = Dictionary(grouping:items) { store.calendar.startOfDay(for:$0.start) }
             if days.isEmpty {
-                Text(filter == nil ? "Add a Ring clip or log a visit to start Tuanzi’s diary." : "No visits match this activity.")
+                Text(filter == nil ? "Add a Ring clip or log a visit to start Tuanz’s diary." : "No visits match this activity.")
                     .foregroundStyle(Color.mutedInk)
             }
             ForEach(days.keys.sorted(by:>),id:\.self) { day in

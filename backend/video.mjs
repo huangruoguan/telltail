@@ -132,32 +132,43 @@ export async function analyzeClip(bytes,{apiKey,request=fetch,stillSelected=()=>
   }
 }
 
+// A temporary download can be checked without an API key or any GPT request.
+// The consumer only borrows the buffer until its promise settles.
+export async function withRingClip({ringToken,hardwareID,request},event,durationMs,stillSelected,window,consume) {
+  const {deviceID,at}=event;
+  check(ringToken && hardwareID && typeof request==='function');
+  check(Number.isSafeInteger(durationMs) && durationMs>0 && durationMs<=900000 &&
+    Number.isSafeInteger(at) && at>0 && at<=Date.now() && stillSelected());
+  // Ring's opaque IDs can include dots. Keep the selected ID in one path segment.
+  check(typeof deviceID==='string' && deviceID.length>0 && !/^(?:\.|\.\.)$|[\/\\?#\x00-\x1f]/.test(deviceID));
+  const uri='https://api.amazonvision.com/v1/devices/'+encodeURIComponent(deviceID)+'/media/video/download';
+  let start,bytes;
+  try {
+    const response=await request(uri,{...options,method:'POST',signal:timeout(90000),
+      headers:{Authorization:'Bearer '+ringToken,Hardware_Id:hardwareID,'Content-Type':'application/json','User-Agent':'Telltail/0.1'},
+      body:JSON.stringify({timestamp:at,duration:durationMs,audio_options:{audio_enabled:true}})});
+    start=Number(response.headers.get('x-media-timestamp'));
+    if(response.status!==200 || !Number.isSafeInteger(start) || start<=0 || Math.abs(start-at)>1000 ||
+        (window && (start<window.opens || start+durationMs>window.monitoringEnds))) {
+      await response.body?.cancel();
+      check(false);
+    }
+    bytes=await readMP4(response);
+  } catch {
+    throw new RequestError(502,'Analysis unavailable.');
+  }
+  try {
+    return await consume(bytes,start);
+  } finally {bytes.fill(0)}
+}
+
 // Invoked only by a trusted worker with the verified event's recording range.
 // No browser route or environment switch enables paid calls in the local app.
 export function videoReader({ringToken,hardwareID,apiKey,request=fetch}) {
   check(ringToken && hardwareID && apiKey);
-  return async ({deviceID,at},durationMs,stillSelected,window)=>{
-    check(Number.isSafeInteger(durationMs) && durationMs>0 && durationMs<=900000 &&
-      Number.isSafeInteger(at) && at>0 && at<=Date.now() && stillSelected());
-    // Ring's opaque IDs can include dots. Keep the selected ID in one path segment.
-    check(typeof deviceID==='string' && deviceID.length>0 && !/^(?:\.|\.\.)$|[\/\\?#\x00-\x1f]/.test(deviceID));
-    const uri='https://api.amazonvision.com/v1/devices/'+encodeURIComponent(deviceID)+'/media/video/download';
-    let start,bytes;
-    try {
-      const response=await request(uri,{...options,method:'POST',signal:timeout(90000),
-        headers:{Authorization:'Bearer '+ringToken,Hardware_Id:hardwareID,'Content-Type':'application/json','User-Agent':'Telltail/0.1'},
-        body:JSON.stringify({timestamp:at,duration:durationMs,audio_options:{audio_enabled:true}})});
-      start=Number(response.headers.get('x-media-timestamp'));
-      if(response.status!==200 || !Number.isSafeInteger(start) || start<=0 || Math.abs(start-at)>1000 ||
-          (window && (start<window.opens || start+durationMs>window.monitoringEnds))) {
-        await response.body?.cancel();
-        check(false);
-      }
-      bytes=await readMP4(response);
-    } catch {
-      throw new RequestError(502,'Analysis unavailable.');
-    }
-    const {output}=await analyzeClip(bytes,{apiKey,request,stillSelected:()=>stillSelected(start),includeAudio:true});
-    return {start,durationMs,output};
-  };
+  return (event,durationMs,stillSelected,window)=>
+    withRingClip({ringToken,hardwareID,request},event,durationMs,stillSelected,window,async(bytes,start)=>{
+      const {output}=await analyzeClip(bytes,{apiKey,request,stillSelected:()=>stillSelected(start),includeAudio:true});
+      return {start,durationMs,output};
+    });
 }

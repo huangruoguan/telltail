@@ -18,7 +18,7 @@ function issue(claims={}) {
 }
 test('requires valid signed Google identity, expiry, issuer, audience and nonce',()=>{
   const validate=token=>verifyIdentity(token,[jwk],clientID,'nonce');
-  assert.equal(validate(issue()),'test');
+  assert.deepEqual(validate(issue({email:'ignored@example.org'})),{sub:'test'});
   for(const claims of [{exp:now-1},{iat:now+900},{iss:'another'},{azp:'other'},{aud:'bad'},{nonce:'bad'},{sub:''}])
     assert.throws(()=>validate(issue(claims)),{status:401});
   assert.throws(()=>validate(issue().replace(/\..+$/,'.e30.invalid')),{status:401});

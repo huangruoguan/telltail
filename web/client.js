@@ -14,6 +14,7 @@ export const api = {
   session: () => call('/api/v1/session'),
   demo: () => call('/auth/example', {}),
   signOut: () => call('/auth/logout', {}),
+  household: command => call('/api/v1/household',command),
   confirmRing: challenge => call('/api/v1/ring/confirm',{challenge}),
   cancelRing: () => call('/api/v1/ring/cancel',{}),
   refreshRing: () => call('/api/v1/ring/refresh',{}),

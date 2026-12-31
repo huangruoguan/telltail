@@ -1,6 +1,6 @@
 # Telltail
 
-Telltail is a local SwiftUI meal diary for Tuanzi. It analyzes imported Ring videos on the device, saves a written account of each detected appearance and links it to the clip for review. It uses Apple Vision and AVFoundation. It has no hosted service, external inference API, Ring login or background camera connection.
+Telltail is a local SwiftUI meal diary for Tuanz. It analyzes imported Ring videos on the device, saves a written account of each detected appearance and links it to the clip for review. It uses Apple Vision and AVFoundation. It has no hosted service, external inference API, Ring login or background camera connection.
 
 ## Try it
 
