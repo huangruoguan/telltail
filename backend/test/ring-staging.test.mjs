@@ -650,3 +650,78 @@ test('only the verified primary address can join and removing access invalidates
   assert.equal(await h.login(owner),null);
   assert.equal((await h.session(owner)).signedIn,false);
 });
+
+test('owner-only hostname diagnostic consumes one attempt without reading media or following any redirect',async t=>{
+  const path='ring/check-hostname';
+  const signed='https://Download-Region.media.example.org/v1/download?security_token=private-value';
+  for(const [status,location,expected] of [
+    [303,signed,'download-region.media.example.org'],
+    [303,'https://download-us-west-2.ring.com/v1/download?security_token=private-value','download-us-west-2.ring.com'],
+    [303,'http://other.example.org/path?secret'],
+    [303,'https://user:secret@download.example.org/path'],
+    [303,'https://127.0.0.1/path'],
+    [303,'https://example.org:8080/path'],
+    [303,'/private-path'],
+    [303,null],
+    [200,signed],[302,signed],[403,signed]
+  ]) {
+    const secret=randomBytes(32).toString('base64'),key=vault(secret);
+    const h=harness(t,{secret},true);
+    h.env.devices=structuredClone(devices);
+    h.env.devices.data[0].attributes.name='Tuanz Cam';
+    const owner=await h.link();
+    await h.choose(owner);
+    await h.post('household',owner,share);
+    h.env.claims=second;
+    const member=await h.login();
+    h.env.now=eight;
+    await h.event();
+    h.env.now+=minute;
+    const original=(await h.diary(owner)).ringTest;
+    assert.equal(original.hostnameCheck,undefined);
+    const prior=homeState(key,h.env.blob),row=prior.household[0],context='household:'+row.id;
+    const home={...key.open(Buffer.from(row.body,'base64'),context),
+      recordingCheckUsed:true,recordingDiagnosticsUsed:true,recordingCheckVersion:3};
+    row.body=key.seal(home,context).toString('base64');
+    h.env.blob=Buffer.concat([Buffer.from('TT-HOME1'),key.seal(prior,'telltail:home:v1:test.example.org')]);
+    const before=await h.diary(owner);
+    const offer=before.ringTest.hostnameCheck;
+    assert.equal(before.ringTest.check,undefined);
+    assert.match(offer.challenge,/^[\w-]{43}$/);
+    assert.equal((await h.diary(member)).ringTest,undefined);
+    h.calls.length=0;
+    assert.equal((await h.post(path,'',offer)).status,401);
+    assert.equal((await h.post(path,member,offer)).status,403);
+    assert.equal((await h.post(path,owner,offer,'https://other.invalid')).status,403);
+    assert.equal((await h.post(path,owner,{...offer,device:'yard'})).status,409);
+    assert.equal((await h.post(path,owner,original.check)).status,409);
+    assert.equal((await h.post(route,owner,offer)).status,409);
+    assert.equal(h.calls.length,0);
+    let cancelled=false,read=false;
+    h.env.recording=(url,opts)=>{
+      if(url==='https://api.amazonvision.com/v1/history/devices/food/events?event_types=motion')
+        return Response.json({data:[{type:'history-events',id:'fixture-motion',attributes:{
+          event_type:'motion',start:eight-5000,end:eight+30000},relationships:{source:{data:{type:'devices',id:'food'}}}}]});
+      const saved=homeState(key,h.env.blob).household[0];
+      assert.deepEqual(key.open(Buffer.from(saved.body,'base64'),context),{...home,hostnameCheckUsed:true});
+      assert.equal(url,'https://api.amazonvision.com/v1/devices/food/media/video/download');
+      assert.equal(opts.redirect,'manual');
+      assert.deepEqual(JSON.parse(opts.body),{timestamp:eight,duration:1000,audio_options:{audio_enabled:false}});
+      return {status,headers:new Headers(location?{location}:{}),body:{
+        cancel(){cancelled=true},getReader(){read=true;throw Error('private-media')}
+      }};
+    };
+    const outcome=await h.post(path,owner,offer);
+    assert.equal(outcome.status,expected?200:502);
+    assert.equal(cancelled,true);
+    assert.equal(read,false);
+    assert.match(outcome.headers['cache-control'],/no-store/);
+    if(expected) assert.deepEqual(outcome.body,{hostname:expected});
+    assert.doesNotMatch(JSON.stringify(outcome.body),/https|security_token|private|secret|v1\/download/);
+    assert.equal((await h.post(path,owner,offer)).status,409);
+    assert.equal((await h.post(route,owner,original.check)).status,409);
+    delete before.ringTest.hostnameCheck;
+    assert.deepEqual(await h.diary(owner),before);
+    assert.deepEqual(h.calls.map(c=>c.opts.method),['GET','POST']);
+  }
+});

@@ -66,6 +66,12 @@ Complete the draft app information in Ring. Use Ring-initiated one-way linking. 
 - Webhook verification uses the original bytes. The server checks event time, account, camera and applicable monitoring windows before recording a receipt. Encrypted receipts contain a timestamp and hashed identifiers for duplicate suppression. They expire after 24 hours and are pruned on startup and periodically while running. A receipt proves delivery only. No raw webhook or device video is saved.
 - Motion notifications, page loads and background refreshes cannot request recordings or spend API credits.
 
+## One-time hostname diagnostic
+
+After the recording check has been spent, the owner can choose **Settings → Feeding camera → Review hostname check** for the uniquely selected **Tuanz Cam**. Confirm the event time. **Check hostname once** inspects only the initial response from Ring. It never reopens the recording check or changes the allowed hosts.
+
+The server matches a signed motion against device history and commits a separate attempt flag. It requests a redirect for up to one second with audio disabled. It cancels the body even on a direct MP4 response. Only a syntactically valid DNS hostname from an absolute HTTPS 303 location can reach the owner's uncached response. The app never requests that destination or stores the hostname, signed link or response body. Ring may mark the event as accessed. Verify the hostname independently before considering a policy change.
+
 ## One-time recording check
 
 Only AWS staging offers this [check](../backend/recording-check.mjs). The local preview and Google-only server have no recording route. Use `node --test backend/test/{recording-check,ring-staging}.test.mjs` for simulated Ring responses and synthetic track headers.

@@ -7,11 +7,15 @@ const check=ok=>requireThat(ok,422,'Cannot verify this recording.');
 
 // Only offer the latest signed motion for the selected camera. The browser
 // cannot choose a device, timestamp, recording length or arbitrary URL.
-function latest(store,clock) {
+function latest(store,clock,hostnameOnly=false) {
   const grant=store.getGrant(), {diary,revision}=store.read();
   const device=diary.link?.selected, now=clock();
   const home=store.loadHome();
-  if(!device || !grant || grant.account!==diary.link.account || home.recordingCheckVersion!==undefined) return;
+  if(!device || !grant || grant.account!==diary.link.account) return;
+  if(hostnameOnly) {
+    if(home.recordingCheckVersion!==3 || home.recordingCheckUsed!==true ||
+      home.recordingDiagnosticsUsed!==true || home.hostnameCheckUsed!==undefined) return;
+  } else if(home.recordingCheckVersion!==undefined || home.hostnameCheckUsed!==undefined) return;
   // Preserve the old markers on rollback. A spent diagnostic can only be
   // followed up on the unique, selected feeding camera approved for this test.
   if(home.recordingCheckUsed!==undefined || home.recordingDiagnosticsUsed!==undefined) {
@@ -24,24 +28,28 @@ function latest(store,clock) {
     .sort((a,b)=>b.at-a.at)[0];
   if(!receipt || receipt.at+10000>now || !activeWindows(diary,device,receipt.at)
     .some(w=>meals.includes(w.id) && w.activity==='EATING_DRY')) return;
-  const challenge=hash(JSON.stringify(['recording-diagnostics-v3',store.id,grant.linkedAt,revision,receipt.id,receipt.at]));
+  const purpose=hostnameOnly?'ring-hostname-v1':'recording-diagnostics-v3';
+  const challenge=hash(JSON.stringify([purpose,store.id,grant.linkedAt,revision,receipt.id,receipt.at]));
   return {receiptId:receipt.id,challenge,refresh:grant.creds.expiresAt<=now+30000};
 }
 
 export function recordingDiagnostic({store,clock,request,commit}) {
-  function offer() {
-    const event=latest(store,clock);
+  function offer(hostnameOnly=false) {
+    const event=latest(store,clock,hostnameOnly);
     if(event) return event.refresh?{refresh:true}:{challenge:event.challenge};
   }
-  async function run(command,authorized) {
-    const event=latest(store,clock);
+  async function run(command,authorized,hostnameOnly=false) {
+    const event=latest(store,clock,hostnameOnly);
     requireThat(event && !event.refresh && command?.challenge===event.challenge &&
       Object.keys(command).length===1,409,'The recording check is unavailable. Reopen the camera settings.');
-    return checkRecording({store,clock,request,receiptId:event.receiptId,beforeDownload:async()=>{
-      requireThat(authorized() && latest(store,clock)?.challenge===event.challenge,409,'Camera access changed.');
+    const inspect=hostnameOnly?checkHostname:checkRecording;
+    return inspect({store,clock,request,receiptId:event.receiptId,beforeDownload:async()=>{
+      requireThat(authorized() && latest(store,clock,hostnameOnly)?.challenge===event.challenge,409,'Camera access changed.');
       // Spend the single attempt before making the media request. An unclear
       // network outcome or a lost response must not trigger a second download.
-      store.updateHome({...store.loadHome(),recordingCheckUsed:true,recordingDiagnosticsUsed:true,recordingCheckVersion:3});
+      const marker=hostnameOnly?{hostnameCheckUsed:true}:
+        {recordingCheckUsed:true,recordingDiagnosticsUsed:true,recordingCheckVersion:3};
+      store.updateHome({...store.loadHome(),...marker});
       await commit();
     }});
   }
@@ -78,7 +86,7 @@ function tracks(bytes) {
 
 // Resolve one stored receipt against the first page of device history. Do not
 // guess from proximity, follow pagination links or fetch an adjacent event.
-export async function checkRecording({store,receiptId,request,clock=Date.now,beforeDownload}) {
+async function resolveRecording({store,receiptId,request,clock=Date.now,beforeDownload}) {
   const grant=store.getGrant();
   const receipt=grant?.receipts.find(r=>r.id===receiptId);
   const {diary,revision}=store.read();
@@ -124,6 +132,38 @@ export async function checkRecording({store,receiptId,request,clock=Date.now,bef
   const limit=Math.min(end,window.monitoringEnds,at+5000);
   check(limit>at && limit+5000<=clock() && selected());
   await beforeDownload?.();
+  return {token,hardwareID,request,clock,deviceID,at,limit,selected};
+}
+
+// Separate transport: never call the clip reader, follow Location, or consume
+// a response body, even if the endpoint unexpectedly returns a direct MP4.
+async function checkHostname(options) {
+  const {token,hardwareID,request,deviceID,at,limit,selected}=await resolveRecording(options);
+  check(selected());
+  let response;
+  try {
+    const uri='https://api.amazonvision.com/v1/devices/'+encodeURIComponent(deviceID)+'/media/video/download';
+    response=await request(uri,{method:'POST',redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(8000),
+      headers:{Authorization:'Bearer '+token,Hardware_Id:hardwareID,'Content-Type':'application/json','User-Agent':'Telltail/0.1'},
+      body:JSON.stringify({timestamp:at,duration:Math.min(1000,limit-at),audio_options:{audio_enabled:false}})});
+    if(response.status!==303) throw Error();
+    const location=response.headers.get('location');
+    if(!location || location.length>16384 || /[^\x21-\x7e]|[\\#,]/.test(location)) throw Error();
+    const raw=/^https:\/\/([a-z0-9.-]+)(?::443)?\//i.exec(location);
+    const hostname=URL.parse(location)?.hostname;
+    if(!raw || !hostname || hostname!==raw[1].toLowerCase() || hostname.length>253 ||
+      !/\.[a-z]{2,63}$/.test(hostname) || hostname.split('.').some(label=>
+        !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) throw Error();
+    return {hostname};
+  } catch {
+    throw new RequestError(502,'Ring did not provide a usable HTTPS redirect hostname.');
+  } finally {
+    try {await response?.body?.cancel()} catch { /* Never expose provider errors or the signed URL. */ }
+  }
+}
+
+export async function checkRecording(options) {
+  const {token,hardwareID,request,clock,deviceID,at,limit,selected}=await resolveRecording(options);
   return withRingClip({ringToken:token,hardwareID,request,clock,limit:16*1024*1024,timeoutMs:8000,diagnostic:true},
     {deviceID,at},limit-at,selected,
     {opens:at,monitoringEnds:limit},bytes=>{

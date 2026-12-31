@@ -56,6 +56,18 @@ test('follow-up rejects a different or ambiguous camera and cannot be rearmed by
   cameras[0].name='Tuanz Cam';
   home.recordingCheckVersion=3;
   assert.equal(diagnostic.offer(),undefined);
+  const hostname=diagnostic.offer(true);
+  assert.ok(hostname.challenge);
+  assert.notEqual(hostname.challenge,offer.challenge);
+  cameras.push({id:'other',name:'Tuanz Cam'});
+  assert.equal(diagnostic.offer(true),undefined);
+  cameras.pop();
+  cameras[0].name='Other';
+  await assert.rejects(diagnostic.run(hostname,()=>true,true),{status:409});
+  cameras[0].name='Tuanz Cam';
+  home.hostnameCheckUsed=true;
+  assert.equal(diagnostic.offer(true),undefined);
+  assert.equal(diagnostic.offer(),undefined);
 });
 
 test('one exact receipt selects at most five seconds, cut off at monitoring end, and checks actual track headers',async()=>{

@@ -16,7 +16,7 @@ const tables={
 };
 const dynamic=new Set(['GET /auth/google','GET /auth/callback','GET /ring/link','POST /auth/logout',
   'POST /ring/token','POST /ring/webhook','GET /api/v1/session','POST /api/v1/ring/confirm',
-  'GET /api/v1/household','POST /api/v1/household','POST /api/v1/ring/check-recording',
+  'GET /api/v1/household','POST /api/v1/household','POST /api/v1/ring/check-recording','POST /api/v1/ring/check-hostname',
   'POST /api/v1/ring/cancel','POST /api/v1/ring/refresh','GET /api/v1/diary','POST /api/v1/diary']);
 const error=statusCode=>({statusCode,headers:{'cache-control':'no-store','content-type':'application/json'},
   body:'{"error":"Staging request unavailable."}'});

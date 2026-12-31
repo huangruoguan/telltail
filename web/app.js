@@ -208,25 +208,34 @@ async function ringAction(action,challenge) {
 }
 function reviewRecording() {
   const test=state.ringTest, camera=state.cameras.find(c=>c.id===state.selectedCamera);
-  if(!camera || !test?.check?.challenge) return;
+  if(!camera || !(test?.check?.challenge || test?.hostnameCheck?.challenge)) return;
   const when=new Date(test.lastMotion).toLocaleString('en-US',
     {dateStyle:'medium',timeStyle:'long',timeZone:state.timeZone});
+  if(test.hostnameCheck?.challenge) return modal('Check Ring hostname?',
+    '<p><b>'+safe(camera.name)+'</b><br>'+safe(when)+'</p>'+
+    '<p>Telltail will ask Ring for a redirect with audio off and show only the hostname. The link will not be followed.</p>'+
+    '<p>No playback, saved footage, GPT request or diary entry. Ring may mark this event as accessed.</p>'+
+    button('runHostname','Check hostname once','primary wide')+button('camera','Cancel','secondary wide'));
   modal('Check recording once?',
     '<p><b>'+safe(camera.name)+'</b><br>'+safe(when)+'</p>'+
     '<p>Telltail will request up to 5 seconds of video with audio from Ring. It will count the tracks in memory and discard the clip.</p>'+
     '<p>No playback, saved footage, GPT request or diary entry. Ring may mark this event as accessed.</p>'+
     button('runCheck','Run once','primary wide')+button('camera','Cancel','secondary wide'));
 }
-async function runRecordingCheck() {
-  const challenge=state.ringTest?.check?.challenge;
+async function runRecordingCheck(hostnameOnly=false) {
+  const key=hostnameOnly?'hostnameCheck':'check';
+  const challenge=state.ringTest?.[key]?.challenge;
   if(!challenge) return;
   pending=true;
   const id=turn;
-  delete state.ringTest.check;
-  modal('Checking recording…','<p>Reading the track headers in memory.</p>');
+  delete state.ringTest[key];
+  if(hostnameOnly) modal('Checking hostname…','<p>Reading the redirect without following it.</p>');
+  else modal('Checking recording…','<p>Reading the track headers in memory.</p>');
   try {
-    const result=await api.checkRecording(challenge);
+    const result=await (hostnameOnly?api.checkHostname(challenge):api.checkRecording(challenge));
     if(id!==turn) return;
+    if(hostnameOnly) return modal('Ring redirect hostname','<p class="shared-address"><b>'+safe(result.hostname)+'</b></p>'+
+      '<p>The link was not followed. This hostname has not been approved.</p>'+button('close','Done','primary wide'));
     modal('Recording checked','<p>Requested '+result.requestedMs/1000+' seconds.</p>'+
       '<p>Video tracks · '+result.videoTracks+'<br>Audio tracks · '+result.audioTracks+'</p>'+
       '<p>The clip was discarded. This only checks for tracks. It cannot tell whether eating sounds are audible.</p>'+
@@ -246,7 +255,8 @@ function cameraPicker() {
   if (!state.cameras.length) return modal('Feeding camera','<p>No Ring account is linked. Camera access and automatic alerts are not enabled on this server.</p>');
   const options = state.cameras.map(c=>'<label class="camera"><input type="radio" name="device" value="'+safe(c.id)+'" '+
     (c.id===state.selectedCamera?'checked':'')+'>'+icon('video')+safe(c.name)+'</label>').join('');
-  const check=test?.check?.refresh?'<p>Refresh shared cameras before checking a recording.</p>':
+  const check=test?.check?.refresh || test?.hostnameCheck?.refresh?'<p>Refresh shared cameras before running the check.</p>':
+    test?.hostnameCheck?.challenge?button('reviewCheck','Review hostname check','secondary wide'):
     test?.check?.challenge?button('reviewCheck','Review one-time recording check','secondary wide'):'';
   modal('Feeding camera','<p>'+(test?safe(ringStatus())+' Automatic analysis is off.':
     'These are sample cameras. Choose one camera for meal monitoring. Events from other cameras are ignored.')+'</p>'+
@@ -462,6 +472,7 @@ async function act(action) {
       '<p>Once available, open Telltail in Safari on your iPhone. Tap Share, then Add to Home Screen and confirm.</p><p>Opening your diary requires a connection.</p>');
     case 'camera':return cameraPicker();
     case 'reviewCheck':return reviewRecording();
+    case 'runHostname':return runRecordingCheck(true);
     case 'runCheck':return runRecordingCheck();
     case 'connection':return alertDetails();
     case 'account':return modal('Account & privacy',state.demo?

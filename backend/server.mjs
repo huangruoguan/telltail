@@ -168,9 +168,9 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         await ring.refresh();
         return send(200,{ok:true});
       }
-      if (recording && post && path==='/api/v1/ring/check-recording') {
+      if (recording && post && (path==='/api/v1/ring/check-recording' || path==='/api/v1/ring/check-hostname')) {
         requireThat(user==='owner',403);
-        return send(200,await recording.run(await payload(req),()=>principal(sid)==='owner'));
+        return send(200,await recording.run(await payload(req),()=>principal(sid)==='owner',path==='/api/v1/ring/check-hostname'));
       }
       requireThat(path==='/api/v1/diary',404,'Page not found.');
       const body = post ? await payload(req) : undefined;
@@ -193,7 +193,10 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
           view.selectedCamera=null;
         } else {
           view.ringTest=ring.status(diary);
-          if(recording && !post && view.ringTest.lastMotion) view.ringTest.check=recording.offer();
+          if(recording && !post && view.ringTest.lastMotion) {
+            view.ringTest.check=recording.offer();
+            view.ringTest.hostnameCheck=recording.offer(true);
+          }
         }
       }
       if (post) {
