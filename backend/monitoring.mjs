@@ -109,6 +109,15 @@ function applies(record,w) {
   return w.mealName ? mealRecord(record) : record.watchers?.includes(w.id);
 }
 
+// Use the same assignment for private history and shared meal warnings.
+// An old window can overlap a replacement meal without belonging to it.
+export function mealForCheck(meals,record) {
+  const at=Date.parse(record.start);
+  return meals.find(w=>applies(record,w) && inWindow(w,at)) ??
+    meals.find(w=>applies(record,w) && record.watchers?.includes(w.id) &&
+      Date.parse(record.end)>w.opens && at<w.monitoringEnds);
+}
+
 export function checkWatchers(d,day,now) {
   return windows(d,day).map(w=>{
     const records={visits:d.visits.filter(v=>applies(v,w)),gaps:d.gaps.filter(g=>applies(g,w))};

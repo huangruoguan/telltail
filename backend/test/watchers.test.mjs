@@ -39,6 +39,25 @@ const memory=t=>{
   return {read,save,run};
 };
 
+test('a skipped check protects the meal verdict without hiding a real or unexplained failure',()=>{
+  const d=diary();
+  const range={start:iso(eight+60000),end:iso(eight+hour)};
+  d.gaps=['daily','budget','paused'].map(code=>({...range,code}));
+  const skipped=breakfast(d);
+  assert.equal(skipped.monitored,true);
+  assert.equal(skipped.gap,true);
+  assert.equal(skipped.checkFailed,false);
+  assert.equal(skipped.alert,false);
+  for(const code of ['api','rateLimit','quota',undefined]) {
+    d.gaps.unshift({...range,code});
+    assert.equal(breakfast(d).checkFailed,true);
+    assert.equal(breakfast(d).alert,false);
+    d.gaps.shift();
+  }
+  d.gaps=[];
+  assert.equal(breakfast(d).alert,true);
+});
+
 test('a generic watcher works with timed, non-meal observations on either trigger',()=>{
   const r=watcher({...dry,id:'garden',activity:'RABBIT_EATING',trigger:'happened'});
   const w=occurrence(r,day,'America/Los_Angeles');

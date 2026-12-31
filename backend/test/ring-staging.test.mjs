@@ -1353,6 +1353,7 @@ test('failures stay on the selected day through a successful non-meal, the deadl
   h.e.claims=second;
   const member=await h.diary(await h.login());
   assert.equal(member.meals[0].gap,true);
+  assert.equal(member.meals[0].checkFailed,true);
   assert.equal(member.analysis,undefined);
   assert.doesNotMatch(JSON.stringify(member),/failedChecks|incomplete|duration|30-day|weekWarning/);
   h.e.now=eight+60*minute;
@@ -1367,6 +1368,27 @@ test('failures stay on the selected day through a successful non-meal, the deadl
   assert.equal(ate.meals[0].alert,false);
   assert.deepEqual(ate.analysis.failedChecks,later.analysis.failedChecks);
   assert.equal(h.count.paid,4);
+});
+
+test('replacing a meal leaves an unmatched failure in history even when its old coverage overlaps',async t=>{
+  const h=await morning(t);
+  const plan=planOf(await h.view());
+  plan[0].start=480;
+  await savePlan(h,plan);
+  h.e.length=180000;
+  await h.run(await h.motion(eight+minute));
+  const before=await h.view();
+  assert.equal(before.meals[0].checkFailed,true);
+  const counts={...h.count};
+  h.e.now=eight+15*minute;
+  const edited=await savePlan(h,[{name:'Snack',start:490},planOf(before)[1]],h.cookie,{monitoring:60});
+  assert.equal(edited.analysis.failedChecks[0].code,'duration');
+  assert.equal(edited.analysis.failedChecks[0].meal,undefined);
+  assert.equal(edited.meals[0].gap,true);
+  assert.equal(edited.meals[0].checkFailed,false);
+  assert.equal(edited.meals[0].alert,false);
+  assert.deepEqual((await h.view()).meals,edited.meals);
+  assert.deepEqual(h.count,counts);
 });
 
 test('a rejected OpenAI request reports an API failure while preserving the unknown charge hold',async t=>{
@@ -1385,7 +1407,7 @@ test('a rejected OpenAI request reports an API failure while preserving the unkn
   assert.equal(h.count.paid,1);
 });
 
-test('a sixteenth attempt is a daily limit failure without another queued job, download or charge',async t=>{
+test('raising 15 to 25 clears the block for both views without replaying a skip or declaring a missed meal',async t=>{
   const h=await pilot(t);
   h.e.visits=[];
   await h.start();
@@ -1405,7 +1427,27 @@ test('a sixteenth attempt is a daily limit failure without another queued job, d
   assert.equal(view.analysis.attempts,15);
   assert.equal(view.analysis.used,prior.analysis.used);
   assert.equal(view.meals[0].gap,true);
+  assert.equal(view.meals[0].checkFailed,false);
   assert.equal(view.meals[0].alert,false);
+  assert.equal(await h.limits({...view.analysis.limits,daily:25}),200);
+  h.e.now=eight+60*minute;
+  const after=await h.view();
+  assert.equal(after.analysis.blocked,null);
+  assert.equal(after.analysis.mode,'auto');
+  assert.equal(after.analysis.attempts,15);
+  assert.equal(after.analysis.limits.daily,25);
+  assert.deepEqual(after.analysis.failedChecks,view.analysis.failedChecks);
+  assert.equal(after.analysis.failedChecks[0].code,'daily');
+  assert.equal(after.meals[0].due,true);
+  assert.equal(after.meals[0].gap,true);
+  assert.equal(after.meals[0].checkFailed,false);
+  assert.equal(after.meals[0].alert,false);
+  assert.equal((await h.post('household',h.cookie,share)).status,200);
+  h.e.claims=second;
+  const member=await h.diary(await h.login());
+  assert.deepEqual(member.meals,after.meals);
+  assert.equal(member.analysis,undefined);
+  assert.doesNotMatch(JSON.stringify(member),/failedChecks|daily|budget|cutoffUSD/);
   assert.equal(h.queue.length,15);
   assert.deepEqual(h.count,counts);
 });

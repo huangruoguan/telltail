@@ -85,7 +85,16 @@ const checkErrors={
   uncertain:'The cost of the request couldn’t be confirmed.'
 };
 const checkReason=code=>Object.hasOwn(checkErrors,code)?checkErrors[code]:'Couldn’t verify the recording.';
-const failedChecks=()=>state.access==='owner'?state.analysis?.failedChecks??[]:[];
+const checkRecords=()=>state.access==='owner'?state.analysis?.failedChecks??[]:[];
+const skipped=f=>['daily','budget','paused'].includes(f.code);
+function mealChecks(meal) {
+  const checks=meal.ate?[]:checkRecords().filter(f=>f.meal===meal.id);
+  const failures=checks.filter(f=>!skipped(f));
+  // Members get the shared flag without private reasons. Preserve warnings
+  // for legacy gaps when neither a flag nor a reason is available.
+  const failed=failures.length>0 || (meal.gap && (meal.checkFailed ?? checks.length===0));
+  return {checks,failures,failed};
+}
 const checkSummary=f=>clock(f.at)+' · '+checkReason(f.code);
 function failureList(checks) {
   // Closely spaced motion events can otherwise look like duplicate entries.
@@ -95,7 +104,6 @@ function failureList(checks) {
     return '<li><time>'+(repeated?clock(f.at,true):times[i])+'</time><span>'+checkReason(f.code)+'</span></li>';
   }).join('')+'</ul>';
 }
-const skipped=f=>f.code==='paused';
 const checkHistory=(title,items)=>items.length?'<details class="analysis-info"><summary>'+title+
   ' · '+pretty(state.day,'short')+' ('+items.length+')</summary>'+failureList(items)+'</details>':'';
 const shortPeriod=n=>n%60?n+'m':(n/60)+'h';
@@ -183,28 +191,16 @@ function mealNotices() {
     else if(missingCamera) action='camera';
     warning=action?button(action,body+icon('chevron-right',17),'notice gap'):'<div class="notice gap">'+body+'</div>';
   }
-  // One card per affected meal. A later successful non-eating check cannot
-  // clear an earlier failure. Only confirmed eating resolves that meal.
-  const checks=failedChecks();
-  function failed(action,title,items) {
-    const latest=items.at(-1);
-    return button(action,icon('cloud-off',22)+'<span><b>'+safe(title)+'</b>'+
-      (latest?'<small>'+checkSummary(latest)+'</small>':'')+'</span>'+icon('chevron-right',17),'notice gap');
-  }
+  // Current limits have their own notice above. Skips and checks outside
+  // the current plan stay in history without generating a failure card.
   for(const meal of state.meals) {
     if(meal.ate) continue;
-    const items=checks.filter(f=>f.meal===meal.id);
-    if(!meal.gap && !items.length) continue;
-    const failures=items.filter(f=>!skipped(f));
-    const title=items.length && !failures.length?meal.name+' checks skipped':
-      failures.length>1?failures.length+' checks failed for '+meal.name:meal.name+' check failed';
-    warning+=failed('meal:'+meal.id,title,failures.length?failures:items);
-  }
-  const unassigned=checks.filter(f=>!f.meal);
-  if(unassigned.length) {
-    const failures=unassigned.filter(f=>!skipped(f));
-    warning+=failed('analysis',failures.length?'Recording check failed':'Recording check skipped',
-      failures.length?failures:unassigned);
+    const {failures,failed}=mealChecks(meal);
+    if(!failed) continue;
+    const title=failures.length>1?failures.length+' checks failed for '+meal.name:meal.name+' check failed';
+    const latest=failures.at(-1);
+    warning+=button('meal:'+meal.id,icon('cloud-off',22)+'<span><b>'+safe(title)+'</b>'+
+      (latest?'<small>'+checkSummary(latest)+'</small>':'')+'</span>'+icon('chevron-right',17),'notice gap');
   }
   const alerts=state.meals.filter(m=>m.alert && !m.ate && !m.gap && !m.pending);
   return warning+alerts.map(m=>button('meal:'+m.id,icon('bell',21)+'<span><b>Missed '+safe(m.name)+
@@ -416,12 +412,12 @@ function analysisPanel() {
     diaryFull:'The daily diary reached its storage limit. Saved entries are intact. Resume Meal watch on a new day.'
   };
   const last=a.last;
-  const checks=failedChecks();
+  const checks=checkRecords();
   const failed=last?.status==='failed' || last?.complete===false;
   const event=Object.hasOwn(eventLabels,last?.eventType)?eventLabels[last.eventType]:null;
   const result=last && dateOf(last.at)===state.day ?
     '<small class="last-result">Last result · '+pretty(state.day,'short')+' at '+clock(last.at)+'<br>'+
-      (failed?'<b>Failed</b> · '+checkReason(last.code):
+      (failed?'<b>'+(skipped(last)?'Skipped':'Failed')+'</b> · '+checkReason(last.code):
         safe(last.count)+(last.count===1?' cat visit':' cat visits')+(event?' · '+event:''))+
       ' · '+(last.cost===null?'Cost unknown':usd(last.cost))+
       (last.retryHold?' · Includes a $1 hold for the first request':'')+'</small>':'';
@@ -645,11 +641,10 @@ function preferences() {
 function mealDetail(id) {
   const m = state.meals.find(item=>item.id===id);
   const related=state.visits.filter(v=>Date.parse(v.start)<Date.parse(m.monitoringEnds) && Date.parse(v.end)>Date.parse(m.opens));
-  const checks=m.ate?[]:failedChecks().filter(f=>f.meal===id);
-  const failures=checks.filter(f=>!skipped(f));
+  const {checks,failures,failed}=mealChecks(m);
   const reason=m.ate && related.some(v=>v.activity===m.food)?'':
     m.ate?(m.basis==='headDown'?'She met the head-down eating threshold at the PETKIT tray.':'She ate at the PETKIT tray.'):
-    m.gap?(checks.length && !failures.length?'Meal watch was paused. ':
+    m.gap?(!failed?'Monitoring was incomplete. ':
       failures.length>1?'Some checks failed. ':'A recording check failed. ')+'This meal won’t be marked missed.':
     !m.started?'This meal window hasn’t started yet.':
     !m.monitored?'Telltail doesn’t have a full monitoring history for this meal.':

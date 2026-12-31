@@ -372,19 +372,79 @@ test('failures stack with an independent missed meal and persist only on the sel
   assert.match(await click('analysis'),/Failed checks.*Dec 30.*8:03 AM.*OpenAI rejected.*8:08 AM.*Recording too long/);
 });
 
+test('raising the daily limit removes the live card and keeps out-of-plan records in AI settings',async()=>{
+  const {click,api,data,form,submit}=diary('owner');
+  data.meals[0].ate=true;
+  const at=data.day+'T19:30:00Z';
+  data.analysis={mode:'auto',ready:true,version:'v1',limits:defaultLimits,attempts:15,used:1500000,blocked:'daily',
+    failedChecks:[{at:data.day+'T17:15:00Z',code:'credentials'},{at,code:'daily'}],
+    last:{at,status:'failed',code:'daily',cost:0}};
+  const before=await click('tab:overview');
+  assert.match(before,/Daily limit reached/);
+  assert.equal(before.match(/class="notice/g).length,1);
+  api.limits=async limits=>{
+    assert.equal(limits.daily,25);
+    data.analysis={...data.analysis,limits,version:'v2',blocked:null};
+  };
+  form.dataset.form='limits';
+  form.fields={...defaultLimits,daily:25};
+  await submit();
+  const after=await click('tab:overview');
+  assert.doesNotMatch(after,/notice|Recording check|limit reached|failed|skipped/i);
+  assert.match(after,/Breakfast.*Ate/);
+  const history=await click('analysis');
+  assert.match(history,/Meal watch on.*15 \/ 25.*Last result.*Skipped.*Daily check limit reached.*\$0\.00/);
+  assert.match(history,/Failed checks.*\(1\).*9:15 AM.*OpenAI authorization failed.*Skipped checks.*\(1\).*11:30 AM.*Daily check limit reached/);
+});
+
+test('a skip alone preserves incomplete coverage without a failure card or a missed verdict for either role',async()=>{
+  for(const role of ['owner','member']) {
+    const {click,data}=diary(role);
+    Object.assign(data.meals[0],{gap:true,checkFailed:false,alert:true});
+    const at=data.day+'T16:04:00Z';
+    data.analysis={mode:'auto',used:0,attempts:0,ready:true,failedChecks:[{meal:'breakfast',at,code:'budget'}]};
+    for(const blocked of ['budget',null]) {
+      data.analysis.blocked=blocked;
+      const overview=await click('tab:overview');
+      assert.doesNotMatch(overview,/check failed|checks skipped|Missed|Not yet/i);
+      if(role==='owner' && blocked) assert.match(overview,/Spending limit reached/);
+      else assert.doesNotMatch(overview,/class="notice/);
+      const detail=await click('meal:breakfast');
+      assert.match(detail,/Monitoring was incomplete.*won’t be marked missed/);
+      assert.doesNotMatch(detail,/check failed|Meal watch was paused/);
+      if(role==='member') assert.doesNotMatch(detail,/Spending|8:04 AM|budget/);
+    }
+  }
+});
+
+test('limit skips cannot mask a technical failure or inflate the number of failed checks',async()=>{
+  const {click,data}=diary('owner');
+  const meal=data.meals[0];
+  Object.assign(meal,{gap:true,checkFailed:true});
+  data.analysis={mode:'auto',ready:true,attempts:15,used:1500000,
+    failedChecks:['daily','rateLimit','budget','paused'].map((code,i)=>({
+      at:data.day+'T16:0'+i+':00Z',meal:meal.id,code}))};
+  const overview=await click('tab:overview');
+  assert.match(overview,/Breakfast check failed.*8:01 AM.*OpenAI temporarily limited requests/);
+  assert.doesNotMatch(overview,/checks failed for|limit reached|skipped|Missed Breakfast/);
+  meal.ate=true;
+  assert.doesNotMatch(await click('tab:overview'),/class="notice/);
+  assert.match(await click('analysis'),/Failed checks.*\(1\).*temporarily limited requests.*Skipped checks.*\(3\)/);
+});
+
 test('only the owner gets failure reasons and untrusted reason codes render as neutral text',async()=>{
   for(const role of ['member','owner']) {
     const {click,data}=diary(role);
     data.meals[0].gap=true;
     data.analysis={mode:'auto',used:0,attempts:0,ready:true,failedChecks:[
-      {meal:'breakfast',at:data.day+'T16:04:00Z',code:'budget'}
+      {meal:'breakfast',at:data.day+'T16:04:00Z',code:'credentials'}
     ]};
     const overview=await click('tab:overview');
     assert.match(overview,/Breakfast check failed/);
     if(role==='member') {
-      assert.doesNotMatch(overview+await click('meal:breakfast'),/Spending|8:04 AM|budget/);
+      assert.doesNotMatch(overview+await click('meal:breakfast'),/OpenAI|8:04 AM|credentials/);
     } else {
-      assert.match(overview,/8:04 AM.*Spending limit reached/);
+      assert.match(overview,/8:04 AM.*OpenAI authorization failed/);
       data.analysis.failedChecks[0].code='<script>secret';
       assert.doesNotMatch(await click('tab:overview'),/<script>|secret/);
     }
@@ -730,15 +790,16 @@ test('last result labels only a validated event type, handles previous records a
   }
 });
 
-test('a failed check displays its own reason and cost, with no invented visits or partial status',async()=>{
+test('the last result distinguishes local skips from provider failures and keeps the recorded cost',async()=>{
   const {click,data}=diary('owner');
   const last={at:Date.parse(data.visits[0].start),status:'failed',code:'duration',cost:0};
   data.analysis={mode:'auto',ready:true,attempts:1,used:60000,last};
-  for(const [code,expected] of [['duration','Recording too long'],['incomplete','Some seconds'],
-      ['daily','Daily check limit reached'],['budget','Spending limit reached'],['quota','usage or rate limit']]) {
+  for(const [code,expected,label='Failed'] of [['duration','Recording too long'],['incomplete','Some seconds'],
+      ['daily','Daily check limit reached','Skipped'],['budget','Spending limit reached','Skipped'],
+      ['paused','Skipped when Meal watch paused','Skipped'],['quota','usage or rate limit']]) {
     last.code=code;
     const panel=await click('analysis');
-    assert.match(panel,new RegExp('Failed.*'+expected+'.*\\$0.00'));
+    assert.match(panel,new RegExp(label+'.*'+expected+'.*\\$0.00'));
     assert.doesNotMatch(panel,/undefined|Partial/i);
     assert.doesNotMatch(panel.match(/class="last-result">([\s\S]*?)<\/small>/)[1],/cat visit/i);
   }

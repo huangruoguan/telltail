@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {hash,requireThat} from './auth.mjs';
 import {observations,otherEvent} from './analysis.mjs';
 import {balance,billingDay,defaultLimits,estimate,reserve,reserveAttempt,validateLimits} from './budget.mjs';
-import {activeMeal,mealPlan,windows} from './monitoring.mjs';
+import {activeMeal,mealForCheck,mealPlan,windows} from './monitoring.mjs';
 import {resolveRecording} from './recording.mjs';
 import {downloadTarget,timingToleranceMs} from './ring-download.mjs';
 import {checkDay,localDay} from './time.mjs';
@@ -219,13 +219,8 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       const now=clock();
       const failed=page.gaps.filter(g=>!(g.pendingUntil>now)).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));
       const meals=failed.length?windows(diary,day).filter(w=>w.mealName):[];
-      // Match the current plan by time and source, even after a rename or
-      // reordering. An unassigned failure still belongs to its original day.
       analysis.failedChecks=failed.map(g=>{
-        const at=Date.parse(g.start);
-        const meal=meals.find(w=>w.source===g.source && w.opens<=at && at<w.monitoringEnds) ??
-          meals.find(w=>w.source===g.source && g.watchers?.includes(w.id) &&
-            Date.parse(g.end)>w.opens && at<w.monitoringEnds);
+        const meal=mealForCheck(meals,g);
         // Previous releases also left pending claims behind on cancellation.
         // An elapsed display timer alone cannot establish a timeout.
         return {at:g.start,meal:meal?.id,code:g.code??(g.pendingUntil?'unfinished':'unknown')};

@@ -26,6 +26,8 @@ Under **Settings → AI settings**, the owner sees GPT-6.3 Astra and a table of 
 
 Warnings appear in the owner's current-day Overview and AI settings when estimated spending reaches either amount. Each clears when its rolling total falls below the threshold. Warnings leave Meal watch running. The daily attempt cap and 30-day cutoff can block new requests. The cutoff message takes priority over both warnings.
 
+Overview shows a limit notice only while that limit blocks new requests. **Skipped checks** keeps the selected day's checks blocked by a local limit or pause, even after the limit changes. **Failed checks** keeps technical errors, including provider rate limits. Checks outside the current meal plan remain in this history. Raising a limit never replays a recording or fills in missing evidence.
+
 Saving preserves the charge history, meal plan, camera selection and switch position. A stale edit is rejected. A higher limit can permit new checks if Meal watch is already on. A paused watch stays paused. Requests already sent can incur charges.
 
 ## Private events in the diary

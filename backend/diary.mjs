@@ -4,7 +4,7 @@ import {headDownRule} from './feeding.mjs';
 import {requireThat} from './auth.mjs';
 import {iso,localDay,checkDay} from './time.mjs';
 import {inWindow} from './watchers.mjs';
-import {bindLegacyRecords,checkWatchers,configureWatcher,defaultSchedule,drySchedule,isMealID,mealPlan,mealRecord,storedWatchers,windows} from './monitoring.mjs';
+import {bindLegacyRecords,checkWatchers,configureWatcher,defaultSchedule,drySchedule,isMealID,mealForCheck,mealPlan,mealRecord,storedWatchers,windows} from './monitoring.mjs';
 
 export {instant,localDay,iso,previousDay} from './time.mjs';
 
@@ -18,10 +18,19 @@ export function dryWindowAt(d,at) {
 }
 
 function checks(d,day,now) {
-  return checkWatchers(d,day,now).filter(w=>w.mealName).map(w=>({
+  const meals=checkWatchers(d,day,now).filter(w=>w.mealName);
+  // Coverage still protects the missed verdict. Only expose whether a
+  // technical failure belongs to this meal, never the owner's reason.
+  const failures=new Set();
+  for(const g of d.gaps) {
+    if(g.pendingUntil>now || ['daily','budget','paused'].includes(g.code)) continue;
+    const meal=mealForCheck(meals,g);
+    if(meal) failures.add(meal.id);
+  }
+  return meals.map(w=>({
     id:w.id,name:w.mealName,food:w.activity,opens:iso(w.opens),monitoringEnds:iso(w.monitoringEnds),deadline:iso(w.deadline),
     ate:w.matched,basis:w.basis,started:w.started,due:w.due,matches:w.matches,monitored:w.monitored,
-    gap:w.gap,pending:w.pending,monitoringEnded:w.monitoringEnded,
+    gap:w.gap,checkFailed:failures.has(w.id),pending:w.pending,monitoringEnded:w.monitoringEnded,
     alert:w.notices.some(n=>n.type==='missing')
   }));
 }
