@@ -1,6 +1,9 @@
 import {RequestError} from './auth.mjs';
 
 export const maxSize=128*1024*1024;
+// Ring reported 5,050 ms for a 5,000 ms request. Only the owner-confirmed
+// track check can accept this much padding, shared across both ends.
+const maxTrackPaddingMs=50;
 // Only errors constructed here may reach the owner. Upstream exceptions can
 // contain signed URLs, authorization headers, or parts of a response body.
 class ClipFailure extends RequestError {}
@@ -20,6 +23,18 @@ function reportedMs(value) {
   if(value===null) return null;
   if(!/^\d{1,6}(?:\.\d{1,6})?$/.test(value) || Number(value)>900000) return 'invalid';
   return Number(value);
+}
+
+function clipDuration(headers) {
+  let duration=null;
+  for(const header of ['x-media-length','x-media-duration']) {
+    const value=reportedMs(headers.get(header));
+    if(value===null) continue;
+    check(Number.isSafeInteger(value) && value>0 && (duration===null || duration===value),
+      'Ring returned an invalid or inconsistent clip duration.');
+    duration=value;
+  }
+  return duration;
 }
 
 // This exception is the exact TLS-verified hostname returned by Ring.
@@ -83,10 +98,12 @@ export async function withRingClip({ringToken,hardwareID,request,clock=Date.now,
   check(ringToken && hardwareID && typeof request==='function' && limit>0 && limit<=maxSize);
   check(Number.isSafeInteger(durationMs) && durationMs>0 && durationMs<=900000 &&
     Number.isSafeInteger(at) && at>0 && at<=clock() && stillSelected());
+  const trackCheck=diagnostic==='tracks';
+  check(!trackCheck || (durationMs<=5000 && window && at>=window.opens && at+durationMs<=window.monitoringEnds));
   // Ring's opaque IDs can include dots. Keep the selected ID in one path segment.
   check(typeof deviceID==='string' && deviceID.length>0 && !/^(?:\.|\.\.)$|[\/\\?#\x00-\x1f]/.test(deviceID));
   const uri='https://api.amazonvision.com/v1/devices/'+encodeURIComponent(deviceID)+'/media/video/download';
-  let start,bytes,response,redirected=false;
+  let start,reported,bytes,response,redirected=false;
   const signal=AbortSignal.timeout(timeoutMs);
   try {
     response=await request(uri,{redirect:'manual',cache:'no-store',method:'POST',signal,
@@ -114,17 +131,22 @@ export async function withRingClip({ringToken,hardwareID,request,clock=Date.now,
         mediaLengthMs:reportedMs(response.headers.get('x-media-length')),
         mediaDurationMs:reportedMs(response.headers.get('x-media-duration'))};
     }
-    start=Number(response.headers.get('x-media-timestamp'));
-    for(const header of ['x-media-length','x-media-duration']) {
-      const length=response.headers.get(header);
-      check(length===null || Number(length)===durationMs,'Ring returned a different clip duration.');
-    }
-    check(Number.isSafeInteger(start) && start>0,'Ring did not supply a valid clip start time.');
+    const timestamp=response.headers.get('x-media-timestamp');
+    start=Number(timestamp);
+    check(/^\d+$/.test(timestamp) && Number.isSafeInteger(start) && start>0,'Ring did not supply a valid clip start time.');
+    reported=clipDuration(response.headers);
+    const actualMs=reported??durationMs;
+    const padding=actualMs-durationMs;
+    check(padding>=0 && padding<=(trackCheck?maxTrackPaddingMs:0),'Ring returned a different clip duration.');
     const offset=start-at;
     check(Math.abs(offset)<=1000,'The returned recording started over one second outside the requested start time.');
-    check(!window || (start>=window.opens && start+durationMs<=window.monitoringEnds),
-      'The recording was outside the approved time range. It started '+Math.abs(offset)+' ms '+
-      (offset<0?'early.':'late.'));
+    // Require full coverage. A longer clip may include leading padding, but
+    // cannot lose either end of the request or cross a hard boundary.
+    const coversRequest=offset<=0 && offset>=-padding;
+    const withinBounds=!window || (start>=window.opens && start+actualMs<=window.monitoringEnds);
+    check((!trackCheck || coversRequest) && withinBounds,
+      'The recording was outside the approved time range.'+
+      (offset?' It started '+Math.abs(offset)+' ms '+(offset<0?'early.':'late.'):''));
     bytes=await readMP4(response,limit);
   } catch(e) {
     if(response?.body && !response.body.locked) await response.body.cancel().catch(()=>{});
@@ -137,6 +159,6 @@ export async function withRingClip({ringToken,hardwareID,request,clock=Date.now,
     throw new RequestError(502,'Recording unavailable.');
   }
   try {
-    return await consume(bytes,start);
+    return await consume(bytes,start,reported);
   } finally {bytes.fill(0)}
 }

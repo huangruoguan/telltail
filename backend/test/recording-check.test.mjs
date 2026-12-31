@@ -91,6 +91,21 @@ test('follow-up rejects a different or ambiguous camera and cannot be rearmed by
     home[marker]=true;
   }
   home.recordingCheckVersion=5;
+  const tracks=diagnostic.offer();
+  assert.ok(tracks.challenge);
+  assert.equal(tracks.durationOnly,undefined);
+  assert.equal(diagnostic.offer(true),undefined);
+  await assert.rejects(diagnostic.run({challenge:duration.challenge},()=>true),{status:409});
+  for(const marker of ['hostnameCheckUsed','recordingCheckUsed','recordingDiagnosticsUsed']) {
+    delete home[marker];
+    assert.equal(diagnostic.offer(),undefined);
+    home[marker]=true;
+  }
+  cameras[0].name='Other';
+  assert.equal(diagnostic.offer(),undefined);
+  cameras[0].name='Tuanz Cam';
+  home.recordingCheckVersion=6;
+  await assert.rejects(diagnostic.run(tracks,()=>true),{status:409});
   assert.equal(diagnostic.offer(),undefined);
   assert.equal(diagnostic.offer(true),undefined);
 });
@@ -130,6 +145,62 @@ test('one exact receipt selects at most five seconds, cut off at monitoring end,
   const f=fixture();
   f.state.diary.schedule.monitoring=90;
   assert.equal((await f.run()).requestedMs,5000);
+});
+
+test('track check keeps the request at five seconds and accepts up to 50 ms of total padding',async()=>{
+  for(const [offset,extra] of [[0,0],[0,1],[0,50],[-25,50],[-50,50]]) {
+    const f=fixture();
+    f.state.diary.schedule.monitoring=90;
+    f.headers={'x-media-duration':String(5000+extra),'x-media-timestamp':String(at+offset)};
+    f.event.attributes.end=at+offset+5000+extra;
+    assert.deepEqual(await f.run(),{requestedMs:5000,reportedMs:5000+extra,videoTracks:1,audioTracks:1});
+    assert.deepEqual(f.body,{timestamp:at,duration:5000,audio_options:{audio_enabled:true}});
+    assert.deepEqual(f.calls,['GET','POST']);
+  }
+});
+
+test('padded track checks enforce both history edges, tracking authorization and the meal cutoff',async()=>{
+  for(const [offset,patch] of [
+    [0,f=>f.event.attributes.end=at+5049],
+    [-50,f=>f.event.attributes.start=at-49],
+    [-50,f=>f.state.diary.trackingSince=new Date(at-49).toISOString()],
+    [-50,f=>f.grant.linkedAt=at-49],
+    [0,f=>f.state.diary.schedule.monitoring=60], // 3,000 ms remaining
+    [-51,()=>{}],[1,()=>{}]
+  ]) {
+    const f=fixture();
+    f.state.diary.schedule.monitoring=90;
+    patch(f);
+    const length=f.state.diary.schedule.monitoring===60?3000:5000;
+    f.headers={'x-media-length':String(length+50),'x-media-timestamp':String(at+offset)};
+    await assert.rejects(f.run(),/outside the approved time range/);
+    assert.equal(f.body.duration,length);
+    assert.deepEqual(f.calls,['GET','POST']);
+  }
+});
+
+test('no timing tolerance moves a window boundary or passes an invalid duration to the reader',async()=>{
+  for(const [diagnostic,offset,startOffset,endOffset,headers] of [
+    ['tracks',-1,0,5100,{'x-media-duration':'5050'}],
+    ['tracks',0,0,5049,{'x-media-duration':'5050'}],
+    ['tracks',0,0,6000,{'x-media-duration':'5051'}],
+    ['tracks',0,0,6000,{'x-media-duration':'4999'}],
+    ['tracks',0,0,6000,{'x-media-duration':'5050','x-media-length':'5000'}],
+    ['tracks',0,0,6000,{'x-media-duration':'5000, 5050'}],
+    ['tracks',0,0,6000,{'x-media-length':'5e3'}],
+    ['tracks',0,0,6000,{'x-media-duration':'5050.001'}],
+    ['tracks',0,0,6000,{'x-media-timestamp':'invalid'}],
+    [false,0,0,6000,{'x-media-duration':'5050'}]
+  ]) {
+    let canceled=false,read=false;
+    const request=async()=>({status:200,headers:new Headers({'x-media-timestamp':String(at+offset),...headers}),
+      body:{async cancel(){canceled=true},getReader(){read=true;throw Error()}}});
+    await assert.rejects(withRingClip({ringToken:'fake',hardwareID:'example',request,clock,diagnostic},
+      {deviceID:'food',at},5000,()=>true,{opens:at+startOffset,monitoringEnds:at+endOffset},
+      ()=>assert.fail('unexpected consumer')),{status:502});
+    assert.equal(canceled,true);
+    assert.equal(read,false);
+  }
 });
 
 test('history IDs can differ from notification IDs and cannot override the camera or exact time',async()=>{

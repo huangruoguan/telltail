@@ -223,7 +223,8 @@ function reviewRecording() {
     button('runCheck','Check duration once','primary wide')+button('camera','Cancel','secondary wide'));
   modal('Check recording once?',
     '<p><b>'+safe(camera.name)+'</b><br>'+safe(when)+'</p>'+
-    '<p>Telltail will request up to 5 seconds of video with audio from Ring. It will count the tracks in memory and discard the clip.</p>'+
+    '<p>Telltail will request up to 5 seconds of video with audio. Ring may include up to 50 ms extra within the same event and monitoring window.</p>'+
+    '<p>Telltail will count the tracks in memory and discard the clip.</p>'+
     '<p>No playback, saved footage, GPT request or diary entry. Ring may mark this event as accessed.</p>'+
     button('runCheck','Run once','primary wide')+button('camera','Cancel','secondary wide'));
 }
@@ -252,6 +253,7 @@ async function runRecordingCheck(hostnameOnly=false) {
         button('close','Done','primary wide'));
     }
     modal('Recording checked','<p>Requested '+result.requestedMs/1000+' seconds.</p>'+
+      (Number.isSafeInteger(result.reportedMs)?'<p>Ring reported '+result.reportedMs+' ms.</p>':'')+
       '<p>Video tracks · '+result.videoTracks+'<br>Audio tracks · '+result.audioTracks+'</p>'+
       '<p>The clip was discarded. This only checks for tracks. It cannot tell whether eating sounds are audible.</p>'+
       button('close','Done','primary wide'));

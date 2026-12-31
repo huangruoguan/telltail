@@ -4,7 +4,7 @@ import {activeWindows,meals} from './monitoring.mjs';
 import {withRingClip} from './ring-clip.mjs';
 
 const check=ok=>requireThat(ok,422,'Cannot verify this recording.');
-const checkVersion=5;
+const checkVersion=6;
 
 // Only offer the latest signed motion for the selected camera. The browser
 // cannot choose a device, timestamp, recording length or arbitrary URL.
@@ -14,13 +14,15 @@ function latest(store,clock,hostnameOnly=false) {
   const home=store.loadHome();
   if(!device || !grant || grant.account!==diary.link.account) return;
   const spent=home.recordingCheckUsed===true && home.recordingDiagnosticsUsed===true;
-  const previousCheck=home.recordingCheckVersion===3 && spent;
-  // A completed v4 attempt can only inspect durations. Never rearm its MP4 reader.
-  const durationOnly=home.recordingCheckVersion===4 && spent && home.hostnameCheckUsed===true;
+  const version=home.recordingCheckVersion;
+  const verified=spent && home.hostnameCheckUsed===true;
+  const durationOnly=version===4 && verified;
   if(hostnameOnly) {
-    if(!previousCheck || home.hostnameCheckUsed!==undefined) return;
-  } else if(!durationOnly && (home.recordingCheckVersion!==undefined || home.hostnameCheckUsed!==undefined)) {
-    if(!previousCheck || home.hostnameCheckUsed!==true) return;
+    if(version!==3 || !spent || home.hostnameCheckUsed!==undefined) return;
+  } else if(version!==undefined || home.hostnameCheckUsed!==undefined) {
+    // Version 5 has spent its duration-only check. A fresh owner confirmation
+    // can now authorize one track check. Version 6 is terminal for every path.
+    if(!verified || ![3,4,5].includes(version)) return;
   }
   // Preserve the old markers on rollback. A spent diagnostic can only be
   // followed up on the unique, selected feeding camera approved for this test.
@@ -134,12 +136,15 @@ async function resolveRecording({store,receiptId,request,clock=Date.now,beforeDo
   });
   requireThat(matches.length>0,422,'No matching camera motion covered that time on the first history page. No clip was requested.');
   requireThat(matches.length===1,422,'Several recordings covered that time. No clip was requested.');
-  const {id,attributes:{end}}=matches[0];
+  const {id,attributes:{start,end}}=matches[0];
   check(typeof id==='string' && id.length>0);
-  const limit=Math.min(end,window.monitoringEnds,at+5000);
+  // The five-second request and the hard authorization bounds are distinct.
+  const bounds={opens:Math.max(start,window.opens,window.since,grant.linkedAt),
+    monitoringEnds:Math.min(end,window.monitoringEnds)};
+  const limit=Math.min(bounds.monitoringEnds,at+5000);
   check(limit>at && limit+5000<=clock() && selected());
   await beforeDownload?.();
-  return {token,hardwareID,request,clock,deviceID,at,limit,selected};
+  return {token,hardwareID,request,clock,deviceID,at,limit,bounds,selected};
 }
 
 // Separate transport: never call the clip reader, follow Location, or consume
@@ -170,12 +175,11 @@ async function checkHostname(options) {
 }
 
 export async function checkRecording(options) {
-  const {token,hardwareID,request,clock,deviceID,at,limit,selected}=await resolveRecording(options);
+  const {token,hardwareID,request,clock,deviceID,at,limit,bounds,selected}=await resolveRecording(options);
   return withRingClip({ringToken:token,hardwareID,request,clock,limit:16*1024*1024,timeoutMs:8000,
-    diagnostic:options.durationOnly?'duration':true},
-    {deviceID,at},limit-at,selected,
-    {opens:at,monitoringEnds:limit},bytes=>{
+    diagnostic:options.durationOnly?'duration':'tracks'},
+    {deviceID,at},limit-at,selected,bounds,(bytes,start,reportedMs)=>{
       check(selected());
-      return {requestedMs:limit-at,...tracks(bytes)};
+      return {requestedMs:limit-at,...(reportedMs===null?{}:{reportedMs}),...tracks(bytes)};
     });
 }
