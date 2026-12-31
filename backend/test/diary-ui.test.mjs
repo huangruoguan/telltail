@@ -34,7 +34,7 @@ function diary(access,history={state:null,replaceState(value){this.state=value}}
     querySelector:selector=>({'main.content':content,'.pull-meter':meter,form}[selector]??hint),
     replaceChildren(){},removeAttribute(){}};
   const navigator={};
-  const window={scrollY:0,addEventListener(){},scrollTo(){},matchMedia:()=>({matches:false})};
+  const window={scrollY:0,addEventListener(name,fn){handlers[name]=fn},scrollTo(){},matchMedia:()=>({matches:false})};
   const location={search:'',reloads:0,reload(){this.reloads++}};
   const today='2026-12-31';
   const data={access,day:today,today,timeZone:'America/Los_Angeles',monitoring:'off',
@@ -50,7 +50,7 @@ function diary(access,history={state:null,replaceState(value){this.state=value}}
   const api={session:async()=>({signedIn:true}),read:async(day=today)=>({...data,day,otherEvents:day===today?data.otherEvents:[]})};
   const {act,boot}=runInNewContext(source.slice(source.indexOf('const app ='),source.lastIndexOf('boot();'))+
     '\nstate=data; ({act,boot})',{
-    document:{querySelector:()=>app,getElementById:()=>null,addEventListener(name,fn){handlers[name]=fn}},window,
+    document:{querySelector:()=>app,getElementById:id=>id==='visit-track'?app.track:null,addEventListener(name,fn){handlers[name]=fn}},window,
     api,FormData:class extends FormData {constructor(target){
       super();
       for(const [key,values] of Object.entries(target.fields)) for(const value of [values].flat()) this.append(key,value);
@@ -135,6 +135,91 @@ test('an empty filter does not claim the entire diary is empty',async()=>{
     data.visits=[];
     assert.match(await click('filter:all'),/No visits recorded/);
   }
+});
+
+test('Overview plots only the selected household day and leaves descriptions in Diary',async()=>{
+  for(const role of ['owner','member']) {
+    const {click,data}=diary(role);
+    data.visits=[
+      ['2027-01-01T08:00:00Z','DRINKING'],
+      ['2027-01-01T07:59:59Z','PASSING_BY'],
+      ['2026-12-31T21:08:03Z','DRINKING'],
+      ['2026-12-31T16:01:00Z','EATING_DRY'],
+      ['2026-12-31T08:00:00Z','INVESTIGATING'],
+      ['2026-12-31T07:59:59Z','EATING_WET']
+    ].map(([start,activity])=>({activity,start,end:start,summary:'Diary detail'}));
+    const html=await click('tab:overview');
+    assert.match(html,/Visits <span class="count">4<.*id="visit-track"/);
+    assert.deepEqual([...html.matchAll(/data-second="(\d+)" aria-label="[^"]* · (\w+)"/g)]
+      .map(([,time,group])=>[Number(time),group]),[[0,'Other'],[28860,'Food'],[47283,'Water'],[86399,'Other']]);
+    assert.match(html,/visit-axis.*12 AM.*6 AM.*12 PM.*6 PM.*12 AM/);
+    assert.match(html,/visit-totals.*Food <b>1<.*Water <b>1<.*Other <b>2</);
+    assert.doesNotMatch(html,/Diary detail|Private|visit-row|close-up|Max rows/i);
+    assert.match(await click('previous'),/Visits <span class="count">1<.*data-second="86399".*Food <b>1</);
+    assert.match(await click('previous'),/Visits <span class="count">0<.*No visits recorded/);
+    await click('today');
+    const journal=await click('tab:diary');
+    assert.match(journal,/visit-row.*Diary detail/);
+    assert.doesNotMatch(journal,/visit-chart/);
+  }
+});
+
+test('only cat visits contribute to chart markers, the heading and the paw total',async()=>{
+  for(const role of ['owner','member']) {
+    const {click,data}=diary(role);
+    // The fixture includes private HUMAN, OBJECT and OTHER events on this day.
+    data.visits=[];
+    const empty=await click('tab:overview');
+    assert.match(empty,/Visits <span class="count">0<.*No visits recorded/);
+    assert.doesNotMatch(empty,/visit-chart|Private/);
+
+    const start=data.otherEvents[0].at;
+    data.visits=[{start,activity:'OTHER'},{start,activity:'DRINKING'}];
+    const mixed=await click('tab:overview');
+    assert.match(mixed,/Visits <span class="count">2</);
+    assert.equal(mixed.match(/class="visit-disc"/g).length,2);
+    assert.match(mixed,/visit-totals.*Food <b>0<.*Water <b>1<.*Other <b>1</);
+
+    // Even a misplaced private record or an unknown activity must not
+    // fall through to the paw icon.
+    data.visits.push({start,activity:'HUMAN'},{start,activity:'OBJECT'},{start,activity:'UNKNOWN'},...data.otherEvents);
+    assert.equal(await click('tab:overview'),mixed);
+  }
+});
+
+test('the repeated fall-back hour keeps both visits at local time, newer on top',async()=>{
+  const {click,data}=diary('owner');
+  data.day='2026-11-01';
+  data.visits=[{start:'2026-11-01T09:30:00Z',activity:'DRINKING'},
+    {start:'2026-11-01T08:30:00Z',activity:'EATING_DRY'}];
+  const html=await click('tab:overview');
+  assert.match(html,/data-second="5400".*shape food.*data-second="5400".*shape water/);
+  assert.equal(data.visits[0].activity,'DRINKING');
+});
+
+test('the chart stacks from the bottom, reuses four rows, and reflows without shifting times',async()=>{
+  const {click,app,handlers}=diary('owner');
+  let width=340;
+  const track=app.track={style:{setProperty(name,value){this[name]=value}},
+    getBoundingClientRect:()=>({width}),children:[]};
+  const points=seconds=>track.children=seconds.map(second=>({dataset:{second:String(second)},style:{}}));
+  const heights=()=>track.children.map(p=>parseFloat(p.style.height));
+  points([...Array(12).fill(28800),43200]);
+  await click('tab:overview');
+  assert.equal(track.style['--visit-size'],'29px');
+  assert.deepEqual(heights(),[16,50,84,118,16,50,84,118,16,50,84,118,16]);
+  assert.equal(track.children.at(-1).style.left,'50%');
+  assert.equal(track.style.height,'147px');
+  // Two hours later the bottom row is still occupied on a phone, but a
+  // wide screen has room to bring the third visit back to the baseline.
+  points([0,3600,7200,10800]);
+  handlers.resize();
+  assert.deepEqual(heights(),[16,50,84,16]);
+  const positions=track.children.map(p=>p.style.left);
+  width=500;
+  handlers.resize();
+  assert.deepEqual(heights(),[16,50,16,50]);
+  assert.deepEqual(track.children.map(p=>p.style.left),positions);
 });
 
 test('routine meal watch modes have no Overview card or duplicate deadline shortcut',async()=>{
@@ -708,8 +793,8 @@ test('Overview uses dynamic names and single times, counts all meals and keeps o
   data.meals.push({...data.meals[0],id:'third',name:'Tea & <cake>',opens:data.day+'T23:15:00Z'},
     {...data.meals[1],id:'fourth',name:'Supper',ate:false,alert:true});
   const html=await click('tab:overview');
-  assert.match(html,/Missed Supper.*<strong>3<\/strong> of 4.*Meal plan.*Breakfast.*>8 AM<.*>1 PM<.*Tea &amp; &lt;cake&gt;.*>3:15 PM<.*Supper.*Cat passed/);
-  assert.doesNotMatch(html,/8–9 AM|<cake>|segments|food-source|Private|View diary/);
+  assert.match(html,/Missed Supper.*<strong>3<\/strong> of 4.*Meal plan.*Breakfast.*>8 AM<.*>1 PM<.*Tea &amp; &lt;cake&gt;.*>3:15 PM<.*Supper.*visit-chart.*shape other/);
+  assert.doesNotMatch(html,/8–9 AM|<cake>|segments|food-source|Private|View diary|Cat passed/);
   assert.match(await click('meal:third'),/Tea &amp; &lt;cake&gt;.*Monitoring/);
   Object.assign(data.meals[2],{gap:true,ate:false});
   assert.match(await click('tab:overview'),/Tea &amp; &lt;cake&gt; check failed/);

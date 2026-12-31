@@ -40,11 +40,15 @@ let state, section='overview', journalView='visits', filter='all', turn=0, timeo
 const shape = name => '<span class="shape '+name+'" aria-hidden="true"></span>';
 const pretty = (day, weekday='long') => new Date(day+'T12:00:00Z').toLocaleDateString('en-US',
   {month:'short', day:'numeric',year:'numeric',weekday,timeZone:'UTC'});
-const dateOf = t => {
-  const formatter = new Intl.DateTimeFormat('en-US',{timeZone:state.timeZone,year:'numeric',month:'2-digit',day:'2-digit'});
-  const p = Object.fromEntries(formatter.formatToParts(new Date(t)).map(part=>[part.type,part.value]));
-  return [p.year,p.month,p.day].join('-');
-};
+const homeFormatter = () => new Intl.DateTimeFormat('en-US',{
+  timeZone:state.timeZone,year:'numeric',month:'2-digit',day:'2-digit',
+  hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'
+});
+function homeTime(t,formatter) {
+  const p=Object.fromEntries(formatter.formatToParts(new Date(t)).map(part=>[part.type,part.value]));
+  return {day:[p.year,p.month,p.day].join('-'),second:p.hour*3600+p.minute*60+Number(p.second)};
+}
+const dateOf = t => homeTime(t,homeFormatter()).day;
 const clock = (t,seconds=false) => new Date(t).toLocaleTimeString('en-US',{
   hour:'numeric',minute:'2-digit',second:seconds?'2-digit':undefined,timeZone:state.timeZone});
 const mm = n => String(n).padStart(2,'0');
@@ -209,15 +213,72 @@ function mealNotices() {
      !m.monitoringEnded?' Monitoring continues until '+clock(m.monitoringEnds)+'.':'')+
     '</small></span>'+icon('chevron-right',17),'notice missed')).join('');
 }
+const MAX_VISIT_ROWS=4;
+function dayVisits() {
+  const formatter=homeFormatter();
+  // Only known cat activities belong on the chart. A private event with
+  // type OTHER is separate from a cat visit with activity OTHER.
+  const visits=state.visits.filter(v=>Object.hasOwn(activityLabels,v?.activity));
+  // Use the household clock even on 23- and 25-hour days. Both occurrences
+  // of a repeated time share an x coordinate, with the later visit in front.
+  return visits.map(({start,activity})=>({
+    ...homeTime(start,formatter),start,group:visitGroup(activity)
+  })).filter(v=>v.day===state.day)
+    .sort((a,b)=>a.second-b.second || Date.parse(a.start)-Date.parse(b.start));
+}
+function visitTimeline(visits) {
+  if(!visits.length) return list([]);
+  const counts={food:0,water:0,other:0};
+  const points=visits.map(({group,second})=>{
+    counts[group]++;
+    return '<li data-second="'+second+'" aria-label="'+wallClock(Math.floor(second/60))+' · '+filters[group]+'">'+
+      '<span class="visit-disc">'+shape(group)+'</span></li>';
+  });
+  const hours=['12 AM','6 AM','12 PM','6 PM','12 AM'];
+  const ticks=Array.from({length:25},(_,h)=>'<span>'+(h%6===0?'<b>'+hours[h/6]+'</b>':'')+'</span>');
+  const totals=Object.entries(counts).map(([group,n])=>
+    '<span>'+shape(group)+filters[group]+' <b>'+n+'</b></span>');
+  return '<div class="panel visit-chart">'+
+    '<ol id="visit-track" role="list" aria-label="Cat visits by time of day">'+points.join('')+'</ol>'+
+    '<div class="visit-axis" aria-hidden="true">'+ticks.join('')+'</div>'+
+    '<div class="visit-totals">'+totals.join('')+'</div></div>';
+}
+function layoutVisits() {
+  const track=document.getElementById('visit-track');
+  if(!track) return;
+  // Measure once. Use the same diameter for the illustration and collisions.
+  const width=track.getBoundingClientRect().width;
+  const size=Math.min(29,width*.09);
+  const step=size+5, stem=16;
+  const rows=[];
+  let order=0;
+  for(const point of track.children) {
+    const fraction=Number(point.dataset.second)/86400;
+    const x=fraction*width;
+    // Always take the lowest clear row. If all are busy, cover the oldest
+    // marker without moving either visit away from its actual time.
+    let row=0;
+    for(let r=0;r<MAX_VISIT_ROWS;r++) {
+      if(!rows[r] || x>=rows[r].right) {row=r;break}
+      if(rows[r].order<rows[row].order) row=r;
+    }
+    rows[row]={right:x+size+1.25,order:order++};
+    point.style.left=fraction*100+'%';
+    point.style.height=stem+row*step+'px';
+  }
+  track.style.setProperty('--visit-size',size+'px');
+  track.style.height=stem+(rows.length-1)*step+size+'px';
+}
+window.addEventListener('resize',layoutVisits);
 function overview() {
-  const visits = state.visits.filter(v=>dateOf(v.start)===state.day);
+  const visits=dayVisits();
   const count = state.meals.filter(m=>m.ate).length;
   return datePicker()+mealNotices()+
     '<div class="summary"><section class="banner">'+art+'<div class="score"><h2>Meals observed</h2>'+
     '<div class="score-number"><strong>'+count+'</strong> of '+state.meals.length+'</div></div></section>'+
     '<section class="panel schedule"><h2>Meal plan</h2>'+
     state.meals.map(mealRow).join('')+'</section></div>'+
-    '<section><div class="section-heading"><h2>Visits <span class="count">'+visits.length+'</span></h2></div>'+list(visits)+'</section>';
+    '<section><div class="section-heading"><h2>Visits <span class="count">'+visits.length+'</span></h2></div>'+visitTimeline(visits)+'</section>';
 }
 function row(v) {
   const label=activityLabels[v.activity]||activityLabels.OTHER;
@@ -504,6 +565,7 @@ function settings() {
 function draw(interactive=true) {
   resetPull();
   app.innerHTML=top()+'<main class="content" aria-label="'+tabs[section][0]+'">'+({overview,diary:journal,settings}[section]())+'</main>';
+  if(section==='overview') layoutVisits();
   if(section==='settings') showBuild();
   if (interactive) lockLater();
 }
