@@ -23,7 +23,7 @@ function checks(d,day,now) {
   // technical failure belongs to this meal, never the owner's reason.
   const failures=new Set();
   for(const g of d.gaps) {
-    if(g.pendingUntil>now || ['daily','budget','paused'].includes(g.code)) continue;
+    if(g.pendingUntil>now || ['burst','daily','budget','paused'].includes(g.code)) continue;
     const meal=mealForCheck(meals,g);
     if(meal) failures.add(meal.id);
   }

@@ -6,6 +6,7 @@ import {Readable} from 'node:stream';
 import {createApp} from '../server.mjs';
 import {vault,hash} from '../auth.mjs';
 import {blank} from '../diary.mjs';
+import {defaultLimits} from '../budget.mjs';
 import {ringRealm} from '../ring-staging.mjs';
 import {stagingHandler} from '../../aws/staging.mjs';
 import {runJob} from '../../aws/analysis.mjs';
@@ -604,14 +605,16 @@ async function pilot(t) {
 test('only an owner with a current version can edit AI limits without changing watch or camera settings',async t=>{
   const h=await pilot(t);
   const original=await h.view();
-  assert.deepEqual(original.analysis.limits,{daily:15,weekWarnUSD:12,warnUSD:50,cutoffUSD:80});
-  const limits={daily:24,weekWarnUSD:3,warnUSD:10,cutoffUSD:16};
+  assert.deepEqual(original.analysis.limits,{burst:12,daily:15,weekWarnUSD:12,warnUSD:50,cutoffUSD:80});
+  const limits={burst:6,daily:24,weekWarnUSD:3,warnUSD:10,cutoffUSD:16};
   const command={action:'limits',revision:original.revision,version:original.analysis.version,limits};
   const send=async(patch={},cookie=h.cookie,from)=> (await h.post('analysis',cookie,{...command,...patch},from)).status;
   assert.equal(await send({},h.cookie,'https://evil.invalid'),403);
   assert.equal(await send({revision:command.revision-1}),409);
   assert.equal(await send({version:'expired'}),409);
   assert.equal(await send({mode:'auto'}),422);
+  assert.equal(await send({limits:{...limits,burst:0}}),422);
+  assert.equal(await send({limits:{...limits,burst:61}}),422);
   assert.equal(await send({limits:{...limits,cutoffUSD:81}}),422);
   assert.equal(await send({limits:{...limits,weekWarnUSD:16}}),422);
   assert.equal(await send({limits:{...limits,charges:[]}}),422);
@@ -635,8 +638,91 @@ test('only an owner with a current version can edit AI limits without changing w
   assert.deepEqual(shared.analysis.limits,limits);
   assert.equal(shared.analysis.version,undefined);
   assert.deepEqual(await h.view(),edited);
-  assert.doesNotMatch(h.rows.get('ANALYSIS#STATE').toString(),/weekWarnUSD|warnUSD|cutoffUSD/);
+  assert.doesNotMatch(h.rows.get('ANALYSIS#STATE').toString(),/burst|weekWarnUSD|warnUSD|cutoffUSD/);
   assert.deepEqual(h.queue,[]);
+});
+
+test('12 attempts at breakfast leave room for 12 at lunch on a 25-attempt day, with no backfill',async t=>{
+  const h=await pilot(t);
+  assert.equal(await h.limits({...defaultLimits,daily:25}),200);
+  await h.start();
+  h.e.visits=[];
+  for(const offset of [0,300]) {
+    for(let i=0;i<12;i++) {
+      h.e.historyID='check-'+offset+'-'+i;
+      await h.run(await h.motion(eight+(offset+2*i)*minute));
+    }
+    const full=await h.view();
+    assert.equal(full.analysis.blocked,'burst');
+    assert.equal(full.analysis.burstAttempts,12);
+    assert.equal(full.analysis.burstUsed,1200000);
+    assert.equal(full.analysis.mode,'auto');
+    assert.equal(full.analysis.attempts,offset?24:12);
+    assert.equal(h.count.paid,full.analysis.attempts);
+    const counts={...h.count};
+    await h.motion(eight+(offset+26)*minute);
+    const skipped=await h.view();
+    assert.equal(h.queue.length,full.analysis.attempts);
+    assert.deepEqual(h.count,counts);
+    assert.equal(skipped.analysis.last.code,'burst');
+    assert.equal(skipped.analysis.last.cost,0);
+    assert.equal(skipped.analysis.used,full.analysis.used);
+    assert.equal(skipped.meals[offset?1:0].checkFailed,false);
+    if(!offset) {
+      assert.equal(full.analysis.burstNextAt,eight+240*minute+75000);
+      h.e.now=full.analysis.burstNextAt-1;
+      assert.equal((await h.view()).analysis.blocked,'burst');
+      h.e.now++;
+      const released=await h.view();
+      assert.equal(released.analysis.blocked,null);
+      assert.equal(released.analysis.burstAttempts,11);
+      assert.equal(released.analysis.attempts,12);
+      assert.equal(released.analysis.mode,'auto');
+      assert.equal(released.meals[0].alert,false);
+      assert.equal(released.meals[0].gap,true);
+      assert.equal(released.meals[0].checkFailed,false);
+      assert.deepEqual(h.count,counts);
+    }
+  }
+  assert.equal((await h.post('household',h.cookie,share)).status,200);
+  h.e.claims=second;
+  const member=await h.diary(await h.login());
+  assert.equal(member.analysis.burstUsed,1200000);
+  assert.equal(member.analysis.burstAttempts,12);
+  assert.equal(member.analysis.blocked,'burst');
+  assert.equal(member.analysis.burstNextAt,undefined);
+  assert.equal(member.analysis.failedChecks,undefined);
+  assert.equal(member.analysis.attempts,24);
+  assert.equal(member.analysis.todayUsed,2400000);
+});
+
+test('queued work and a cached limits editor cannot bypass a burst cap, and raising it never replays a skip',async t=>{
+  const h=await pilot(t);
+  await h.start();
+  await h.run(await h.motion());
+  const queued=await h.motion(eight+2*minute);
+  const counts={...h.count};
+  assert.equal(await h.limits({...defaultLimits,burst:1}),200);
+  assert.equal(await h.limits({daily:25,weekWarnUSD:10,warnUSD:30,cutoffUSD:60}),200);
+  await h.run(queued);
+  const full=await h.view();
+  assert.equal(full.analysis.limits.burst,1);
+  assert.equal(full.analysis.blocked,'burst');
+  assert.equal(full.analysis.failedChecks[0].code,'burst');
+  assert.equal(full.analysis.mode,'auto');
+  assert.deepEqual(h.count,counts);
+  assert.equal(await h.limits({...full.analysis.limits,burst:2}),200);
+  await h.run(queued);
+  const open=await h.view();
+  assert.equal(open.analysis.blocked,null);
+  assert.equal(open.analysis.burstAttempts,1);
+  assert.equal(open.analysis.burstUsed,full.analysis.burstUsed);
+  assert.deepEqual(open.analysis.failedChecks,full.analysis.failedChecks);
+  assert.deepEqual(h.count,counts);
+  h.e.historyID='next';
+  await h.run(await h.motion(eight+4*minute));
+  assert.equal(h.count.paid,2);
+  assert.equal((await h.view()).analysis.blocked,'burst');
 });
 
 test('a daily limit edit preserves spend and affects only eligible new motion, with no replay',async t=>{
@@ -668,17 +754,23 @@ test('a daily limit edit preserves spend and affects only eligible new motion, w
   assert.equal(h.count.paid,2);
 });
 
-test('lowering limits during download or upload prevents further disclosure or paid submission',async t=>{
-  for(const stage of ['downloading','uploading']) {
+test('lowering either attempt cap during download or upload prevents further disclosure or paid submission',async t=>{
+  for(const cap of ['daily','burst']) for(const stage of ['downloading','uploading']) {
     const h=await pilot(t);
     await h.start();
+    // A local skip after one invalid result must not trigger the two-failure pause.
+    h.e.bad=cap==='burst';
     await h.run(await h.motion());
+    if(h.e.bad) assert.equal((await h.view()).analysis.last.code,'analysis');
+    h.e.bad=false;
     h.e.historyID='second';
-    h.e[stage]=async()=>assert.equal(await h.limits({daily:1,weekWarnUSD:2,warnUSD:5,cutoffUSD:10}),200);
+    h.e[stage]=async()=>assert.equal(await h.limits({...defaultLimits,[cap]:1}),200);
     await h.run(await h.motion(eight+2*minute));
     const {analysis}=await h.view();
-    assert.equal(analysis.last.code,'daily');
+    assert.equal(analysis.last.code,cap);
     assert.equal(analysis.attempts,1);
+    assert.equal(analysis.burstAttempts,1);
+    assert.equal(analysis.mode,'auto');
     assert.equal(analysis.used,100000);
     assert.equal(h.count.paid,1);
     assert.equal(h.count.uploads,stage==='downloading'?1:2);
@@ -741,7 +833,7 @@ test('a low cutoff warns and stops another submission even if its daily limit ha
 
 test('an unusually large diary day stops further work while preserving the final paid result',async t=>{
   const h=await pilot(t);
-  assert.equal(await h.limits({daily:60,weekWarnUSD:12,warnUSD:50,cutoffUSD:80}),200);
+  assert.equal(await h.limits({...defaultLimits,burst:60,daily:60}),200);
   h.e.visits=Array.from({length:20},(_,from)=>({from,to:from+1,station:'elsewhere',activity:'PASSING_BY',
     clearIntake:false,intakeSeconds:[],headDown:[],summary:'Walking beside the sofa. '.repeat(17)}));
   await h.start();
@@ -922,7 +1014,7 @@ test('mixed scenes share cat descriptions and aggregate usage but never private 
     assert.equal(view.access,'member');
     assert.equal(view.visits[0].activity,'DRINKING');
     assert.deepEqual(view.visits,owner.visits);
-    for(const field of ['attempts','todayUsed','weekAttempts','weekUsed','monthAttempts','used','limits'])
+    for(const field of ['burstAttempts','burstUsed','attempts','todayUsed','weekAttempts','weekUsed','monthAttempts','used','limits'])
       assert.deepEqual(view.analysis[field],owner.analysis[field]);
     assert.equal(view.analysis.last,undefined);
     assert.doesNotMatch(JSON.stringify(view),/otherEvent|eventType|mixed|HUMAN|person|kitchen|lastMotion|failedChecks/);
@@ -1434,6 +1526,7 @@ test('a rejected OpenAI request reports an API failure while preserving the unkn
 
 test('raising 15 to 25 clears the block for both views without replaying a skip or declaring a missed meal',async t=>{
   const h=await pilot(t);
+  assert.equal(await h.limits({...defaultLimits,burst:25}),200);
   h.e.visits=[];
   await h.start();
   for(let i=0;i<15;i++) {
@@ -1571,6 +1664,8 @@ test('a temporary model rejection reuses one file, debits two attempts and saves
     assert.deepEqual(h.count,{history:1,get:1,uploads:1,paid:2,deletes:1,saves:1});
     assert.equal(d.analysis.attempts,2);
     assert.equal(d.analysis.used,1100000);
+    assert.equal(d.analysis.burstAttempts,2);
+    assert.equal(d.analysis.burstUsed,1100000);
     assert.equal(d.analysis.last.retryHold,true);
     assert.equal(d.analysis.last.cost,d.analysis.used);
     assert.equal(d.analysis.mode,'auto');
@@ -1698,6 +1793,7 @@ test('a pause during backoff or a lost retry approval cannot send a second analy
 
 test('the fifteenth model submission cannot start a sixteenth on a capacity rejection',async t=>{
   const h=await pilot(t);
+  assert.equal(await h.limits({...defaultLimits,burst:25}),200);
   await h.start();
   for(let i=0;i<15;i++) {
     h.e.historyID='model-'+i;
@@ -1710,6 +1806,25 @@ test('the fifteenth model submission cannot start a sixteenth on a capacity reje
   assert.equal(analysis.last.code,'daily');
   assert.equal(h.count.paid,15);
   assert.equal(await h.mode('auto'),409);
+});
+
+test('a retry cannot use a thirteenth attempt inside four hours even when the daily cap allows it',async t=>{
+  const h=await pilot(t);
+  await h.start();
+  for(let i=0;i<12;i++) {
+    h.e.historyID='burst-'+i;
+    if(i===11) h.e.modelResponses=[overloaded()];
+    await h.run(await h.motion(eight+i*2*minute));
+  }
+  const {analysis}=await h.view();
+  assert.equal(h.count.paid,12);
+  assert.equal(h.count.deletes,12);
+  assert.equal(analysis.burstAttempts,12);
+  assert.equal(analysis.burstUsed,2100000);
+  assert.equal(analysis.blocked,'burst');
+  assert.equal(analysis.last.code,'burst');
+  assert.equal(analysis.reason,'overloaded');
+  assert.equal(analysis.mode,'off'); // An independent provider rejection still requires review.
 });
 
 test('a timed-out model request retains the hold, has a specific reason, and is never repeated',async t=>{

@@ -372,7 +372,7 @@ test('a paused owner can resume directly, with one action and separate failures 
 test('Meal watch is disabled for members in either state and owners cannot start while busy, unready or blocked',async()=>{
   const {click,data,api}=diary('owner');
   api.analysis=()=>assert.fail('disabled switch cannot start watching');
-  for(const condition of [{ready:false},{busy:true},{blocked:'daily'},{blocked:'budget'}]) {
+  for(const condition of [{ready:false},{busy:true},{blocked:'burst'},{blocked:'daily'},{blocked:'budget'}]) {
     data.analysis={mode:'off',paused:true,ready:true,reason:'credentials',used:0,attempts:0,...condition};
     assert.doesNotMatch(await click('analysis'),/data-action="mode:/);
     assert.match(await click('tab:settings'),/role="switch"[^>]*disabled/);
@@ -411,7 +411,7 @@ test('AI settings show real totals and save only versioned limits, independently
   const sent=[];
   data.revision=40;
   data.monitoring='auto';
-  data.analysis={ready:true,mode:'auto',version:'v9',limits:defaultLimits,
+  data.analysis={ready:true,mode:'auto',version:'v9',limits:defaultLimits,burstAttempts:3,burstUsed:420000,
     attempts:4,todayUsed:600000,weekAttempts:28,weekUsed:4540000,monthAttempts:83,used:10450000};
   api.limits=async(...args)=>sent.push(structuredClone(args));
   api.analysis=()=>assert.fail('editing limits must not toggle Meal watch');
@@ -420,13 +420,14 @@ test('AI settings show real totals and save only versioned limits, independently
   assert.match(switchRow,/Meal watch.*video and audio to OpenAI.*role="switch".*aria-checked="true"/);
   assert.doesNotMatch(switchRow,/chevron-right/);
   const panel=await click('analysis');
-  assert.match(panel,/Today.*4 \/ 15.*\$0\.60.*Last 7 days.*28.*\$4\.54.*Last 30 days.*83.*\$10\.45 \/ \$80/);
+  assert.match(panel,/Last 4 hours.*3 \/ 12.*\$0\.42.*Today.*4 \/ 15.*\$0\.60.*Last 7 days.*28.*\$4\.54.*Last 30 days.*83.*\$10\.45 \/ \$80/);
+  assert.match(panel,/Attempts per 4 hours.*name="burst"[^>]*min="1" max="60"[^>]*step="1" required value="12"/);
   assert.match(panel,/<form data-form="limits" aria-labelledby="limits-title"><h3 id="limits-title">Edit limits<\/h3>/);
   assert.doesNotMatch(panel,/<details[^>]*>.*?<form data-form="limits"/);
   assert.match(panel,/Edit limits.*name="daily".*value="15".*7-day warning.*name="weekWarnUSD".*value="12".*30-day warning.*name="warnUSD".*value="50".*30-day cutoff.*name="cutoffUSD".*value="80".*Save limits/);
   assert.doesNotMatch(panel,/data-action="mode:|role="switch"|undefined|NaN/);
   form.dataset.form='limits';
-  form.fields={daily:'20',weekWarnUSD:'12',warnUSD:'12',cutoffUSD:'12'};
+  form.fields={burst:'8',daily:'20',weekWarnUSD:'12',warnUSD:'12',cutoffUSD:'12'};
   const field=()=>({setAttribute(key,value){this[key]=value},focus(){this.focused=true}});
   form.elements={weekWarnUSD:field(),warnUSD:field()};
   await submit();
@@ -441,7 +442,7 @@ test('AI settings show real totals and save only versioned limits, independently
   assert.deepEqual(sent,[]);
   form.fields.cutoffUSD='16';
   await submit();
-  assert.deepEqual(sent,[[{daily:20,weekWarnUSD:4,warnUSD:12,cutoffUSD:16},'v9',40]]);
+  assert.deepEqual(sent,[[{burst:8,daily:20,weekWarnUSD:4,warnUSD:12,cutoffUSD:16},'v9',40]]);
   const member=diary('member');
   member.data.analysis=data.analysis;
   member.api.limits=()=>assert.fail('members cannot configure usage');
@@ -450,9 +451,35 @@ test('AI settings show real totals and save only versioned limits, independently
   assert.match(await member.click('tab:settings'),/Meal watch.*AI settings.*Astra/);
   const readOnly=await member.click('analysis');
   assert.match(readOnly,/Today.*4 \/ 15.*\$0\.60.*Last 7 days.*28.*\$4\.54.*Last 30 days.*83.*\$10\.45 \/ \$80/);
-  assert.match(readOnly,/<fieldset class="view-only" disabled>.*name="daily".*name="weekWarnUSD".*name="warnUSD".*name="cutoffUSD".*Save limits.*<\/fieldset>/);
+  assert.match(readOnly,/Last 4 hours.*3 \/ 12.*\$0\.42/);
+  assert.match(readOnly,/<fieldset class="view-only" disabled>.*name="burst".*name="daily".*name="weekWarnUSD".*name="warnUSD".*name="cutoffUSD".*Save limits.*<\/fieldset>/);
   assert.match(readOnly,/Only the owner can change these limits.*What counts as eating.*Costs and privacy/);
   assert.doesNotMatch(readOnly,/Other events|Last result|Failed checks|Skipped checks|undefined|NaN/);
+});
+
+test('a burst block displays the release time for the owner and retains skipped history when capacity returns',async()=>{
+  const {click,data}=diary('owner');
+  Object.assign(data.meals[0],{gap:true,checkFailed:false,alert:true});
+  data.analysis={ready:true,mode:'auto',limits:{...defaultLimits,daily:25},used:1200000,attempts:12,
+    burstAttempts:12,burstUsed:1200000,blocked:'burst',burstNextAt:Date.parse('2026-12-31T20:01:15Z'),
+    failedChecks:[{at:'2026-12-31T16:30:00Z',meal:'breakfast',code:'burst'}]};
+  const overview=await click('tab:overview');
+  assert.match(overview,/data-action="analysis".*4-hour limit reached/);
+  assert.doesNotMatch(overview,/Spending limit reached|Daily limit reached|check failed|Missed Breakfast/);
+  assert.match(await click('tab:settings'),/aria-checked="true".*AI settings.*4-hour limit reached/);
+  const panel=await click('analysis');
+  assert.match(panel,/Last 4 hours.*12 \/ 12.*Today.*12 \/ 25.*next attempt.*12:01:15 PM/);
+  assert.doesNotMatch(panel,/Less than \$1|Failed checks|tomorrow/);
+  const member=diary('member');
+  member.data.analysis=data.analysis;
+  assert.match(await member.click('analysis'),/Last 4 hours.*12 \/ 12.*4-hour limit reached/);
+  assert.doesNotMatch(await member.click('analysis'),/next attempt|12:01:15 PM|Skipped checks/);
+  assert.doesNotMatch(await member.click('tab:overview'),/4-hour limit reached/);
+  data.analysis.burstNextAt=Date.parse('2027-01-01T08:10:14.850Z');
+  assert.match(await click('analysis'),/tomorrow at 12:10:15 AM/);
+  Object.assign(data.analysis,{blocked:null,burstAttempts:11,burstNextAt:undefined});
+  assert.doesNotMatch(await click('tab:overview'),/class="notice|limit reached|check failed|Missed Breakfast/);
+  assert.match(await click('analysis'),/Meal watch on.*11 \/ 12.*Skipped checks.*8:30 AM.*4-hour limit reached/);
 });
 
 test('both accounts see the seven-day warning in AI settings and only the owner gets an Overview notice',async()=>{
@@ -592,14 +619,14 @@ test('limit skips cannot mask a technical failure or inflate the number of faile
   const meal=data.meals[0];
   Object.assign(meal,{gap:true,checkFailed:true});
   data.analysis={mode:'auto',ready:true,attempts:15,used:1500000,
-    failedChecks:['daily','rateLimit','budget','paused'].map((code,i)=>({
+    failedChecks:['daily','rateLimit','budget','paused','burst'].map((code,i)=>({
       at:data.day+'T16:0'+i+':00Z',meal:meal.id,code}))};
   const overview=await click('tab:overview');
   assert.match(overview,/Breakfast check failed.*8:01 AM.*OpenAI temporarily limited requests/);
   assert.doesNotMatch(overview,/checks failed for|limit reached|skipped|Missed Breakfast/);
   meal.ate=true;
   assert.doesNotMatch(await click('tab:overview'),/class="notice/);
-  assert.match(await click('analysis'),/Failed checks.*\(1\).*temporarily limited requests.*Skipped checks.*\(3\)/);
+  assert.match(await click('analysis'),/Failed checks.*\(1\).*temporarily limited requests.*Skipped checks.*\(4\)/);
 });
 
 test('only the owner gets failure reasons and untrusted reason codes render as neutral text',async()=>{
@@ -1014,6 +1041,7 @@ test('the last result distinguishes local skips from provider failures and keeps
   const last={at:Date.parse(data.visits[0].start),status:'failed',code:'duration',cost:0};
   data.analysis={mode:'auto',ready:true,attempts:1,used:60000,last};
   for(const [code,expected,label='Failed'] of [['duration','Recording too long'],['incomplete','Some seconds'],
+      ['burst','4-hour limit reached','Skipped'],
       ['daily','Daily check limit reached','Skipped'],['budget','Spending limit reached','Skipped'],
       ['paused','Skipped when Meal watch paused','Skipped'],['quota','usage or rate limit']]) {
     last.code=code;

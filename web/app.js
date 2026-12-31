@@ -61,6 +61,7 @@ function rangeLabel(from,to) {
 const windowLabel=m=>rangeLabel(clock(m.opens),clock(m.monitoringEnds));
 const checkErrors={
   duration:'Recording too long.',
+  burst:'4-hour limit reached.',
   daily:'Daily check limit reached.',
   budget:'Spending limit reached.',
   quota:'OpenAI usage or rate limit reached.',
@@ -90,7 +91,7 @@ const checkErrors={
 };
 const checkReason=code=>Object.hasOwn(checkErrors,code)?checkErrors[code]:'Couldn’t verify the recording.';
 const checkRecords=()=>state.access==='owner'?state.analysis?.failedChecks??[]:[];
-const skipped=f=>['daily','budget','paused'].includes(f.code);
+const skipped=f=>['burst','daily','budget','paused'].includes(f.code);
 function mealChecks(meal) {
   const checks=meal.ate?[]:checkRecords().filter(f=>f.meal===meal.id);
   const failures=checks.filter(f=>!skipped(f));
@@ -180,7 +181,8 @@ function mealNotices() {
   if(state.skippedMeals?.length)
     warnings.push('The clock change skipped '+new Intl.ListFormat('en-US').format(state.skippedMeals.map(m=>m.name))+'.');
   if(a?.reason) warnings.push('Meal watch paused for review');
-  if(a?.blocked) warnings.push(a.blocked==='daily'?'Daily limit reached':'Spending limit reached');
+  if(a?.blocked) warnings.push(a.blocked==='burst'?'4-hour limit reached':
+    a.blocked==='daily'?'Daily limit reached':'Spending limit reached');
   const spending=spendingWarnings(a);
   warnings.push(...spending);
   // Only the owner can act on a missing camera.
@@ -448,6 +450,7 @@ function cameraPicker() {
     (state.selectedCamera?'':'checked')+'>'+icon('cloud-off')+'None</label>'+submit('Save selection'))+'</form>'+manage);
 }
 const usd=amount=>'$'+(amount/1e6).toFixed(2);
+const defaultBurst=12;
 function spendingWarnings(a) {
   if(!a || a.blocked==='budget') return [];
   const messages=[];
@@ -474,7 +477,8 @@ function watchSettings() {
     'role="switch" aria-label="Meal watch" aria-describedby="watch-hint" aria-checked="'+on+'" '+
     (isMember() || (!on && !canStart(a))?'disabled':''));
   const spending=spendingWarnings(a);
-  const usage=a.blocked==='budget'?'30-day cutoff reached':spending.length>1?'7-day and 30-day spending warnings':
+  const usage=a.blocked==='budget'?'30-day cutoff reached':a.blocked==='burst'?'4-hour limit reached':
+    spending.length>1?'7-day and 30-day spending warnings':
     spending[0]??'Astra · Usage and limits';
   return '<div class="setting watch-row">'+icon('clock-3',23)+'<span><b>Meal watch</b>'+
     '<small id="watch-hint">'+hint+'</small></span>'+toggle+'</div>'+
@@ -485,6 +489,7 @@ function usageSummary(a) {
   const amount=value=>value==null?'—':usd(value);
   return '<div class="analysis-summary"><div class="analysis-model"><b>GPT-6.3 Astra</b><small>'+analysisLabel()+'</small></div>'+
     '<table class="usage"><thead><tr><th>Period</th><th>Attempts</th><th>Est. cost</th></tr></thead><tbody>'+
+    row('Last 4 hours',(a.burstAttempts??'—')+' / '+(a.limits?.burst??defaultBurst),amount(a.burstUsed))+
     row('Today',a.attempts+' / '+(a.limits?.daily??15),amount(a.todayUsed))+
     row('Last 7 days',a.weekAttempts??'—',amount(a.weekUsed))+
     row('Last 30 days',a.monthAttempts??'—',amount(a.used)+' / $'+(a.limits?.cutoffUSD??80))+
@@ -492,17 +497,29 @@ function usageSummary(a) {
 }
 function limitEditor(limits) {
   if(!limits) return '';
+  const values={burst:defaultBurst,...limits};
   const field=(name,title,min,max)=>'<label class="limit-field"><span>'+title+'</span>'+
     '<input name="'+name+'" type="number" inputmode="numeric" min="'+min+'" max="'+max+
-    '" step="1" required value="'+safe(limits[name])+'"'+(name==='daily'?'':' aria-describedby="limit-error"')+'></label>';
+    '" step="1" required value="'+safe(values[name])+'"'+
+    (name.endsWith('USD')?' aria-describedby="limit-error"':'')+'></label>';
   return '<form data-form="limits" aria-labelledby="limits-title">'+settingsFields(
     '<h3 id="limits-title">'+(isMember()?'Usage limits':'Edit limits')+'</h3>'+
+    field('burst','Attempts per 4 hours',1,60)+
     field('daily','Attempts per day',1,60)+field('weekWarnUSD','7-day warning ($)',1,79)+
     field('warnUSD','30-day warning ($)',1,79)+field('cutoffUSD','30-day cutoff ($)',2,80)+
     '<small role="alert" id="limit-error"></small>'+
-    '<small>Warnings don’t pause Meal watch. '+(isMember()?'Only the owner can change these limits.':
-      'Set 1–60 attempts per Pacific day and a rolling 30-day cutoff of $2–$80. Changes keep past usage.')+'</small>'+
+    '<small>Each attempt counts for 4 hours. The daily count resets at midnight Pacific. Warnings don’t pause Meal watch.'+
+      (isMember()?' Only the owner can change these limits.':'')+'</small>'+
     submit('Save limits'))+'</form>';
+}
+function limitNotice(a) {
+  if(a.blocked==='budget') return 'Less than $1 remains in the rolling 30-day budget.';
+  if(a.blocked==='daily') return 'The daily limit resets at midnight Pacific.';
+  if(a.blocked!=='burst') return '';
+  if(state.access!=='owner' || !a.burstNextAt) return '4-hour limit reached.';
+  const next=Math.ceil(a.burstNextAt/1000)*1000;
+  const day=dateOf(next)===state.today?'':' tomorrow';
+  return '4-hour limit reached. The next attempt becomes available'+day+' at '+clock(next,true)+'.';
 }
 function analysisPanel() {
   const a=state.analysis;
@@ -533,8 +550,8 @@ function analysisPanel() {
         safe(last.count)+(last.count===1?' cat visit':' cat visits')+(event?' · '+event:''))+
       ' · '+(last.cost===null?'Cost unknown':usd(last.cost))+
       (last.retryHold?' · Includes a $1 hold for the first request':'')+'</small>':'';
-  const attention=[isMember()?(a.needsReview?'The owner can review the pause.':''):reasons[a.reason],a.blocked==='daily'?'The daily limit resets at midnight Pacific.':
-    a.blocked?'Less than $1 remains in the rolling 30-day budget.':''].filter(Boolean).join(' ');
+  const attention=[isMember()?(a.needsReview?'The owner can review the pause.':''):reasons[a.reason],
+    limitNotice(a)].filter(Boolean).join(' ');
   modal('AI settings',usageSummary(a)+
     spendingWarnings(a).map(message=>'<p role="alert">'+safe(message)+'</p>').join('')+
     (attention?'<p role="alert">'+attention+'</p>':'')+
@@ -551,7 +568,7 @@ function analysisPanel() {
     '</details>'+
     '<details class="analysis-info"><summary>Costs and privacy</summary>'+
     '<p>Telltail reserves $1 per model request. Estimates include outstanding reservations. Actual OpenAI charges may differ.</p>'+
-    '<p>One retry is allowed for a temporary sign-in failure or an explicit rate or capacity rejection. A second model request counts toward both limits.</p>'+
+    '<p>One retry is allowed for a temporary sign-in failure or an explicit rate or capacity rejection. Each model request counts toward the 4-hour, daily and spending limits.</p>'+
     '<p>'+(a.ready?'<b>Tuanz Cam</b> · ':'')+
     (state.meals.length?new Intl.ListFormat('en-US').format(state.meals.map(windowLabel)):'No monitoring windows on this date')+
     '<small>'+safe(state.timeZone)+'</small></p>'+
@@ -982,7 +999,7 @@ sheet.addEventListener('submit',e=>{
   let command;
   switch(action) {
     case 'limits': {
-      const limits={daily:Number(data.daily),weekWarnUSD:Number(data.weekWarnUSD),
+      const limits={burst:Number(data.burst),daily:Number(data.daily),weekWarnUSD:Number(data.weekWarnUSD),
         warnUSD:Number(data.warnUSD),cutoffUSD:Number(data.cutoffUSD)};
       const invalid=['weekWarnUSD','warnUSD'].find(name=>limits[name]>=limits.cutoffUSD);
       if(invalid) {

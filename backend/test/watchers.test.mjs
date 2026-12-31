@@ -42,7 +42,7 @@ const memory=t=>{
 test('a skipped check protects the meal verdict without hiding a real or unexplained failure',()=>{
   const d=diary();
   const range={start:iso(eight+60000),end:iso(eight+hour)};
-  d.gaps=['daily','budget','paused'].map(code=>({...range,code}));
+  d.gaps=['burst','daily','budget','paused'].map(code=>({...range,code}));
   const skipped=breakfast(d);
   assert.equal(skipped.monitored,true);
   assert.equal(skipped.gap,true);

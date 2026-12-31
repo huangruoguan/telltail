@@ -158,10 +158,14 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     const {mode,version,reason,last,active}=state;
     // Settings are shared. Keep edit tokens and individual recording details
     // (including the last private event category) out of member responses.
-    const {daily,weekWarnUSD,warnUSD,cutoffUSD}=state.limits??defaultLimits;
+    const {burst=defaultLimits.burst,daily,weekWarnUSD,warnUSD,cutoffUSD}=state.limits??defaultLimits;
+    const {burstNextAt,...totals}=usage;
     const shared={mode,busy:Boolean(active),ready:Boolean(available),
       paused:Boolean(mode==='off' && available && available===state.camera),
-      limits:{daily,weekWarnUSD,warnUSD,cutoffUSD},...usage};
+      limits:{burst,daily,weekWarnUSD,warnUSD,cutoffUSD},...totals};
+    // Exact release times reveal individual requests. A reservation can
+    // also move or clear before submission, so wait for it to settle.
+    if(owner && burstNextAt && !active) shared.burstNextAt=burstNextAt;
     return owner?{...shared,version,reason,last}:{...shared,needsReview:Boolean(reason)};
   }
   async function control(command) {
@@ -171,7 +175,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     if(action==='limits') {
       requireThat(!Object.hasOwn(command,'mode') && Object.keys(command).length===4,422);
       requireThat(version===state.version && revision===expected,409,'Refresh to review the latest AI settings.');
-      state.limits=validateLimits(command.limits);
+      state.limits=validateLimits(command.limits,state.limits);
       state.version=randomUUID();
       save();
       return {ok:true};
@@ -371,8 +375,12 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     delete state.active;
     if(code) {
       recordFailure(page,job,code,cost);
-      state.failures=(state.failures??0)+1;
-      if(state.failures>=2) reason??='interrupted';
+      // A local limit edit can stop an in-flight reservation before upload
+      // or submission. That skip is not a second technical failure.
+      if(!job.failure || reason) {
+        state.failures=(state.failures??0)+1;
+        if(state.failures>=2) reason??='interrupted';
+      }
     } else {
       page.gaps=page.gaps.filter(g=>g.id!==job.id);
       // Same encrypted daily record and one-use settlement as the visits.
