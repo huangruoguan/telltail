@@ -5,8 +5,9 @@ Telltail is a private, single-household PWA for Tuanz’s dry meals. The AWS app
 ## Use the household app
 
 - Open **Settings → Ring camera** to see the cameras discovered through the linked Ring account. The owner selects **Tuanz Cam**. Use **Refresh shared cameras** after changing device access in Ring.
-- **Settings → Meal watch** starts off for a new household. The owner can review **What counts as eating?** and turn on, pause or resume automatic monitoring. Only new eligible motion can start a check. [Analysis controls and limits](docs/Analysis-Staging.md)
-- **Diary** shows cat visits to both household members. Only the owner sees **Other events**, including people, moving objects and other activity. The owner can share cat visits and schedule editing with one Gmail account. [Ring setup and sharing](docs/Ring-Staging.md)
+- The owner uses the **Meal watch** switch in **Settings** to start, pause or resume monitoring. It starts off for a new household. Only new eligible motion can start a check.
+- **Settings → AI settings** shows the active model, estimated spending, attempt counts, failed checks, privacy details and **What counts as eating?**. The owner can **Edit limits** there. [Analysis controls and limits](docs/Analysis-Staging.md)
+- **Diary** shows both household members the same full cat visit descriptions. Only the owner sees **Other events**, including people, moving objects and other activity. The owner can share cat visits and schedule editing with one Gmail account. [Ring setup and sharing](docs/Ring-Staging.md)
 - Check meal status in Overview. Warnings appear below the date selector. Open **Settings → Meal plan** to see monitoring windows and missed-meal deadlines. Background push delivery is not implemented. There is no manual logging, correction or video playback. The Ring icon beside the owner’s camera setting attempts to open the Ring app on phones and links to the website on desktop.
 - [How it works](docs/Architecture.md) · [AWS deployment](docs/AWS-Staging.md) · [GPT prompt and schema](docs/GPT-Prompt.md)
 

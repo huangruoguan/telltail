@@ -24,8 +24,8 @@ flowchart TD
 
 | Identity | Access |
 | --- | --- |
-| Telltail owner | Google sign-in, both diary views, profile, household sharing, camera selection, analysis and usage controls. |
-| Invited Gmail member | Cat visits and meal schedule. The server omits camera details, spending and private events. In mixed scenes, members see a standard description of the cat activity. |
+| Telltail owner | Google sign-in, both diary views, meal plan, household sharing, camera selection, Meal watch and AI settings. |
+| Invited Gmail member | Full cat visit descriptions, including visits in mixed scenes, and the meal schedule. The server omits camera details, spending and private events. |
 | Ring account owner | Grants device access in Ring. This person can use a different email from the Telltail owner. |
 | Web Lambda | Reads app configuration, coordinates Ring and Google, updates encrypted records and sends job IDs to the queue. |
 | Analysis Lambda | Consumes jobs and calls the web Lambda privately. It uses the dedicated Telltail project mapping for OpenAI. It has no direct diary or Secrets Manager access. |
@@ -47,14 +47,14 @@ The foundation’s `State` table has one string partition key (`pk`) and no sort
 | DynamoDB key | Encrypted contents |
 | --- | --- |
 | `staging-v1` | Household membership, sessions, settings, Ring authorization, camera list, motion receipts and short-lived sign-in or linking state. |
-| `ANALYSIS#STATE` | Owner-selected mode, job IDs, deduplication hashes, reservations, cost estimates, elapsed monitoring intervals from plan edits and the last result. The result can include an event category. |
+| `ANALYSIS#STATE` | Owner-selected mode and usage limits, job IDs, deduplication hashes, reservations, cost estimates, elapsed monitoring intervals from plan edits and the last result. The result can include an event category. |
 | `DIARY#YYYY-MM-DD` | Visits, timestamps, supporting evidence, private event descriptions, pending checks and failure codes for the household date. |
 
 The shared plan in `staging-v1` stores a stable ID, display name and local serving minute per meal. New IDs come from the server. Renaming, retiming and sorting preserve IDs, and names can repeat. A save reads `ANALYSIS#STATE` and one `DIARY#YYYY-MM-DD` for today in the saved home time zone. The service evaluates all meals in memory and returns their status without writing verdicts to DynamoDB. Opening a past date reads that day on demand.
 
-The daily record retains failed checks in the existing `gaps` list. The owner sees the event times and reasons under **Meal watch** for the selected date. Household members receive the shared meal result without failure codes, motion timestamps or spending details. Overview groups failures by meal. Confirmed eating clears that meal’s failure card without erasing its history. Passing the deadline, resetting a usage limit or successfully checking a different recording without eating does not clear it. A known failure before a deadline prevents an unsupported missed verdict. Other meals are evaluated independently.
+The daily record retains failed checks in the existing `gaps` list. The owner sees the event times and reasons under **AI settings** for the selected date. Household members receive the shared meal result without failure codes, motion timestamps or spending details. Overview groups failures by meal. Confirmed eating clears that meal’s failure card without erasing its history. Passing the deadline, resetting a usage limit or successfully checking a different recording without eating does not clear it. A known failure before a deadline prevents an unsupported missed verdict. Other meals are evaluated independently.
 
-Only the owner can post to `/api/v1/analysis`. The encrypted `ANALYSIS#STATE` stores `mode` as `off` or `auto`. The next webhook checks that value. Closing the PWA and deploying updates preserve the choice. A pause closes queued checks as skipped. Resuming requires a fresh owner action and covers new motion only. The previous single-recording mode returns to `off` on first use and can never start automatic monitoring.
+Only the owner can post to `/api/v1/analysis`. The encrypted `ANALYSIS#STATE` stores `mode` as `off` or `auto`. A separate `limits` action checks both the current household revision and analysis version. It changes only the limits and version. The service derives today’s and rolling usage from the existing charge records in memory. The next webhook checks that value. Closing the PWA and deploying updates preserve the choice. A pause closes queued checks as skipped. Resuming requires a fresh owner action and covers new motion only. The previous single-recording mode returns to `off` on first use and can never start automatic monitoring.
 
 These keys assume one household. Its ID is part of the authenticated encryption context for the ledger and daily records. It is absent from the partition key. No Telltail table, queue or release bucket stores the actual recordings. Ring retains the originals according to the Ring account settings. Treat signed URLs, tokens and invocation bodies as private.
 

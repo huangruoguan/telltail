@@ -499,6 +499,10 @@ async function pilot(t) {
     return (await h.post('analysis',cookie,{mode,revision,version})).status;
   };
   const start=async()=>{assert.equal(await mode('auto'),200)};
+  const limits=async values=>{
+    const {revision,analysis:{version}}=await diary();
+    return (await h.post('analysis',cookie,{action:'limits',revision,version,limits:values})).status;
+  };
   const motion=async(at=eight)=>{
     e.now=at;
     e.at=at;
@@ -581,8 +585,181 @@ async function pilot(t) {
         return result;
       }});
   }
-  return {...h,e,cookie,view:diary,mode,start,motion,run,count};
+  return {...h,e,cookie,view:diary,mode,start,limits,motion,run,count};
 }
+
+test('only an owner with a current version can edit AI limits without changing watch or camera settings',async t=>{
+  const h=await pilot(t);
+  const original=await h.view();
+  assert.deepEqual(original.analysis.limits,{daily:15,weekWarnUSD:12,warnUSD:50,cutoffUSD:80});
+  const limits={daily:24,weekWarnUSD:3,warnUSD:10,cutoffUSD:16};
+  const command={action:'limits',revision:original.revision,version:original.analysis.version,limits};
+  const send=async(patch={},cookie=h.cookie,from)=> (await h.post('analysis',cookie,{...command,...patch},from)).status;
+  assert.equal(await send({},h.cookie,'https://evil.invalid'),403);
+  assert.equal(await send({revision:command.revision-1}),409);
+  assert.equal(await send({version:'expired'}),409);
+  assert.equal(await send({mode:'auto'}),422);
+  assert.equal(await send({limits:{...limits,cutoffUSD:81}}),422);
+  assert.equal(await send({limits:{...limits,weekWarnUSD:16}}),422);
+  assert.equal(await send({limits:{...limits,charges:[]}}),422);
+  assert.equal(await send({action:'unrecognized'}),422);
+  assert.deepEqual(await h.view(),original);
+  assert.equal(await send(),200);
+  const edited=await h.view();
+  assert.deepEqual(edited.analysis.limits,limits);
+  assert.equal(edited.analysis.mode,'off');
+  assert.equal(edited.analysis.attempts,0);
+  assert.deepEqual(edited.schedule,original.schedule);
+  assert.equal(edited.selectedCamera,original.selectedCamera);
+  assert.notEqual(edited.analysis.version,command.version);
+  assert.equal(await send(),409);
+  assert.equal((await h.post('analysis',h.cookie,{mode:'auto',version:command.version,revision:command.revision})).status,409);
+  assert.equal((await h.post('household',h.cookie,share)).status,200);
+  h.e.claims=second;
+  const member=await h.login();
+  assert.equal(await send({version:edited.analysis.version},member),403);
+  assert.equal((await h.diary(member)).analysis,undefined);
+  assert.doesNotMatch(h.rows.get('ANALYSIS#STATE').toString(),/weekWarnUSD|warnUSD|cutoffUSD/);
+  assert.deepEqual(h.queue,[]);
+});
+
+test('a daily limit edit preserves spend and affects only eligible new motion, with no replay',async t=>{
+  const h=await pilot(t);
+  const limits={daily:1,weekWarnUSD:1,warnUSD:1,cutoffUSD:2};
+  assert.equal(await h.limits(limits),200);
+  await h.start();
+  await h.run(await h.motion());
+  const first=await h.view();
+  assert.equal(first.analysis.blocked,'daily');
+  assert.equal(first.analysis.mode,'auto');
+  assert.equal(first.analysis.todayUsed,100000);
+  assert.equal(first.analysis.weekAttempts,1);
+  await h.motion(eight+2*minute);
+  assert.equal(h.queue.length,1);
+  assert.equal(await h.limits({...limits,daily:20}),200);
+  const changed=await h.view();
+  assert.equal(changed.analysis.blocked,null);
+  assert.equal(changed.analysis.used,first.analysis.used);
+  assert.equal(changed.analysis.attempts,1);
+  assert.equal(changed.analysis.failedChecks[0].code,'daily');
+  assert.equal(changed.meals[0].ate,true);
+  assert.equal(h.queue.length,1);
+  h.e.historyID='second';
+  await h.run(await h.motion(eight+4*minute));
+  assert.equal((await h.view()).analysis.attempts,2);
+  await h.motion(eight+120*minute);
+  assert.equal(h.queue.length,2);
+  assert.equal(h.count.paid,2);
+});
+
+test('lowering limits during download or upload prevents further disclosure or paid submission',async t=>{
+  for(const stage of ['downloading','uploading']) {
+    const h=await pilot(t);
+    await h.start();
+    await h.run(await h.motion());
+    h.e.historyID='second';
+    h.e[stage]=async()=>assert.equal(await h.limits({daily:1,weekWarnUSD:2,warnUSD:5,cutoffUSD:10}),200);
+    await h.run(await h.motion(eight+2*minute));
+    const {analysis}=await h.view();
+    assert.equal(analysis.last.code,'daily');
+    assert.equal(analysis.attempts,1);
+    assert.equal(analysis.used,100000);
+    assert.equal(h.count.paid,1);
+    assert.equal(h.count.uploads,stage==='downloading'?1:2);
+    assert.equal(h.count.deletes,h.count.uploads);
+  }
+});
+
+test('a seven-day warning allows further checks and can be edited without resetting spend',async t=>{
+  const h=await pilot(t);
+  const limits={daily:20,weekWarnUSD:1,warnUSD:4,cutoffUSD:6};
+  assert.equal(await h.limits(limits),200);
+  await h.start();
+  h.e.input=75000;
+  await h.run(await h.motion());
+  assert.equal((await h.view()).analysis.weekWarning,false);
+  h.e.historyID='second';
+  await h.run(await h.motion(eight+2*minute));
+  const {analysis}=await h.view();
+  assert.equal(analysis.weekUsed,1240000);
+  assert.equal(analysis.weekWarning,true);
+  assert.equal(analysis.warning,false);
+  assert.equal(analysis.blocked,null);
+  assert.equal(analysis.mode,'auto');
+  h.e.historyID='third';
+  await h.run(await h.motion(eight+4*minute));
+  assert.equal(h.count.paid,3);
+  assert.equal(await h.limits({...limits,weekWarnUSD:2}),200);
+  const edited=(await h.view()).analysis;
+  assert.equal(edited.weekWarning,false);
+  assert.equal(edited.weekUsed,1860000);
+  assert.equal(edited.weekAttempts,3);
+  assert.equal(edited.mode,'auto');
+});
+
+test('a low cutoff warns and stops another submission even if its daily limit has room',async t=>{
+  const h=await pilot(t);
+  assert.equal(await h.limits({daily:20,weekWarnUSD:1,warnUSD:1,cutoffUSD:2}),200);
+  await h.start();
+  h.e.input=75000; // $0.62 per response including output
+  await h.run(await h.motion());
+  h.e.historyID='second';
+  await h.run(await h.motion(eight+2*minute));
+  const {analysis}=await h.view();
+  assert.equal(analysis.weekUsed,1240000);
+  assert.equal(analysis.used,1240000);
+  assert.equal(analysis.warning,true);
+  assert.equal(analysis.blocked,'budget');
+  assert.equal(analysis.mode,'off');
+  assert.equal(await h.mode('auto'),409);
+  assert.equal(await h.limits({daily:20,weekWarnUSD:2,warnUSD:2,cutoffUSD:5}),200);
+  const edited=(await h.view()).analysis;
+  assert.equal(edited.mode,'off');
+  assert.equal(edited.warning,false);
+  assert.equal(edited.blocked,null);
+  assert.equal(edited.used,analysis.used);
+  await h.motion(eight+4*minute);
+  assert.equal(h.count.paid,2);
+  assert.equal(h.queue.length,2);
+});
+
+test('an unusually large diary day stops further work while preserving the final paid result',async t=>{
+  const h=await pilot(t);
+  assert.equal(await h.limits({daily:60,weekWarnUSD:12,warnUSD:50,cutoffUSD:80}),200);
+  h.e.visits=Array.from({length:20},(_,from)=>({from,to:from+1,station:'elsewhere',activity:'PASSING_BY',
+    clearIntake:false,intakeSeconds:[],headDown:[],summary:'Walking beside the sofa. '.repeat(17)}));
+  await h.start();
+  const page=()=>h.rows.get('DIARY#2026-12-30');
+  for(let i=0;i<35 && !(page()?.length>=330000);i++) {
+    h.e.historyID='long-entry-'+i;
+    await h.run(await h.motion(eight+i*90000));
+  }
+  const {analysis,visits}=await h.view();
+  assert.equal(analysis.reason,'diaryFull');
+  assert.equal(analysis.mode,'off');
+  assert.equal(analysis.last.complete,true);
+  assert.equal(visits.length,h.count.paid*h.e.visits.length);
+  assert.ok(page().length>=330000 && page().length<370000);
+  const queued=h.queue.length;
+  await h.start();
+  await h.motion(eight+56*minute);
+  assert.equal(h.queue.length,queued);
+  assert.equal((await h.view()).analysis.reason,'diaryFull');
+});
+
+test('a capacity rejection cannot spend another attempt after an owner lowers the limit',async t=>{
+  const h=await pilot(t);
+  await h.start();
+  h.e.modelResponses=[limited()];
+  h.e.waiting=async()=>assert.equal(await h.limits({daily:1,weekWarnUSD:3,warnUSD:10,cutoffUSD:20}),200);
+  await h.run(await h.motion());
+  const {analysis}=await h.view();
+  assert.equal(analysis.last.code,'daily');
+  assert.equal(analysis.attempts,1);
+  assert.equal(analysis.used,1000000);
+  assert.equal(h.count.paid,1);
+  assert.equal(h.count.deletes,1);
+});
 
 test('signed motion offers no media checks and stale clients cannot request one',async t=>{
   const h=await pilot(t);
@@ -700,11 +877,11 @@ test('private events use the same paid request and encrypted day, with no cat vi
   assert.deepEqual(yesterday.body.otherEvents,[]);
 });
 
-test('members never receive other events or mixed scene text, even via schedule updates',async t=>{
+test('mixed scenes share full cat descriptions while other events stay owner-only, including on schedule edits',async t=>{
   const h=await pilot(t);
   await h.start();
   h.e.otherEvent={type:'HUMAN',summary:'A person crossed the kitchen.'};
-  h.e.visits=[{activity:'DRINKING',from:1,to:6,station:'water',summary:'She drank as a person crossed the kitchen.',
+  h.e.visits=[{activity:'DRINKING',from:1,to:6,station:'water',summary:'She lapped water, paused and lifted her head twice.',
     intakeSeconds:[],clearIntake:false,headDown:[],sound:'none',soundSeconds:[]}];
   await h.run(await h.motion());
   const owner=await h.view();
@@ -713,6 +890,7 @@ test('members never receive other events or mixed scene text, even via schedule 
   assert.equal(owner.analysis.last.count,1);
   assert.doesNotMatch(JSON.stringify(owner.analysis.last),/person|kitchen/);
   assert.equal(owner.visits.length,1);
+  assert.equal(owner.visits[0].summary,h.e.visits[0].summary);
   assert.equal((await h.post('household',h.cookie,share)).status,200);
   h.e.claims=second;
   const cookie=await h.login();
@@ -724,6 +902,7 @@ test('members never receive other events or mixed scene text, even via schedule 
   for(const view of [member,forged.body,edit.body]) {
     assert.equal(view.access,'member');
     assert.equal(view.visits[0].activity,'DRINKING');
+    assert.deepEqual(view.visits,owner.visits);
     assert.equal(view.analysis,undefined);
     assert.doesNotMatch(JSON.stringify(view),/otherEvent|eventType|mixed|HUMAN|person|kitchen/);
   }
@@ -1175,7 +1354,7 @@ test('failures stay on the selected day through a successful non-meal, the deadl
   const member=await h.diary(await h.login());
   assert.equal(member.meals[0].gap,true);
   assert.equal(member.analysis,undefined);
-  assert.doesNotMatch(JSON.stringify(member),/failedChecks|incomplete|duration|31-day/);
+  assert.doesNotMatch(JSON.stringify(member),/failedChecks|incomplete|duration|30-day|weekWarning/);
   h.e.now=eight+60*minute;
   const due=await h.view();
   assert.equal(due.meals[0].alert,false);

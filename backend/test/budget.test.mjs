@@ -1,12 +1,71 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {balance,reserveAttempt,estimate,reserve,ceiling,warning} from '../budget.mjs';
+import {balance,billingDay,reserveAttempt,estimate,reserve,ceiling,warning,defaultLimits,validateLimits} from '../budget.mjs';
 import {analysisJobs} from '../analysis-jobs.mjs';
 import {hash} from '../auth.mjs';
 import {blank} from '../diary.mjs';
 import {jobID} from '../../aws/analysis.mjs';
 
 const now=Date.parse('2027-01-28T23:59:00-08:00');
+test('AI settings use whole numbers, bounded daily attempts and the original spending ceiling',()=>{
+  assert.deepEqual(validateLimits(defaultLimits),{daily:15,weekWarnUSD:12,warnUSD:50,cutoffUSD:80});
+  for(const change of [{daily:0},{daily:1.5},{daily:61},{daily:'15'},{cutoffUSD:null},{cutoffUSD:81},
+    {weekWarnUSD:0},{weekWarnUSD:80},{weekWarnUSD:1.5},{weekWarnUSD:'12'},
+    {warnUSD:0},{warnUSD:80},{cutoffUSD:20},{warnUSD:2.5},{mode:'auto'},{reserve:0}])
+    assert.throws(()=>validateLimits({...defaultLimits,...change}),{status:422});
+  for(const bad of [null,[],{},true,undefined,{daily:15,warnUSD:50,cutoffUSD:80}])
+    assert.throws(()=>validateLimits(bad),{status:422});
+});
+
+test('daily, seven-day and 30-day totals include holds and roll independently of edited limits',()=>{
+  const day=86400000;
+  const charges=[30*day,30*day-1,7*day,7*day-1,day,0].map((age,i)=>({
+    at:now-age,day:billingDay(now-age),cost:i===5?reserve:100000
+  }));
+  const limits=validateLimits({daily:1,weekWarnUSD:1,warnUSD:1,cutoffUSD:2});
+  assert.deepEqual(balance(charges,now,limits),{used:1400000,monthAttempts:5,weekUsed:1200000,weekAttempts:3,
+    attempts:1,todayUsed:reserve,weekWarning:true,warning:true,blocked:'budget'});
+  assert.equal(balance(charges,now,{...limits,cutoffUSD:3}).blocked,'daily');
+  const after=balance(charges,now+60000,{...limits,cutoffUSD:3});
+  assert.equal(after.blocked,null);
+  assert.equal(after.todayUsed,0);
+  assert.equal(after.attempts,0);
+  assert.equal(after.weekAttempts,2);
+  assert.equal(after.monthAttempts,4);
+  assert.equal(after.used,1300000);
+  assert.equal(reserveAttempt({charges,limits},now),false);
+});
+
+test('warnings start at their exact dollar amounts and clear independently as charges age out',()=>{
+  const day=86400000;
+  const charges=[{at:now-8*day,cost:38*reserve},{at:now,cost:12*reserve-1}];
+  const flags=at=>{
+    const {weekWarning,warning,blocked}=balance(charges,at);
+    return [weekWarning,warning,blocked];
+  };
+  assert.deepEqual(flags(now),[false,false,null]);
+  charges[1].cost++;
+  assert.deepEqual(flags(now),[true,true,null]);
+  assert.deepEqual(flags(now+7*day-1),[true,true,null]);
+  assert.deepEqual(flags(now+7*day),[false,true,null]);
+  assert.deepEqual(flags(now+22*day),[false,false,null]);
+  assert.equal(balance(charges,now+30*day).used,0);
+});
+
+test('older mixed visits retain full descriptions for members without sharing the private event list',async()=>{
+  const diary=blank(),day='2027-01-28';
+  const visit={mixed:true,summary:'The cat sniffed the bowl, then walked away.',activity:'INVESTIGATING'};
+  const page={visits:[visit],otherEvents:[{type:'OBJECT',summary:'A toy fell.'}],gaps:[]};
+  const jobs=analysisJobs({home:{read:()=>({diary}),getGrant:()=>null},clock:()=>now,
+    read:async key=>key==='DIARY#'+day?structuredClone(page):undefined,
+    write:()=>assert.fail('No migration write needed')});
+  const member=await jobs.display(diary,day,false),owner=await jobs.display(diary,day,true);
+  assert.deepEqual(owner.page.visits,member.page.visits);
+  assert.equal(member.page.visits[0].summary,visit.summary);
+  assert.deepEqual(owner.otherEvents,page.otherEvents);
+  assert.equal(member.otherEvents,undefined);
+  assert.equal(member.analysis,undefined);
+});
 test('rolling limit holds the last dollar, includes pending spend and does not reset on a renewal date',()=>{
   const state={charges:[{at:now,cost:warning-1}]};
   assert.equal(balance(state.charges,now).warning,false);
@@ -16,10 +75,11 @@ test('rolling limit holds the last dollar, includes pending spend and does not r
   assert.equal(reserveAttempt(state,now),true);
   assert.equal(balance(state.charges,now).blocked,'budget');
   assert.equal(reserveAttempt(state,now+60000),false);
-  assert.equal(reserveAttempt(state,now+31*86400000),true);
+  assert.equal(reserveAttempt(state,now+30*86400000-1),false);
+  assert.equal(reserveAttempt(state,now+30*86400000),true);
   assert.equal(state.charges.length,1);
   state.charges[0].cost=ceiling-reserve+1;
-  assert.equal(reserveAttempt(state,now+31*86400000),false);
+  assert.equal(reserveAttempt(state,now+30*86400000),false);
 });
 test('15 attempts per Pacific day and only one active attempt',()=>{
   const state={charges:[]};
@@ -98,11 +158,11 @@ test('a blocked motion remains a failed check for its own date after the spendin
   assert.equal(before.analysis.attempts,0);
   assert.deepEqual(records.get('ANALYSIS#STATE').charges,charges);
   assert.equal(before.analysis.failedChecks.length,1);
-  time+=31*86400000;
+  time+=30*86400000;
   const after=await jobs().display(diary,day,true);
   assert.equal(after.analysis.blocked,null);
   assert.deepEqual(after.analysis.failedChecks,before.analysis.failedChecks);
-  assert.deepEqual((await jobs().display(diary,'2027-01-31',true)).analysis.failedChecks,[]);
+  assert.deepEqual((await jobs().display(diary,'2027-01-30',true)).analysis.failedChecks,[]);
 });
 test('standard and long context rates, cache writes, conservative rounding and invalid usage',()=>{
   assert.equal(estimate({input:9165,output:627,cached:0,cacheWrite:0}),98400);

@@ -3,7 +3,7 @@
 import {randomUUID} from 'node:crypto';
 import {hash,requireThat} from './auth.mjs';
 import {observations,otherEvent} from './analysis.mjs';
-import {balance,billingDay,estimate,reserve,reserveAttempt} from './budget.mjs';
+import {balance,billingDay,defaultLimits,estimate,reserve,reserveAttempt,validateLimits} from './budget.mjs';
 import {activeMeal,mealPlan,windows} from './monitoring.mjs';
 import {resolveRecording} from './recording.mjs';
 import {downloadTarget,timingToleranceMs} from './ring-download.mjs';
@@ -19,15 +19,9 @@ const temporaryRejections=['rateLimit','overloaded'];
 const authFailures=['authTimeout','authUnavailable'];
 const pauseFailures=['credentials','quota',...authFailures,...temporaryRejections];
 const deviceBase='https://api.amazonvision.com/v1/devices/';
-
-// A mixed scene can leak background details even in a model's cat summary.
-// Give members only the verified cat activity for those visits.
-const catOnly={
-  EATING_DRY:'She ate at the dry food dispenser.',DRINKING:'She drank from the water bowl.',
-  INVESTIGATING:'She checked the feeding area.',SNIFFING:'She sniffed around the feeding area.',
-  LICKING_EMPTY_BOWL:'She licked an empty bowl.',WAITING_FOR_FOOD:'She waited near the bowls.',
-  PASSING_BY:'She walked past the feeding area.',OTHER:'She visited the feeding area.'
-};
+// Leave room below the encrypted store's 370 KB guard for the one active
+// result (at most 15 KB of visits plus one event) and pending check updates.
+const diaryFull=page=>Buffer.byteLength(JSON.stringify(page))>=330000;
 
 function camera(diary,grant) {
   const link=diary.link;
@@ -104,6 +98,7 @@ function review(job,output) {
 export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch}) {
   let state;
   const save=()=>write(ledgerKey,state);
+  const allowance=()=>balance(state.charges,clock(),state.limits);
   const getDay=async day=>{
     checkDay(day);
     return await read('DIARY#'+day)??{visits:[],gaps:[]};
@@ -162,13 +157,22 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     const available=camera(diary,home.getGrant());
     const {mode,version,reason,last,active}=state;
     return {mode,version,reason,last,busy:Boolean(active),ready:Boolean(available),
-      paused:Boolean(mode==='off' && available && available===state.camera),...balance(state.charges,clock())};
+      paused:Boolean(mode==='off' && available && available===state.camera),
+      limits:state.limits??defaultLimits,...allowance()};
   }
   async function control(command) {
     const {diary,revision}=home.read();
     await load(diary);
-    const {mode,version,revision:expected}=command??{};
-    requireThat(['off','auto'].includes(mode),422);
+    const {action,mode,version,revision:expected}=command??{};
+    if(action==='limits') {
+      requireThat(!Object.hasOwn(command,'mode') && Object.keys(command).length===4,422);
+      requireThat(version===state.version && revision===expected,409,'Refresh to review the latest AI settings.');
+      state.limits=validateLimits(command.limits);
+      state.version=randomUUID();
+      save();
+      return {ok:true};
+    }
+    requireThat(action===undefined && command?.limits===undefined && ['off','auto'].includes(mode),422);
     if(mode==='off') await pause(state.reason);
     else {
       const s=status(diary);
@@ -184,7 +188,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
   async function display(diary,day,owner,previous) {
     await load(diary);
     const page=await getDay(day);
-    const automatic=state.mode==='auto' && !balance(state.charges,clock()).blocked;
+    const automatic=state.mode==='auto' && !allowance().blocked;
     const since=()=>stamp(Math.max(Date.parse(diary.trackingSince),state.since));
     if(previous && state.mode!=='off') {
       // Keep coverage and queued work for unchanged meals. A shared timing
@@ -208,7 +212,8 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
         save();
       }
     }
-    const visits=owner?page.visits:page.visits.map(v=>v.mixed?{...v,summary:catOnly[v.activity]}:v);
+    // Both roles share the same cat descriptions, including older mixed visits.
+    // snapshot() projects only the public visit fields. Other events stay separate.
     const analysis=owner?status(diary):undefined;
     if(owner) {
       const now=clock();
@@ -226,7 +231,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
         return {at:g.start,meal:meal?.id,code:g.code??(g.pendingUntil?'unfinished':'unknown')};
       });
     }
-    return {page:{visits,gaps:page.gaps},analysis,
+    return {page:{visits:page.visits,gaps:page.gaps},analysis,
       otherEvents:owner?page.otherEvents??[]:undefined,monitoring:state.mode,
       priorCoverage:automatic && state.watched?.day===day ? state.watched.ranges : [],
       since:automatic?since():null};
@@ -243,13 +248,14 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     if(!job) {
       const page=await getDay(scope.day);
       state.pending=state.pending.filter(j=>j.expires>clock());
-      const blocked=balance(state.charges,clock()).blocked;
+      const blocked=allowance().blocked;
       const skipped=blocked || (clock()-receipt.at>2*minute?'expired':state.pending.length>=30?'busy':null);
       job={...scope,id:randomUUID(),receipt:receipt.id,motionAt:receipt.at,expires:receipt.at+5*minute,polls:0};
       const gap={id:job.id,start:stamp(receipt.at),end:stamp(scope.end),watchers:[scope.meal],source:scope.source};
       if(!skipped) gap.pendingUntil=job.expires+7*minute;
-      if(page.gaps.length>=100) {
-        await pause('interrupted');
+      const full=diaryFull(page);
+      if(full || page.gaps.length>=100) {
+        await pause(full?'diaryFull':'interrupted');
         save();
         return;
       }
@@ -299,7 +305,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     if(!authorized(job)) return fail(job,'cancelled');
     if(job.expires<=clock()) return fail(job,'expired');
     if(state.active) return state.active.id===id?stop:wait;
-    const blocked=balance(state.charges,clock()).blocked;
+    const blocked=allowance().blocked;
     if(blocked) return fail(job,blocked);
     if(++job.polls>7) return fail(job,'unavailable');
     save();
@@ -333,7 +339,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       if(!target) return wait;
       if(!authorized(job)) return fail(job,'cancelled');
       if(job.expires<=clock()) return fail(job,'expired');
-      if(!reserveAttempt(state,clock())) return fail(job,balance(state.charges,clock()).blocked||'busy');
+      if(!reserveAttempt(state,clock())) return fail(job,allowance().blocked||'busy');
       state.seen.push({key,until:clock()+7*dayMs});
     } catch {return fail(job,'camera','camera')}
     const {at,limit,bounds}=info;
@@ -373,15 +379,16 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       // Never feed a private event into the cat diary or meal evaluator.
       if(event) {
         (page.otherEvents??=[]).push({at:stamp(job.motionAt??job.start),complete:true,...event});
-        for(const row of rows) row.mixed=true;
       }
       page.visits.push(...rows);
       write('DIARY#'+job.day,page);
+      // Stop already queued work as soon as the last result fills this day.
+      if(diaryFull(page)) reason='diaryFull';
       state.last={at:clock(),cost,count:rows.length,complete:true,...(retryHold?{retryHold:true}:{}),
         ...(event?{eventType:event.type}:{})};
       state.failures=0;
     }
-    if(reason || balance(state.charges,clock()).blocked==='budget') await pause(reason);
+    if(reason || allowance().blocked==='budget') await pause(reason);
     save();
     return stop;
   }
@@ -406,35 +413,35 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       if(job.retry || typeof phase!=='string' || !Object.hasOwn(retryStages,phase) || retryStages[phase]!==job.stage ||
         !(temporaryRejections.includes(code) || (phase==='auth' && authFailures.includes(code))) ||
         job.expires<=now) return stop;
-      const model=phase==='model';
-      const blocked=balance(model?state.charges:state.charges.slice(0,-1),now).blocked;
-      if(blocked) {
-        job.failure=blocked;
-        save();
-        return stop;
-      }
-      if(model) {
+      if(!withinLimits(job,now,phase==='model')) return stop;
+      if(phase==='model') {
         if(!reserveAttempt(state,now,job)) return stop;
       } else job.retry=phase;
     } else if(step==='upload' && job.stage==='reserved') {
       if(!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || length<=0 || length>150000 ||
         Math.abs(start-job.at)>timingToleranceMs || Math.abs(length-job.durationMs)>timingToleranceMs ||
         start<job.bounds.opens || start+length>job.bounds.monitoringEnds) return stop;
+      if(!withinLimits(job)) return stop;
       Object.assign(job,{start,length,stage:'uploading'});
     } else if(step==='start' && job.stage==='uploading') {
       // A lost acknowledgement never permits resending this transition.
       const now=clock();
-      const blocked=balance(state.charges.slice(0,-1),now).blocked;
-      if(blocked) {
-        job.failure=blocked;
-        save();
-        return stop;
-      }
+      if(!withinLimits(job,now)) return stop;
       Object.assign(state.charges.at(-1),{at:now,day:billingDay(now)});
       job.stage='started';
     } else return stop;
     save();
     return {action:'proceed'};
+  }
+  // A request can use its own reservation. A second model submission
+  // needs room for another dollar and another attempt.
+  function withinLimits(job,now=clock(),newAttempt=false) {
+    const charges=newAttempt?state.charges:state.charges.slice(0,-1);
+    const {blocked}=balance(charges,now,state.limits);
+    if(!blocked) return true;
+    job.failure=blocked;
+    save();
+    return false;
   }
   return {admit,control,display,broker};
 }

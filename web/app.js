@@ -169,7 +169,8 @@ function mealNotices() {
     warnings.push('The clock change skipped '+new Intl.ListFormat('en-US').format(state.skippedMeals.map(m=>m.name))+'.');
   if(a?.reason) warnings.push('Meal watch paused for review');
   if(a?.blocked) warnings.push(a.blocked==='daily'?'Daily limit reached':'Spending limit reached');
-  if(a?.warning && a.blocked!=='budget') warnings.push('$50 spending warning');
+  const spending=spendingWarnings(a);
+  warnings.push(...spending);
   // The server deliberately omits the camera selection for members.
   const missingCamera=today && state.access!=='member' && !state.selectedCamera;
   if(missingCamera && !a?.reason) warnings.push('No Ring camera selected');
@@ -178,7 +179,7 @@ function mealNotices() {
     const body=icon('circle-alert',22)+'<span><b>'+safe(warnings[0])+'</b>'+
       warnings.slice(1).map(message=>'<small>'+safe(message)+'</small>').join('')+'</span>';
     let action;
-    if(a?.reason || a?.blocked || a?.warning) action='analysis';
+    if(a?.reason || a?.blocked || spending.length) action='analysis';
     else if(missingCamera) action='camera';
     warning=action?button(action,body+icon('chevron-right',17),'notice gap'):'<div class="notice gap">'+body+'</div>';
   }
@@ -341,12 +342,59 @@ function cameraPicker() {
     (state.selectedCamera?'':'checked')+'>'+icon('cloud-off')+'None</label>'+submit('Save selection')+'</form>'+manage);
 }
 const usd=amount=>'$'+(amount/1e6).toFixed(2);
+function spendingWarnings(a) {
+  if(!a || a.blocked==='budget') return [];
+  const messages=[];
+  if(a.weekWarning) messages.push('7-day spending warning · $'+(a.limits?.weekWarnUSD??12));
+  if(a.warning) messages.push('30-day spending warning · $'+(a.limits?.warnUSD??50));
+  return messages;
+}
 function analysisLabel() {
   const a=state.access==='owner' && state.analysis;
   if(a?.reason) return 'Meal watch paused for review';
   if(a?.blocked) return 'Meal watch limit reached';
   if(a?.paused) return 'Meal watch paused';
-  return state.monitoring==='auto'?'Meal watch on':'Meal watch off';
+  return (a?.mode??state.monitoring)==='auto'?'Meal watch on':'Meal watch off';
+}
+const canStart=a=>a.mode==='off' && a.ready && !a.busy && !a.blocked;
+function watchSettings() {
+  const a=state.analysis;
+  if(state.access!=='owner' || !a) return '';
+  const on=a.mode==='auto';
+  const hint=!a.ready?'Choose Tuanz Cam first':a.blocked?'Limit reached · See AI settings':
+    !on && a.busy?'Finishing the current check':a.reason?'Paused · Review AI settings':
+    'Sends video and audio to OpenAI';
+  const toggle=button(on?'mode:off':'mode:auto','<span aria-hidden="true"></span>','watch-switch',
+    'role="switch" aria-label="Meal watch" aria-describedby="watch-hint" aria-checked="'+on+'" '+
+    (!on && !canStart(a)?'disabled':''));
+  const spending=spendingWarnings(a);
+  const usage=a.blocked==='budget'?'30-day cutoff reached':spending.length>1?'7-day and 30-day spending warnings':
+    spending[0]??'Astra · Usage and limits';
+  return '<div class="setting watch-row">'+icon('clock-3',23)+'<span><b>Meal watch</b>'+
+    '<small id="watch-hint">'+hint+'</small></span>'+toggle+'</div>'+
+    setting('analysis','notebook-pen','AI settings',usage);
+}
+function usageSummary(a) {
+  const row=(period,attempts,amount)=>'<tr><th scope="row">'+period+'</th><td>'+safe(attempts)+'</td><td>'+safe(amount)+'</td></tr>';
+  const amount=value=>value==null?'—':usd(value);
+  return '<div class="analysis-summary"><div class="analysis-model"><b>GPT-6.3 Astra</b><small>'+analysisLabel()+'</small></div>'+
+    '<table class="usage"><thead><tr><th>Period</th><th>Attempts</th><th>Est. cost</th></tr></thead><tbody>'+
+    row('Today',a.attempts+' / '+(a.limits?.daily??15),amount(a.todayUsed))+
+    row('Last 7 days',a.weekAttempts??'—',amount(a.weekUsed))+
+    row('Last 30 days',a.monthAttempts??'—',amount(a.used)+' / $'+(a.limits?.cutoffUSD??80))+
+    '</tbody></table></div>';
+}
+function limitEditor(limits) {
+  if(!limits) return '';
+  const field=(name,title,min,max)=>'<label class="limit-field"><span>'+title+'</span>'+
+    '<input name="'+name+'" type="number" inputmode="numeric" min="'+min+'" max="'+max+
+    '" step="1" required value="'+safe(limits[name])+'"'+(name==='daily'?'':' aria-describedby="limit-error"')+'></label>';
+  return '<form data-form="limits" aria-labelledby="limits-title"><h3 id="limits-title">Edit limits</h3>'+
+    field('daily','Attempts per day',1,60)+field('weekWarnUSD','7-day warning ($)',1,79)+
+    field('warnUSD','30-day warning ($)',1,79)+field('cutoffUSD','30-day cutoff ($)',2,80)+
+    '<small role="alert" id="limit-error"></small>'+
+    '<small>Warnings don’t pause Meal watch. Set 1–60 attempts per Pacific day and a rolling 30-day cutoff of $2–$80. Changes keep past usage.</small>'+
+    submit('Save limits')+'</form>';
 }
 function analysisPanel() {
   const a=state.analysis;
@@ -364,7 +412,8 @@ function analysisPanel() {
     uncertain:'A request may have been charged. The estimate keeps $1 per unconfirmed request. Check API usage.',
     cleanup:'Temporary file deletion is unconfirmed. Check OpenAI files and usage.',
     overspend:'The last request cost more than its $1 reservation. Review pricing and usage.',
-    interrupted:'Meal watch was interrupted. Review Ring and API usage before trying again.'
+    interrupted:'Meal watch was interrupted. Review Ring and API usage before trying again.',
+    diaryFull:'The daily diary reached its storage limit. Saved entries are intact. Resume Meal watch on a new day.'
   };
   const last=a.last;
   const checks=failedChecks();
@@ -376,24 +425,14 @@ function analysisPanel() {
         safe(last.count)+(last.count===1?' cat visit':' cat visits')+(event?' · '+event:''))+
       ' · '+(last.cost===null?'Cost unknown':usd(last.cost))+
       (last.retryHold?' · Includes a $1 hold for the first request':'')+'</small>':'';
-  const active=a.mode!=='off';
   const attention=[reasons[a.reason],a.blocked==='daily'?'The daily limit resets at midnight Pacific.':
-    a.blocked?'There is less than $1 of budget left for another request.':''].filter(Boolean).join(' ');
-  const actions=!a.ready?'<p>Choose Tuanz Cam under Settings → Ring camera first.</p>':active || a.blocked || a.busy?'':
-    button('mode:auto',a.paused || a.reason?'Resume automatic meal watch':'Turn on automatic meal watch','primary wide');
-  modal('Meal watch','<div class="analysis-summary"><b>'+analysisLabel()+'</b>'+
-    '<div class="usage"><span>31-day estimate<strong>'+usd(a.used)+' / $80</strong></span>'+
-    '<span>Attempts today<strong>'+safe(a.attempts)+' / 15</strong></span></div></div>'+
-    (a.warning?'<p role="alert">$50 spending warning</p>':'')+
+    a.blocked?'Less than $1 remains in the rolling 30-day budget.':''].filter(Boolean).join(' ');
+  modal('AI settings',usageSummary(a)+
+    spendingWarnings(a).map(message=>'<p role="alert">'+safe(message)+'</p>').join('')+
     (attention?'<p role="alert">'+attention+'</p>':'')+
-    (active?button('mode:off','Pause meal watch','primary wide'):'')+
+    (!a.ready?'<p>Choose Tuanz Cam under Settings → Ring camera first.</p>':'')+
     (a.busy?'<p>A recording is in progress. Pausing stops new requests. A request already sent may still be charged.</p>':'')+
-    '<div class="analysis-info">'+(a.ready?'<b>Tuanz Cam</b> · ':'')+
-    (state.meals.length?new Intl.ListFormat('en-US').format(state.meals.map(windowLabel)):'No monitoring windows on this date')+
-    '<small>'+safe(state.timeZone)+'</small>'+
-    '<p>Each check can send up to 150 seconds of video and audio to OpenAI. Longer recordings fail before upload. Audio can include conversations. Telltail requests deletion and keeps a text diary.</p>'+
-    '<p>The $80 cutoff is an estimate. Actual charges may differ.</p></div>'+
-    actions+
+    limitEditor(a.limits)+
     result+
     checkHistory('Failed checks',checks.filter(f=>!skipped(f)))+
     checkHistory('Skipped checks',checks.filter(skipped))+
@@ -402,23 +441,32 @@ function analysisPanel() {
     (rule?'<p>It also counts if she spends at least <b>'+safe(rule.seconds)+' seconds</b> total with her head down in the tray within any <b>'+
       safe(rule.windowSeconds)+' seconds</b> of one visit. She can look up between dips. Pauses and drinking don’t count.</p>':'')+
     '</details>'+
-    '<details class="analysis-info"><summary>Limits and privacy</summary>'+
-    '<p>Telltail reserves $1 per model request, warns at $50 and allows 15 attempts per Pacific day. The $80 cutoff applies to Telltail’s 31-day estimate.</p>'+
-    '<p>One retry is allowed for a temporary sign-in failure or an explicit rate or capacity rejection. A second model request counts toward both limits. Resuming only checks new motion.</p>'+
-    '<p>Household members can edit the meal plan. Other events, including people and moving objects, are private to your account.</p></details>');
+    '<details class="analysis-info"><summary>Costs and privacy</summary>'+
+    '<p>Telltail reserves $1 per model request. Estimates include outstanding reservations. Actual OpenAI charges may differ.</p>'+
+    '<p>One retry is allowed for a temporary sign-in failure or an explicit rate or capacity rejection. A second model request counts toward both limits.</p>'+
+    '<p>'+(a.ready?'<b>Tuanz Cam</b> · ':'')+
+    (state.meals.length?new Intl.ListFormat('en-US').format(state.meals.map(windowLabel)):'No monitoring windows on this date')+
+    '<small>'+safe(state.timeZone)+'</small></p>'+
+    '<p>Only new motion during monitoring can send up to 150 seconds of video and audio to OpenAI. Longer recordings fail before upload. Audio can include conversations. Telltail requests deletion and keeps a text diary.</p>'+
+    '<p>Household members see full descriptions of cat visits and can edit the meal plan. Only you see Other events.</p></details>');
 }
-async function changeAnalysis(mode) {
-  if(pending || state.access!=='owner' || !state.analysis || !['off','auto'].includes(mode)) return;
+async function changeAnalysis({mode,limits}) {
+  const a=state?.analysis;
+  if(pending || !a || state.access!=='owner') return;
+  if(limits && !a.limits) return;
+  if(!limits && !(mode==='auto' && canStart(a) || mode==='off' && a.mode==='auto')) return;
   pending=true;
-  const id=turn;
+  const id=turn,day=state.day;
   try {
-    await api.analysis(mode,state.analysis.version,state.revision);
-    const result=await api.read(state.day);
+    if(limits) await api.limits(limits,a.version,state.revision);
+    else await api.analysis(mode,a.version,state.revision);
+    if(id!==turn) return;
+    const result=await api.read(day);
     if(id!==turn) return;
     state=result;
     sheet.close();
     draw();
-    notify(analysisLabel());
+    notify(limits?'Limits saved':analysisLabel());
     broadcast?.postMessage('update');
   } finally {pending=false}
 }
@@ -452,7 +500,7 @@ function settings() {
     setting('preferences','sliders-horizontal','Meal plan',
       'Monitor\u00a0'+shortPeriod(state.schedule.monitoring)+' · Grace\u00a0'+shortPeriod(state.schedule.grace))+
     cameraSetting()+
-    (state.access==='owner' && state.analysis?setting('analysis','notebook-pen',analysisLabel(),state.analysis.warning?'$50 spending warning':'Usage and limits'):'')+
+    watchSettings()+
     (state.access==='owner'?setting('household','user-round','Household','Share this diary with one person'):'')+
     setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section>'+
     (localOnly?'':'<p class="build-info" id="build-info"></p>');
@@ -481,7 +529,7 @@ async function household(command) {
   try {
     const {member}=await api.household(command);
     if(id!==turn || (command && !sheet.open)) return;
-    const details='<p>One other person can read cat visits and edit meal times, monitoring and grace periods. Other events stay private. Only you can manage Ring and sharing.</p>';
+    const details='<p>One other person can read full cat visit descriptions and edit meal times, monitoring and grace periods. Other events stay private. Only you can manage Ring, AI settings and sharing.</p>';
     const prompt=member?
       '<p class="shared-address">Shared with <b>'+safe(member.email)+'</b></p>'+
       button('stopSharing:'+member.id,'Stop sharing','secondary wide'):
@@ -495,7 +543,7 @@ async function household(command) {
 function reviewSharing({email,id}) {
   modal(id?'Stop sharing?':'Share this diary?',
     '<p><b>'+safe(email)+'</b> '+(id?'will lose access on all devices. The diary and Ring connection will stay in place.':
-      'will be able to read cat visits and change the meal plan. Other events stay private. You can remove access here anytime.')+'</p>'+
+      'will be able to read full cat visit descriptions and change the meal plan. Other events stay private. You can remove access here anytime.')+'</p>'+
     '<form data-form="household"><input type="hidden" name="'+(id?'id':'email')+'" value="'+safe(id||email)+'">'+
     submit(id?'Remove access':'Share diary')+'</form>'+button('household','Cancel','secondary wide'));
 }
@@ -771,7 +819,7 @@ async function act(action) {
     case 'calendar': return modal('Choose a day','<form data-form="calendar">'+dayInput(state.day)+submit('View day')+'</form>'+
       button('today','Go to today','text-btn'));
     case 'analysis':return analysisPanel();
-    case 'mode':return changeAnalysis(arg);
+    case 'mode':return changeAnalysis({mode:arg});
     case 'household':return household();
     case 'stopSharing':return reviewSharing({id:arg,email:sheet.querySelector('.shared-address b').textContent});
     case 'preferences': return preferences();
@@ -802,6 +850,14 @@ sheet.addEventListener('toggle',({target})=>{
   if(target.open && target.matches('details.analysis-info')) target.scrollIntoView({block:'nearest'});
 },true);
 sheet.addEventListener('close',()=>{ if(!sheet.open) sheet.replaceChildren() });
+sheet.addEventListener('input',e=>{
+  const form=e.target.form;
+  if(form?.dataset.form==='limits') {
+    form.querySelector('#limit-error').textContent='';
+    form.elements.weekWarnUSD.removeAttribute('aria-invalid');
+    form.elements.warnUSD.removeAttribute('aria-invalid');
+  }
+});
 sheet.addEventListener('submit',e=>{
   e.preventDefault();
   if(pending) return;
@@ -809,6 +865,20 @@ sheet.addEventListener('submit',e=>{
   const data=Object.fromEntries(new FormData(form));
   let command;
   switch(action) {
+    case 'limits': {
+      const limits={daily:Number(data.daily),weekWarnUSD:Number(data.weekWarnUSD),
+        warnUSD:Number(data.warnUSD),cutoffUSD:Number(data.cutoffUSD)};
+      const invalid=['weekWarnUSD','warnUSD'].find(name=>limits[name]>=limits.cutoffUSD);
+      if(invalid) {
+        const warning=form.elements[invalid];
+        const period=invalid==='weekWarnUSD'?'7-day':'30-day';
+        form.querySelector('#limit-error').textContent='Keep the '+period+' warning below the 30-day cutoff.';
+        warning.setAttribute('aria-invalid','true');
+        warning.focus();
+        return;
+      }
+      return changeAnalysis({limits}).catch(failure);
+    }
     case 'share':return reviewSharing({email:data.email.trim().toLowerCase()});
     case 'household':
       household(data.id?{action:'remove',id:data.id}:{action:'share',email:data.email}).catch(failure);
