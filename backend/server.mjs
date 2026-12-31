@@ -14,11 +14,15 @@ const assets = new Map([
   ['/','text/html'], ['/app.js','text/javascript'], ['/client.js','text/javascript'],
   ['/styles.css','text/css'], ['/sw.js','text/javascript'], ['/manifest.webmanifest','application/manifest+json'],
   ['/assets/icons.svg','image/svg+xml'],
+  ['/assets/meal-icons.png','image/png'],
   ['/assets/ring.jpg','image/jpeg'],
   ...['portrait','wordmark','paper','mealtime','journal'].map(name => ['/assets/'+name+'.webp','image/webp']),
   ...[180,192,512].map(size => ['/assets/icon-'+size+'.png','image/png'])
 ]);
 export const isPublicAsset=path=>assets.has(path);
+// A plan can contain one named serving per minute. Only schedule writes need
+// the larger envelope. All other JSON requests keep their original ceiling.
+export const diaryWriteBytes=256*1024;
 function cookies(req) {
   return Object.fromEntries((req.headers.cookie || '').split(/; */).map(v => v.split('=')));
 }
@@ -33,8 +37,8 @@ async function readBody(req,type,limit=8192) {
   }
   return Buffer.concat(chunks);
 }
-async function payload(req) {
-  const raw=await readBody(req,'application/json');
+async function payload(req,limit) {
+  const raw=await readBody(req,'application/json',limit);
   try {return JSON.parse(raw)} catch {throw new RequestError(400,'Invalid JSON.')}
 }
 
@@ -177,10 +181,11 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         return send(200,{ok:true});
       }
       requireThat(path==='/api/v1/diary',404,'Page not found.');
-      const body = post ? await payload(req) : undefined;
+      const body = post ? await payload(req,diaryWriteBytes) : undefined;
       const {diary,revision} = home ? home.read() : diaries.read(user);
-      const previous=jobs && post && {timeZone:diary.timeZone,schedule:diary.schedule};
       const now = clock();
+      const savingPlan=post && ['preferences','schedule'].includes(body?.command?.action);
+      const previous=jobs && savingPlan && {timeZone:diary.timeZone,schedule:diary.schedule,at:now};
       if (post) {
         requireThat(principal(sid)===user,401);
         const cmd=body?.command;
@@ -188,18 +193,25 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         requireThat(body?.revision===revision,409,'The diary changed. Refresh before saving.');
         change(diary,member ? {action:'preferences',name:diary.name,timeZone:diary.timeZone,schedule:cmd.schedule} : cmd,now);
       }
+      // A plan save evaluates only today in the newly saved home time zone.
+      // Historical pages are fetched separately on explicit diary reads.
+      const requestedDay=savingPlan ? null : query.get('day');
       const display=ring ? {...diary,trackingSince:null,watchers:[]} : diary;
       let analysisView;
       if(jobs) {
-        const day=query.get('day') || localDay(now,diary.timeZone);
+        const today=localDay(now,diary.timeZone);
+        const day=requestedDay || today;
         checkDay(day);
-        requireThat(day<=localDay(now,diary.timeZone));
+        requireThat(day<=today);
         analysisView=await jobs.display(diary,day,user==='owner',previous);
         display.trackingSince=analysisView.since;
-        display.visits=[...diary.visits,...analysisView.page.visits];
-        display.gaps=[...diary.gaps,...analysisView.page.gaps];
+        display.mealCoverage=analysisView.priorCoverage;
+        // Older household records can still have inline observations.
+        const onDay=row=>localDay(Date.parse(row.start),diary.timeZone)===day;
+        display.visits=[...diary.visits.filter(onDay),...analysisView.page.visits];
+        display.gaps=[...diary.gaps.filter(onDay),...analysisView.page.gaps];
       }
-      const view = snapshot(display,revision+(post?1:0),query.get('day'),now,demo);
+      const view = snapshot(display,revision+(post?1:0),requestedDay,now,demo);
       if(analysisView) {
         view.monitoring=analysisView.monitoring;
         if(user==='owner') {

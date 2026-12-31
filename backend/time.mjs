@@ -18,7 +18,7 @@ export function checkDay(day) {
     Number.isFinite(Date.parse(day)) && iso(Date.parse(day)).startsWith(day));
 }
 // Resolve the household wall clock on the selected date, including DST offsets.
-export function instant(day, minute, zone) {
+export function possibleInstant(day, minute, zone) {
   checkDay(day);
   requireThat(Number.isInteger(minute) && minute >= 0 && minute < 1440);
   const target = Date.parse(day) + minute * 60000;
@@ -29,5 +29,10 @@ export function instant(day, minute, zone) {
     if (!difference) return guess;
     guess += difference;
   }
-  requireThat(false,422,'That local time does not exist. Choose another time.');
+  return null;
+}
+export function instant(day,minute,zone) {
+  const at=possibleInstant(day,minute,zone);
+  requireThat(at!==null,422,'That local time does not exist. Choose another time.');
+  return at;
 }

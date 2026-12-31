@@ -1,5 +1,5 @@
 import {hash,requireThat} from './auth.mjs';
-import {instant} from './time.mjs';
+import {possibleInstant} from './time.mjs';
 
 // A watcher describes a daily expectation. The detector supplies observations,
 // never the schedule, the notification policy or the result of an absence check.
@@ -16,7 +16,8 @@ export function watcher(input) {
 }
 
 export function occurrence(rule,day,zone) {
-  const opens=instant(day,rule.start,zone);
+  const opens=possibleInstant(day,rule.start,zone);
+  if(opens===null) return null; // The clock skipped this local time.
   return {...rule,opens,monitoringEnds:opens+rule.monitoring*60000,
     deadline:opens+rule.grace*60000};
 }
@@ -34,22 +35,26 @@ function observed(visit,opens,end,now) {
 
 // Pure decision for either a motion completion or a clock tick. The caller
 // supplies records scoped to this camera and watcher, including outstanding work.
-export function evaluate(w,{visits,gaps},now,evidence=observed,preferredBasis) {
+export function evaluate(w,{visits,gaps,evidenceFrom,priorCoverage=[]},now,evidence=observed,preferredBasis) {
   const matches=[];
   let basis=null;
   const since=w.since??w.opens;
   const started=now>=w.opens, due=now>=w.deadline;
-  const monitored=w.enabled!==false && since<=w.opens;
+  // A negative decision needs continuous monitoring through the earlier of
+  // the deadline and the window end. A saved observation can stand on its own.
+  const cutoff=Math.min(now,w.monitoringEnds,w.deadline);
+  const monitored=w.enabled!==false && (since<=w.opens || (started &&
+    priorCoverage.some(([from,to])=>from<=w.opens && to>=Math.min(cutoff,since))));
+  const from=evidenceFrom??Math.max(since,w.opens);
   for(const visit of visits) {
     if(visit.activity!==w.activity) continue;
-    const proof=evidence(visit,Math.max(since,w.opens),w.monitoringEnds,now);
+    const proof=evidence(visit,from,w.monitoringEnds,now);
     if(!proof) continue;
     matches.push(visit.id);
     if(!basis || proof===preferredBasis) basis=proof;
   }
   // A failure after an early deadline cannot invalidate that earlier check.
   // Later positive evidence can still resolve the active warning.
-  const cutoff=Math.min(now,w.monitoringEnds,w.deadline);
   let gap=false,pending=false;
   for(const g of gaps) {
     if(!started || Date.parse(g.start)>=cutoff || Date.parse(g.end)<=w.opens) continue;

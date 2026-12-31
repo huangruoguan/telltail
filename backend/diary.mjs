@@ -1,9 +1,10 @@
+import {randomBytes} from 'node:crypto';
 import {chooseCamera} from './ring.mjs';
 import {headDownRule} from './feeding.mjs';
 import {requireThat} from './auth.mjs';
 import {iso,localDay,checkDay} from './time.mjs';
 import {inWindow} from './watchers.mjs';
-import {bindLegacyRecords,checkWatchers,configureWatcher,defaultSchedule,drySchedule,meals,storedWatchers,windows} from './monitoring.mjs';
+import {bindLegacyRecords,checkWatchers,configureWatcher,defaultSchedule,drySchedule,isMealID,mealPlan,mealRecord,storedWatchers,windows} from './monitoring.mjs';
 
 export {instant,localDay,iso,previousDay} from './time.mjs';
 
@@ -13,12 +14,12 @@ export function blank() {
 
 // Compatibility adapter for the offline calibration tool and v2 diary.
 export function dryWindowAt(d,at) {
-  return windows(d,localDay(at,d.timeZone)).find(w=>meals.includes(w.id) && inWindow(w,at));
+  return windows(d,localDay(at,d.timeZone)).find(w=>w.mealName && inWindow(w,at));
 }
 
 function checks(d,day,now) {
-  return checkWatchers(d,day,now).filter(w=>meals.includes(w.id)).map(w=>({
-    id:w.id,food:w.activity,opens:iso(w.opens),monitoringEnds:iso(w.monitoringEnds),deadline:iso(w.deadline),
+  return checkWatchers(d,day,now).filter(w=>w.mealName).map(w=>({
+    id:w.id,name:w.mealName,food:w.activity,opens:iso(w.opens),monitoringEnds:iso(w.monitoringEnds),deadline:iso(w.deadline),
     ate:w.matched,basis:w.basis,started:w.started,due:w.due,matches:w.matches,monitored:w.monitored,
     gap:w.gap,pending:w.pending,monitoringEnded:w.monitoringEnded,
     alert:w.notices.some(n=>n.type==='missing')
@@ -27,14 +28,60 @@ function checks(d,day,now) {
 
 export function snapshot(d,revision,day,now,demo) {
   const today=localDay(now,d.timeZone);
-  const visits=d.visits.filter(v=>!v.watchers || v.watchers.some(id=>meals.includes(id)))
+  const visits=d.visits.filter(mealRecord)
     .sort((a,b)=>Date.parse(b.start)-Date.parse(a.start));
   day ||= demo && visits.length ? localDay(Date.parse(visits[0].start),d.timeZone) : today;
   checkDay(day);
   requireThat(day<=today);
-  return {version:2,revision,demo,name:d.name,timeZone:d.timeZone,day,today,schedule:drySchedule(d.schedule),
+  // The v2 clock map stays numeric. Names and order travel with the evaluated
+  // meals. Never return the server's monitoring effective times to the editor.
+  const s=drySchedule(d.schedule);
+  const plan=mealPlan(s),meals=checks(d,day,now);
+  const schedule={...Object.fromEntries(plan.map(m=>[m.id,m.start])),monitoring:s.monitoring,grace:s.grace};
+  const dueToday=new Set(meals.map(m=>m.id));
+  const skippedMeals=plan.filter(m=>!dueToday.has(m.id)).map(({id,name})=>({id,name}));
+  return {version:2,revision,demo,name:d.name,timeZone:d.timeZone,day,today,schedule,
     cameras:d.link?.cameras.map(({id,name})=>({id,name}))??[],selectedCamera:d.link?.selected??null,
-    headDownRule,meals:checks(d,day,now),visits:visits.map(({id,start,end,activity,summary})=>({id,start,end,activity,summary}))};
+    headDownRule,meals,...(skippedMeals.length?{skippedMeals}:{}),
+    visits:visits.map(({id,start,end,activity,summary})=>({id,start,end,activity,summary}))};
+}
+
+function editedSchedule(current,s,now) {
+  requireThat(s && typeof s==='object' && !Array.isArray(s),422,'Enter a meal plan.');
+  const monitoring=s.monitoring===undefined?current.monitoring:s.monitoring;
+  const grace=s.grace===undefined?current.grace:s.grace;
+  requireThat([monitoring,grace].every(n=>Number.isInteger(n) && n>0 && n<=1440),
+    422,'Enter both periods in whole minutes from 1 to 1440.');
+  let next;
+  if(s.meals===undefined) {
+    // An old, cached two-row editor must never erase a customized plan.
+    requireThat(!current.meals,409,'Reload Telltail to edit the current meal plan.');
+    next={breakfast:s.breakfast,lunch:s.lunch,monitoring,grace};
+  } else {
+    requireThat(Array.isArray(s.meals) && s.meals.length>0 && s.meals.length<=1440,422,
+      'Use at least one meal and a different minute for each serving.');
+    const existing=new Map(mealPlan(current).map(m=>[m.id,m]));
+    const meals=s.meals.map(row=>{
+      requireThat(typeof row?.name==='string' && row.name.trim() && row.name.length<=32 &&
+        !/[\u0000-\u001f\u007f]/.test(row.name),422,'Give each meal a name of up to 32 characters.');
+      const {id,start}=row;
+      const prior=existing.get(id);
+      requireThat(id===undefined || existing.delete(id),422,'Use each existing meal only once.');
+      // New or moved windows cannot authorize downloads before this edit.
+      const since=prior && prior.start===start?prior.since:now;
+      return {id:prior?.id??'meal_'+randomBytes(9).toString('hex'),name:row.name.trim(),start,
+        ...(since!==undefined?{since}:{})};
+    });
+    requireThat(meals.every(m=>Number.isInteger(m.start)),422,'Choose a time for each meal.');
+    next={meals:meals.sort((a,b)=>a.start-b.start),monitoring,grace};
+  }
+  const plan=mealPlan(next);
+  for(const [i,{start}] of plan.entries()) {
+    requireThat(Number.isInteger(start) && start>=0 && start<1440,422,'Choose a time for each meal.');
+    requireThat(start+monitoring<=1440 && start+grace<=1440,422,'End monitoring and the grace period by midnight.');
+    requireThat(!i || plan[i-1].start+monitoring<=start,422,'Space meals farther apart or shorten the monitoring period.');
+  }
+  return next;
 }
 
 // Client writes are restricted to configuration. Only the ingestion pipeline
@@ -48,26 +95,22 @@ export function change(d,cmd,now=Date.now()) {
     if (cmd.device!==previous) {
       bindLegacyRecords({...d,link:oldLink});
       d.trackingSince=cmd.device?new Date(now).toISOString():null;
-      d.watchers=(d.watchers??[]).filter(w=>!meals.includes(w.id));
+      d.watchers=(d.watchers??[]).filter(w=>!isMealID(w.id));
     }
   } else {
     const {name,timeZone,schedule:s} = cmd;
     requireThat(typeof name === 'string' && name.trim().length > 0 && name.length <= 36);
     requireThat(typeof timeZone === 'string' && (timeZone === 'UTC' || Intl.supportedValuesOf('timeZone').includes(timeZone)));
-    requireThat(s && ['breakfast','lunch'].every(k=>Number.isInteger(s[k]) && s[k]>=0 && s[k]<1440));
-    // Older clients edit just the two dispensing times.
-    const next=drySchedule({...d.schedule,...s});
-    requireThat([next.monitoring,next.grace].every(n=>Number.isInteger(n) && n>0),
-      422,'Enter both periods in whole minutes greater than zero.');
-    requireThat(next.breakfast+next.monitoring<=next.lunch && next.lunch+next.monitoring<=1440,
-      422,'End breakfast monitoring by lunch and lunch monitoring by midnight.');
-    requireThat(next.lunch+next.grace<=1440,422,'Set the lunch deadline for midnight or earlier.');
+    const next=editedSchedule(drySchedule(d.schedule),s,now);
+    const before=new Map(mealPlan(d.schedule).map(m=>[m.id,m.start]));
+    const after=new Map(mealPlan(next).map(m=>[m.id,m.start]));
     // Propagate only edits made in the shared form. A grace adjustment
     // must not reset an independently selected source or monitoring time.
-    for(const rule of d.watchers??[]) {
-      if(!meals.includes(rule.id)) continue;
+    d.watchers=(d.watchers??[]).filter(w=>!isMealID(w.id) || after.has(w.id));
+    for(const rule of d.watchers) {
+      if(!after.has(rule.id)) continue;
       const patch={};
-      if(next[rule.id]!==d.schedule[rule.id]) patch.start=next[rule.id];
+      if(after.get(rule.id)!==before.get(rule.id)) patch.start=after.get(rule.id);
       for(const k of ['monitoring','grace']) if(next[k]!==d.schedule[k]) patch[k]=next[k];
       if(Object.keys(patch).length) configureWatcher(d,{...rule,...patch},now);
     }

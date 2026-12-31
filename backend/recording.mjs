@@ -1,5 +1,5 @@
 import {hash,requireThat,RequestError} from './auth.mjs';
-import {activeWindows,meals} from './monitoring.mjs';
+import {activeMeal} from './monitoring.mjs';
 
 const check=ok=>requireThat(ok,422,'Cannot verify this recording.');
 
@@ -15,7 +15,7 @@ export async function resolveRecording({store,receiptId,request,clock=Date.now,a
     Number.isSafeInteger(analysisSince) && receipt.at>=analysisSince &&
     receipt.source===hash(deviceID) && receipt.at>=grant.linkedAt && receipt.at<=clock() &&
     receipt.at>clock()-86400000 && grant.creds.expiresAt>clock());
-  const window=activeWindows(diary,deviceID,receipt.at).find(w=>meals.includes(w.id) && w.activity==='EATING_DRY');
+  const window=activeMeal(diary,deviceID,receipt.at);
   check(window);
   const selected=()=>{
     const current=store.getGrant();

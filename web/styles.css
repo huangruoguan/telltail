@@ -68,7 +68,7 @@ header+.content{margin-top:var(--header-height)}
 .bar,.content{width:min(1080px,90%);margin:auto}
 .bar{height:var(--bar-height);display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
 .brand{justify-self:start}
-nav,.filters,.section-heading,.account,.sheet-head,.date-control,.food-source,.duration{display:flex;align-items:center}
+nav,.filters,.section-heading,.account,.sheet-head,.date-control,.duration{display:flex;align-items:center}
 nav,.filters{gap:5px}
 nav button,.filters button{padding:10px 17px;border-radius:24px;color:var(--muted);font-size:15px;font-weight:500}
 nav button{position:relative}
@@ -92,38 +92,37 @@ nav .selected:before{
 .date-control{width:fit-content;margin:0 auto 22px;background:#fffefa;gap:4px;border:1px solid var(--line);border-radius:15px;padding:3px 4px;font-size:15px}
 .date-control .square{height:39px;width:36px;border:0;border-radius:12px}
 .date{padding:6px 7px;line-height:1.4}
-.summary,.settings{display:grid;grid-template-columns:1.04fr 1fr;gap:22px}
+.summary{display:grid;grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);gap:22px}
 .panel,.banner{border-radius:20px;overflow:hidden}
 .panel{background:var(--sheet);border:1px solid var(--line);box-shadow:0 3px 6px #59371904}
 .banner{
- isolation:isolate;position:relative;display:flex;align-items:center;padding:30px;
+ isolation:isolate;position:relative;display:flex;align-items:center;padding:30px;min-height:188px;max-height:390px;
  background:linear-gradient(110deg,#efe2cdad,#f7eddb75);border:1px solid #927d6033
 }
-.banner .art{position:absolute;right:-1.2%;bottom:5%;width:66%;max-height:92%;object-fit:contain;z-index:-1}
+.banner .art{position:absolute;right:0;top:50%;transform:translateY(-50%);width:60%;max-height:94%;object-fit:contain;z-index:-1}
 .score h2{font-size:20px;letter-spacing:-.4px}
 .score-number{display:flex;align-items:baseline;gap:11px;font-size:27px;color:var(--muted);font-weight:400;letter-spacing:-.6px}
 .score-number strong{color:var(--ink);line-height:1.17;font-size:76px;font-weight:500;letter-spacing:-3px;font-variant-numeric:lining-nums}
-.segments{display:flex;gap:6px;margin:10px 0 26px}
-.segments i{width:48px;height:6px;background:#80552d30;border-radius:3px}
-.segments .filled{background:var(--accent)}
-.food-source{font-weight:500;gap:6px;font-size:14px;color:var(--muted)}
-.food-source svg{color:var(--accent)}
 .schedule{padding:24px 25px 10px}
 .schedule h2{margin-bottom:10px}
 .text-btn{color:var(--accent);font-size:15px;min-height:32px}
 .meal-row,.visit-row,.setting{display:grid;align-items:center;width:100%;text-align:left;gap:14px;font-weight:400}
 /* Reserve the status column even when a meal has no verdict yet. */
-.meal-row{grid-template-columns:auto minmax(94px,1fr) minmax(0,1fr) 5.75rem 17px;min-height:77px}
+.meal-row{grid-template-columns:auto minmax(0,1fr) 5.75rem 17px;min-height:77px;padding:12px 0}
+.meal-label,.notice b,.sheet-head h2{overflow-wrap:anywhere}
+.sheet-head button{flex:none}
 .meal-row .status{justify-self:stretch;justify-content:center}
 .meal-label b,.entry-title b,.panel.empty b{font-size:19px;line-height:1.24;letter-spacing:-.32px}
 .setting b{font-weight:600;font-size:17px;line-height:1.25}
 .meal-time{color:var(--muted);font-size:14px;line-height:1.4;font-variant-numeric:tabular-nums;text-wrap:balance}
 .meal-row+.meal-row,.visit-row+.visit-row,.setting+.setting,.camera-row,.camera-row+.setting{border-top:1px solid var(--line)}
 .meal-row>svg,.setting>svg:last-child{color:#90877c}
-/* The journal sheet holds two time-of-day illustrations and three visit icons. */
+/* The journal sheet includes the two daytime meals and three visit icons. */
 .shape{display:block;width:48px;height:48px;background:url('/assets/journal.webp') no-repeat;background-size:300% 200%}
 .shape.sunrise{background-position:4% 0}
 .shape.sun{background-position:50% 0}
+.shape.moon,.shape.treat{background-image:url('/assets/meal-icons.png');background-size:200% 100%}
+.shape.treat{background-position:100% 0}
 .shape.food{background-position:96% 0}
 .shape.water{background-position:4% 100%}
 .shape.other{background-position:50% 100%}
@@ -147,7 +146,7 @@ nav .selected:before{
 .event-row{grid-template-columns:48px minmax(138px,1fr) 4fr}
 .event-row>svg{justify-self:center}
 .event-row .entry-copy small{color:var(--caution)}
-.settings{grid-template-columns:1fr 1fr;align-items:start}
+.settings{max-width:640px;margin-inline:auto}
 .setting{grid-template-columns:auto minmax(0,1fr) auto;padding:24px;overflow-wrap:anywhere}
 .camera-row{display:grid;grid-template-columns:minmax(0,1fr) 48px;align-items:center;gap:8px;padding-right:10px}
 .camera-row .setting{padding-right:10px;position:relative}
@@ -166,16 +165,14 @@ dialog::backdrop{background:#342e2466;backdrop-filter:blur(4px)}
 .sheet-inner .entry-title{display:flex;align-items:baseline;gap:12px}
 .sheet-inner .entry-copy{display:block;font-size:14px;margin-top:6px}
 .sheet-inner .shape,.sheet-inner .duration{display:none}
-.deadlines{margin:0;padding:0;list-style:none}
-.deadlines li{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px 12px;padding:12px 0}
-.deadlines small span,.deadlines time,.entry-title small{white-space:nowrap}
-.deadlines li+li{border-top:1px solid var(--line)}
-.deadlines li>span:last-child{font-variant-numeric:tabular-nums;color:var(--accent)}
+.entry-title small{white-space:nowrap}
 .analysis-summary{padding:14px 16px;background:var(--accent-wash);border-radius:16px}
 .usage{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;color:var(--muted);font-size:13px}
 .usage strong{display:block;color:var(--ink);font-size:16px;font-variant-numeric:tabular-nums}
 .usage span+span{border-left:1px solid var(--line);padding-left:14px}
 .analysis-info{font-size:15px}
+details.analysis-info{scroll-margin-bottom:calc(16px + env(safe-area-inset-bottom))}
+details.analysis-info b{white-space:nowrap}
 .analysis-info p{margin-top:8px;line-height:1.45}
 .analysis-info summary{cursor:pointer;color:var(--accent);font-weight:600;padding:9px 0}
 .last-result{margin:0;line-height:1.5}
@@ -187,12 +184,25 @@ dialog::backdrop{background:#342e2466;backdrop-filter:blur(4px)}
 button.notice:hover{filter:brightness(.98)}
 form,label{display:grid;gap:16px;min-width:0}
 label{gap:6px;font-weight:600;font-size:14px}
-/* Keep native time pickers in separate rows. Allow the field to wrap below
-   its label when the available width or a larger font requires it. */
-.meal-times{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:12px}
-.meal-times label{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
-.meal-times span{flex:1 0 6rem;overflow-wrap:anywhere}
-.meal-times input{flex:1 1 12rem;min-inline-size:0;max-width:100%}
+.plan-editor{min-width:0}
+.plan-head{display:flex;align-items:baseline;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;font-size:14px}
+.plan-head span{font-size:12px;color:var(--muted)}
+.meal-times{margin:10px 0 0;padding:0;list-style:none;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.meal-edit{display:grid;grid-template-columns:26px minmax(0,1fr) 8rem 38px;gap:8px;align-items:center;position:relative}
+.meal-edit::before{content:"";position:absolute;left:12px;top:50%;height:calc(100% + 10px);border-left:2px dotted #ac8a655c}
+.meal-edit:last-child::before{height:calc(50% + 31px)}
+.meal-index,.add-meal svg{position:relative;display:grid;place-items:center;border-radius:50%;width:26px;height:26px;background:var(--accent-wash);color:var(--accent);font-weight:600;font-size:13px}
+.meal-edit :is(input,select){min-inline-size:0;max-width:100%;padding:9px 10px}
+.meal-edit :is(input,select):focus-visible{outline-width:2px;outline-offset:1px}
+.meal-edit input[type="time"]{padding-inline:7px;appearance:none;-webkit-appearance:none;font-variant-numeric:tabular-nums}
+.meal-edit input::-webkit-date-and-time-value{margin:0;text-align:center;min-height:1.3em}
+.remove-meal{height:44px;color:var(--muted);border-radius:12px}
+.add-meal{min-height:44px;margin-top:9px;gap:10px;font-size:15px;color:var(--accent)}
+.add-meal svg{padding:3px;background:var(--paper);border:1px solid var(--line)}
+@media(hover:hover){
+ .remove-meal:hover:not(:disabled){color:var(--alert);background:var(--alert-wash)}
+ .add-meal:hover{color:var(--accent-hover)}
+}
 .periods{border-top:1px solid var(--line)}
 .period{grid-template-columns:1fr 106px;align-items:center;gap:16px;padding:12px 0}
 .period+.period{border-top:1px solid var(--line);padding-bottom:0}
@@ -202,7 +212,10 @@ label{gap:6px;font-weight:600;font-size:14px}
 .period small,.schedule-note,.schedule-preview{font-size:13px;line-height:1.4}
 .schedule-preview{background:#f1ecdf;border-radius:15px;padding:10px 14px}
 .schedule-preview:empty{display:none}
-.schedule-preview table{width:100%;border-collapse:collapse;text-align:left;font-variant-numeric:tabular-nums}
+.schedule-preview table{width:100%;border-collapse:collapse;text-align:left;font-variant-numeric:tabular-nums;table-layout:fixed;overflow-wrap:anywhere}
+.schedule-preview tr>:first-child{width:32%;padding-right:6px}
+.schedule-preview tr>:last-child{width:26%;white-space:nowrap}
+.schedule-preview .plan-problem{color:var(--alert);line-height:1.45}
 .schedule-preview td,.schedule-preview th{padding:4px 0}
 .schedule-preview tr>:last-child{text-align:right}
 .schedule-preview thead{color:var(--muted);font-size:12px}
@@ -216,20 +229,18 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
  .bar,.content{width:94%}
  .summary{gap:15px;grid-template-columns: .9fr 1.2fr}
  .banner{padding:20px}
- .banner .art{width:60%;bottom:9%}
+ .banner .art{width:56%}
  .score h2{font-size:18px}
- .segments i{width:35px}
  .meal-row{gap:9px}
  .schedule{padding:18px 17px 6px}
  .shape{width:42px;height:42px}
  .visit-row{gap:13px;padding:17px 20px}
 }
 @media(max-width:840px){
- .summary,.settings{grid-template-columns:1fr}
- .banner{min-height:215px;padding:26px 32px}
- .banner .art{width:55%;height:96%;right:1%;bottom:4%}
+ .summary{grid-template-columns:minmax(0,1fr)}
+ .banner{min-height:184px;padding:26px 32px}
+ .banner .art{width:55%;height:96%;right:1%}
  .score-number strong{font-size:56px}
- .segments{margin-bottom:18px}
  .schedule{padding:16px 22px 6px}
  .meal-row{min-height:70px;gap:14px}
  .sample{gap:4px;padding:6px 9px}
@@ -258,14 +269,12 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
  .date{flex:1;min-width:0;padding:5px;gap:5px}
  .primary{padding:11px 14px}
  .date-control .square{flex:none;width:40px;height:40px}
- .banner{padding:21px;min-height:178px}
- .banner .art{width:59%;height:95%;right:-2%;bottom:1%}
+ .banner{padding:21px;min-height:146px}
+ .banner .art{width:57%;height:95%;right:-1%}
  .score h2{font-size:18px}
  .score-number{font-size:22px;gap:6px}
  .score-number strong{font-size:54px}
- .segments i{height:6px;width:34px}
  .text-btn{font-size:14px}
- .food-source{font-size:12px;gap:4px}
  .schedule{padding:14px 16px 5px}
  .notice{gap:10px;padding:13px 14px;margin-bottom:14px;font-size:15px}
  .notice small{font-size:13px}
@@ -273,12 +282,9 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
  .schedule h2{margin-bottom:6px}
  h2,.section-heading h2{font-size:21px}
  .section-heading{margin:20px 0 10px}
- .meal-row{grid-template-columns:40px minmax(0,1fr) 5.25rem 17px;gap:0 10px;min-height:69px}
+ .meal-row{grid-template-columns:auto minmax(0,1fr) 5.25rem 17px;gap:10px;min-height:69px}
  .shape{width:40px;height:40px}
- .meal-row .shape,.meal-row>svg,.status{grid-row:span 2}
- .meal-label{align-self:end}
- .meal-label small{display:none}
- .meal-time{font-size:13px;grid-column:2;grid-row:2;align-self:start}
+ .meal-time{font-size:13px}
  .meal-label b,.entry-title b{font-size:17px}
  .status{padding:5px 8px;font-size:12px;gap:4px}
  .entry-title{justify-content:space-between;gap:3px;grid-column:2/-1}
@@ -307,12 +313,17 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
 }
 @media(max-width:400px){
  .meal-row{gap:0 7px}
+ .meal-edit{gap:6px;grid-template-columns:26px minmax(0,1fr) 7.75rem 34px}
+ .meal-edit select{padding-inline:6px 2px}
+ .schedule-preview{padding-inline:10px}
  .sample{font-size:11px}
- .deadlines li{align-items:baseline}
- .deadlines small span{display:block}
- .deadlines li>span:last-child{font-size:14px}
 }
 @media(max-width:359px){
+ .meal-edit{grid-template-columns:26px minmax(0,1fr) 38px}
+ .meal-index,.remove-meal{grid-row:1 / span 2}
+ .remove-meal{grid-column:3}
+ .meal-edit input[type="time"]{grid-column:2}
+ .schedule-preview{font-size:12px}
  .camera-row{gap:4px;padding-right:6px}
  .camera-row .setting{padding-right:6px}
  .analysis-summary{padding:12px}

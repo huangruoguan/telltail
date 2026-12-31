@@ -1,13 +1,13 @@
 # Telltail
 
-Telltail is a private, single-household PWA for Tuanz’s dry meals. The AWS app signs in with Google, receives motion from a selected Ring camera and can analyze new recordings during two meal windows. It saves a text diary. The local preview runs with generated examples and needs no cloud account.
+Telltail is a private, single-household PWA for Tuanz’s dry meals. The AWS app signs in with Google, receives motion from a selected Ring camera and can analyze new recordings during scheduled meal windows. It saves a text diary. The local preview runs with generated examples and needs no cloud account.
 
 ## Use the household app
 
-- Open **Settings → Feeding camera** to see the cameras discovered through the linked Ring account. The owner selects **Tuanz Cam**. Use **Refresh shared cameras** after changing device access in Ring.
-- **Settings → Meal watch** starts off for a new household. The owner can check one new recording, then turn on automatic meal watch after a complete result on the same camera. A deployment preserves the saved mode. [Analysis controls and limits](docs/Analysis-Staging.md)
+- Open **Settings → Ring camera** to see the cameras discovered through the linked Ring account. The owner selects **Tuanz Cam**. Use **Refresh shared cameras** after changing device access in Ring.
+- **Settings → Meal watch** starts off for a new household. The owner can open **What counts as eating?** to review the detection rules, check one new recording, then turn on automatic meal watch after a complete result on the same camera. A deployment preserves the saved mode. [Analysis controls and limits](docs/Analysis-Staging.md)
 - **Diary** shows cat visits to both household members. Only the owner sees **Other events**, including people, moving objects and other activity. The owner can share cat visits and schedule editing with one Gmail account. [Ring setup and sharing](docs/Ring-Staging.md)
-- Check meal status in Overview. Warnings appear below the date selector. Open **Settings → Meal deadlines** for the timing of each check. Background push delivery is not implemented. There is no manual logging, correction or video playback. The Ring icon beside the owner’s camera setting attempts to open the Ring app on phones and links to the website on desktop.
+- Check meal status in Overview. Warnings appear below the date selector. Open **Settings → Meal plan** to see monitoring windows and missed-meal deadlines. Background push delivery is not implemented. There is no manual logging, correction or video playback. The Ring icon beside the owner’s camera setting attempts to open the Ring app on phones and links to the website on desktop.
 - [How it works](docs/Architecture.md) · [AWS deployment](docs/AWS-Staging.md) · [GPT prompt and schema](docs/GPT-Prompt.md)
 
 ## Try the local preview
@@ -26,7 +26,9 @@ The sample camera names come from [sample data](backend/sample.mjs), independent
 | Not yet | Monitoring has started and no meal has been observed before the deadline. |
 | Missed | The deadline has passed without a qualifying observation during monitoring. The camera can miss a meal. |
 
-Telltail checks only dry food at the far PETKIT tray. The two dispensing times default to 8 AM and 1 PM Pacific. In **Settings → Schedule**, each of the following periods applies to both meals and starts at dispensing.
+Telltail checks only dry food at the far PETKIT tray. New diaries start with Breakfast at 8 AM and Lunch at 1 PM Pacific. Existing diaries keep their saved times. In **Settings → Meal plan**, either household member can choose **Breakfast**, **Lunch**, **Supper** or **Snack** for each serving and set its time. Use **Add meal** for another serving or × to remove one. You can repeat a meal type at different times. Keep at least one serving. Check the preview and choose **Save changes** to put the list in time order. These settings tell Telltail when to watch. They do not reprogram the dispenser.
+
+**Meal plan** shows each name and serving time. Tap a meal for the full window and deadline. **Visits** shows the selected day’s cat visits. Both periods below start at each serving and apply to the entire plan.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -35,7 +37,9 @@ Telltail checks only dry food at the far PETKIT tray. The two dispensing times d
 
 For an 8 AM serving with 30 minutes of monitoring and 60 minutes of grace, analysis stops at 8:30 AM and the deadline is 9 AM. If grace ends first, a later meal during monitoring can still count. Settings show a live preview. Enter positive whole minutes. Monitoring windows must stay separate and both periods must end by midnight.
 
-The middle canned food bowl and nearest metal water bowl never count as meals. A drink that happens during an eligible event can appear in the diary. There is no all-day water count. Schedule changes recalculate results from existing observations without retrieving skipped footage.
+Saving the plan recalculates every meal for today from the household’s saved visits. For example, if you move breakfast from 6 AM to 8 AM at 8:05, an 8:01 eating observation still counts. Saving does not fetch recordings or call GPT. Removing a meal leaves its visits in the diary. Earlier dates load individually when you open them and use the current plan.
+
+The middle canned food bowl and nearest metal water bowl never count as meals. A drink during an eligible event can appear in the diary. There is no all-day water count.
 
 The starting rule accepts two distinct seconds of visible intake, or 20 seconds in a feeding posture with her head inside the same food bowl during any 60 seconds of one visit. She can look up and return. Only sampled head-down time inside the meal window counts. Pauses, unsampled seconds, separate visits and other bowls add no time. For example, 12 seconds down, 10 up and 8 down qualify. Waiting, drinking, definite sniffing, the dispenser running and licking an empty bowl are excluded. A hidden mouth at a known bowl can qualify. An unknown bowl cannot.
 

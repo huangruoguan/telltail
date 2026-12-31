@@ -4,12 +4,22 @@ import {feedingEvidence} from './feeding.mjs';
 import {localDay} from './time.mjs';
 import {evaluate,inWindow,occurrence,watcher} from './watchers.mjs';
 
-// The existing two settings and camera picker are a bulk editor for the
-// two meal presets. Older encrypted diaries need no migration to start.
-export const meals=Object.freeze(['breakfast','lunch']);
+// Keep the original identities for existing receipts and diary records. New
+// meal IDs are reserved for the shared plan, even after a row is removed.
 export const defaultSchedule=Object.freeze({breakfast:480,lunch:780,monitoring:60,grace:60});
-export const drySchedule=({breakfast,lunch,monitoring=defaultSchedule.monitoring,grace=defaultSchedule.grace})=>
-  ({breakfast,lunch,monitoring,grace});
+const original=id=>id==='breakfast' || id==='lunch';
+export const isMealID=id=>original(id) || /^meal_[0-9a-f]{18}$/.test(id);
+// A record keeps its original watcher IDs even after the plan is edited.
+// Unlabelled records predate independent watchers and belong to the meal diary.
+export const mealRecord=record=>!record.watchers || record.watchers.some(isMealID);
+export const mealPlan=s=>s.meals??[
+  {id:'breakfast',name:'Breakfast',start:s.breakfast},
+  {id:'lunch',name:'Lunch',start:s.lunch}
+];
+export function drySchedule({breakfast,lunch,meals,monitoring=defaultSchedule.monitoring,grace=defaultSchedule.grace}) {
+  if(!meals) return {breakfast,lunch,monitoring,grace};
+  return {meals:meals.map(({id,name,start,since})=>({id,name,start,...(since!==undefined?{since}:{})})),monitoring,grace};
+}
 const source=(account,camera)=>hash(JSON.stringify([account,camera]));
 const authorized=(d,camera)=>Boolean(d.link?.account && camera &&
   d.link.cameras.some(c=>c.id===camera));
@@ -20,8 +30,9 @@ export function configureWatcher(d,input,now=Date.now()) {
   const rule=watcher(input);
   requireThat(authorized(d,rule.camera),403,'Camera unavailable.');
   requireThat(activities.includes(rule.activity),422,'Unsupported detector activity.');
-  if(meals.includes(rule.id)) {
-    requireThat(rule.activity==='EATING_DRY' && rule.trigger==='missing',422);
+  if(isMealID(rule.id)) {
+    requireThat(mealPlan(d.schedule).some(m=>m.id===rule.id) &&
+      rule.activity==='EATING_DRY' && rule.trigger==='missing',422);
   }
   const previous=rules(d).find(w=>w.id===rule.id);
   const key=source(d.link.account,rule.camera);
@@ -47,17 +58,32 @@ export function storedWatchers(d) {
 export function rules(d) {
   const schedule=drySchedule(d.schedule);
   const camera=d.link?.selected??null;
-  const defaults=meals.map(id=>({id,activity:'EATING_DRY',trigger:'missing',
-    camera,start:schedule[id],monitoring:schedule.monitoring,grace:schedule.grace,
-    source:source(d.link?.account,camera),since:d.trackingSince?Date.parse(d.trackingSince):null}));
+  const key=source(d.link?.account,camera);
+  const defaults=mealPlan(schedule).map(({id,name,start,since})=>({id,mealName:name,activity:'EATING_DRY',trigger:'missing',
+    camera,start,monitoring:schedule.monitoring,grace:schedule.grace,
+    source:key,since:d.trackingSince?Math.max(Date.parse(d.trackingSince),since??0):null}));
   const byID=new Map(defaults.map(w=>[w.id,w]));
-  for(const w of d.watchers??[]) byID.set(w.id,w);
+  for(const w of d.watchers??[]) {
+    const meal=byID.get(w.id);
+    if(meal) byID.set(w.id,{...w,mealName:meal.mealName});
+    else if(!isMealID(w.id)) byID.set(w.id,w);
+  }
   return [...byID.values()].map(w=>({...w,enabled:authorized(d,w.camera) &&
     w.source===source(d.link.account,w.camera) && Number.isFinite(w.since)}));
 }
 
 export function windows(d,day) {
-  return rules(d).map(rule=>occurrence(rule,day,d.timeZone));
+  const windows=rules(d).map(rule=>occurrence(rule,day,d.timeZone)).filter(Boolean);
+  // A spring clock change can bring two separate servings closer together.
+  // Stop the earlier window at the next serving, even on a shorter day.
+  let prior;
+  for(const w of windows) {
+    if(!w.mealName) continue;
+    if(prior && prior.start+prior.monitoring<=w.start && prior.monitoringEnds>w.opens)
+      prior.monitoringEnds=w.opens;
+    prior=w;
+  }
+  return windows;
 }
 
 export function activeWindows(d,device,at) {
@@ -65,8 +91,11 @@ export function activeWindows(d,device,at) {
     at>=w.since && inWindow(w,at));
 }
 
-// Only the two meal presets may consume records from before camera scoping.
-// Pin these to the old source before changing any camera assignment.
+export function activeMeal(d,device,at) {
+  return activeWindows(d,device,at).find(w=>w.mealName && w.activity==='EATING_DRY');
+}
+
+// Pin legacy meal records to the old source before changing a camera assignment.
 export function bindLegacyRecords(d) {
   if(!d.link?.selected) return;
   const key=source(d.link.account,d.link.selected);
@@ -77,12 +106,18 @@ export function bindLegacyRecords(d) {
 
 function applies(record,w) {
   if(record.source && record.source!==w.source) return false;
-  return record.watchers?record.watchers.includes(w.id):meals.includes(w.id);
+  return w.mealName ? mealRecord(record) : record.watchers?.includes(w.id);
 }
 
 export function checkWatchers(d,day,now) {
   return windows(d,day).map(w=>{
     const records={visits:d.visits.filter(v=>applies(v,w)),gaps:d.gaps.filter(g=>applies(g,w))};
+    if(w.mealName) {
+      // Already reviewed eating counts from the serving time, even if the
+      // current permission to collect recordings began later.
+      records.evidenceFrom=w.opens;
+      records.priorCoverage=d.mealCoverage;
+    }
     const result=w.activity==='EATING_DRY'
       ? evaluate(w,records,now,feedingEvidence,'bites')
       : evaluate(w,records,now);

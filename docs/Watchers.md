@@ -9,7 +9,11 @@ The [decision engine](../backend/watchers.mjs) answers two questions about typed
 | `happened` | As soon as a qualifying visit is available | One per watcher occurrence and matching visit |
 | `missing` | At or after the deadline when monitoring was active from the start, no match exists and no known coverage issue prevents a decision | One per watcher occurrence and notice type |
 
-Only the two dry-food checks are active by default after a camera is selected. The shared PWA settings supply both presets, including on older diaries. The default windows are 8–9 AM and 1–2 PM Pacific. No new interface or browser write permission is needed.
+Each row in **Settings → Meal plan** creates a dry-food check for the selected Ring camera. New diaries default to 8–9 AM and 1–2 PM Pacific. The server reads older diaries with the original breakfast and lunch IDs, keeping their saved times and periods. Saving the list assigns permanent IDs to new meals and orders them by local serving time. The v2 response keeps numeric minutes in `schedule` under each ID and includes the display name on each evaluated meal.
+
+The editor offers Breakfast, Lunch, Supper and Snack. A choice can repeat at different times. It sets the label and illustration for a serving. Each serving keeps its own ID. The server accepts older custom labels up to 32 characters and assigns new IDs, the activity, trigger and effective time. Windows cannot overlap or run past midnight. A new or moved meal can authorize a recording only from the edit onward. Changing the label or grace leaves pending work intact. Removed meals stop receiving work and their prior cat visits remain visible. A cached two-meal form cannot overwrite a customized plan.
+
+Saving the plan loads the current household day once. Each meal checks saved intake times and feeding spans against its revised window, including observations collected under a previous meal ID. Gaps and pending work follow the same time and camera boundaries. Independent watchers retain their own record and activation filters. During automatic meal watch, the service combines elapsed monitoring intervals from today’s earlier plans. A negative verdict requires continuous coverage through the earlier of the deadline and monitoring end, or through now if the check is still open. A pause or change of camera clears the interval history.
 
 ## Configuring an independent watcher
 
@@ -31,11 +35,12 @@ configureWatcher(diary, {
 store.save(owner, diary, revision);
 ```
 
-- `id` is stable. Reusing it updates a rule. The reserved IDs `breakfast` and `lunch` always use the dry-food test and the missing trigger. They can have independent timing and cameras. `removeWatcher(diary,id)` removes an extra rule or restores a reserved rule's defaults.
-- `camera` must already be authorized for the linked Ring account. Changing the PWA feeding camera resets the two meal presets to the shared settings. Extra rules retain their own camera bindings. Unlinking the account disables all of its watchers.
+- `id` is stable. Reusing it updates a rule. The original IDs `breakfast` and `lunch` and generated meal IDs are reserved for dry-food checks with the missing trigger. `removeWatcher(diary,id)` removes an extra rule or restores the plan settings for a meal.
+- `camera` must already be authorized for the linked Ring account. Changing the PWA Ring camera resets meal overrides to the shared settings. Extra rules retain their own camera bindings. Unlinking the account disables all of its watchers.
 - `start` is the local minute of the day. Both periods are positive whole minutes from that time, with the configured end times no later than midnight. Monitoring includes the start and excludes the end. Grace only controls the deadline for a missing event. It never authorizes more media or delays a positive trigger.
 - The current detector produces the [cat activity vocabulary](../backend/analysis.mjs). A dry meal always requires [validated feeding evidence](../backend/feeding.mjs). Other supported activities match a timed visit. The generic evaluator can process new activity types when a corresponding detector is added. The backend rejects unsupported detector activities today.
-- Default meal settings still recalculate past views. Scheduling an immutable copy of each day's rules is future work. Do not replay old notification candidates after a settings change.
+- A local time skipped by the spring clock change has no occurrence for that date. It stays in the editable schedule. On a shortened day, an earlier monitoring window ends no later than the next scheduled meal.
+- The current plan recalculates past views. Scheduling an immutable copy of each day's rules is future work. Do not replay old notification candidates after a settings change.
 
 ## Running the two paths
 

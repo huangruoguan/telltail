@@ -326,7 +326,7 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
     ['aws/analysis.mjs','aws/identity.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-download.mjs','backend/ring-clip.mjs','backend/video.mjs']);
   const archive = join(outdir, 'asset.' + web.Code.S3Key);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
-  assert.equal(new Set(entries).size, 35);
+  assert.equal(new Set(entries).size, 36);
   assert.ok(entries.includes('web/assets/ring.jpg'));
   assert.ok(entries.includes('backend/household.mjs'));
   assert.ok(entries.includes('backend/recording.mjs'));
@@ -391,17 +391,20 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
   assert.equal(page.statusCode, 200);
   assert.deepEqual(Buffer.from(page.body, page.isBase64Encoded ? 'base64' : 'utf8'),
     readFileSync(join(unpacked, 'web/index.html')));
-  for (const name of ['portrait.webp', 'wordmark.webp', 'paper.webp', 'mealtime.webp', 'journal.webp', 'ring.jpg']) {
+  const imageTypes={jpg:'image/jpeg',webp:'image/webp',png:'image/png'};
+  for (const name of ['portrait.webp', 'wordmark.webp', 'paper.webp', 'mealtime.webp', 'journal.webp', 'meal-icons.png', 'ring.jpg']) {
     const path = '/assets/' + name;
     const image = await send('GET', path);
     assert.equal(image.statusCode, 200);
-    assert.equal(image.headers['content-type'], name.endsWith('.jpg') ? 'image/jpeg' : 'image/webp');
+    assert.equal(image.headers['content-type'],imageTypes[name.split('.').at(-1)]);
     assert.equal(image.isBase64Encoded, true);
     assert.deepEqual(Buffer.from(image.body, 'base64'), readFileSync(join(unpacked, 'web', path)));
   }
   assert.equal((await send('GET', '/assets/unknown.webp')).statusCode, 404);
   assert.equal((await send('GET', '/assets/unknown.jpg')).statusCode, 404);
-  assert.match(readFileSync(join(unpacked, 'web/sw.js'), 'utf8'), /'\/assets\/ring\.jpg'/);
+  const cache=readFileSync(join(unpacked, 'web/sw.js'), 'utf8');
+  assert.match(cache, /'\/assets\/ring\.jpg'/);
+  assert.match(cache, /'\/assets\/meal-icons\.png'/);
 });
 
 test('infrastructure workflow pins both stacks to separate service roles and CI previews', () => {

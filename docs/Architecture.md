@@ -47,8 +47,10 @@ The foundation’s `State` table has one string partition key (`pk`) and no sort
 | DynamoDB key | Encrypted contents |
 | --- | --- |
 | `staging-v1` | Household membership, sessions, settings, Ring authorization, camera list, motion receipts and short-lived sign-in or linking state. |
-| `ANALYSIS#STATE` | Owner-selected mode, job IDs, deduplication hashes, reservations, cost estimates and the last result. The result can include an event category. |
+| `ANALYSIS#STATE` | Owner-selected mode, job IDs, deduplication hashes, reservations, cost estimates, elapsed monitoring intervals from plan edits and the last result. The result can include an event category. |
 | `DIARY#YYYY-MM-DD` | Visits, timestamps, supporting evidence, private event descriptions and coverage gaps for the household date. |
+
+The shared plan in `staging-v1` stores a stable ID, display name and local serving minute per meal. New IDs come from the server. Renaming, retiming and sorting preserve IDs, and names can repeat. A save reads `ANALYSIS#STATE` and one `DIARY#YYYY-MM-DD` for today in the saved home time zone. The service evaluates all meals in memory and returns their status without writing verdicts to DynamoDB. Opening a past date reads that day on demand.
 
 Only the owner can post to `/api/v1/analysis`. The encrypted payload of `ANALYSIS#STATE` stores one `mode` value (`off`, `once` or `auto`). The next webhook checks that value. It survives closing the PWA and deploying application updates. A one-recording request returns to `off` after settlement. Automatic analysis continues until paused by the owner or a safeguard.
 

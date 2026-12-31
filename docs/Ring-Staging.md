@@ -5,7 +5,7 @@
 The household uses one linked Ring account. A Telltail Google sign-in and the Ring owner’s device authorization are separate. Ordinary deployments preserve the link, camera and analysis mode. Keep an existing connection in place during UI tests.
 
 1. When linking a new installation, the Ring owner selects Telltail under staging apps in the Ring Appstore and authorizes only the intended camera. The Telltail owner signs in with Google, checks both addresses and confirms **Connect Ring**. Completing the link does not start paid analysis.
-2. In **Settings → Feeding camera**, choose the shared device and save. Use **Refresh shared cameras** after changing access in Ring. The [camera list](../backend/ring.mjs) comes from Ring at link or refresh time and includes devices with both video and motion detection. A device withdrawal can clear a selection. The picker also allows **None**.
+2. In **Settings → Ring camera**, choose the shared device and save. Use **Refresh shared cameras** after changing access in Ring. The [camera list](../backend/ring.mjs) comes from Ring at link or refresh time and includes devices with both video and motion detection. A device withdrawal can clear a selection. The picker also allows **None**.
 3. The status shows the latest accepted motion from the selected camera during a meal window, using receipts from the last 24 hours. This is evidence of event delivery only. With analysis off, a motion receipt creates no diary entry and causes no media request.
 4. To analyze recordings, the owner separately chooses a [meal analysis mode](Analysis-Staging.md#separate-recording-approval). The current worker requires the selected camera to be uniquely named **Tuanz Cam**. If the camera or its authorization changes, check the saved selection and mode before you expect new results.
 
@@ -14,14 +14,14 @@ The icon beside the camera setting is a shortcut to Ring. On phones it requests 
 ## Share the household diary
 
 - Sign in as the configured owner. In **Settings → Household**, enter the other person’s exact primary Gmail address, choose **Review access**, check the address and choose **Share diary**. This enables access immediately. No invitation is sent.
-- The other person signs in through Google on their own phone. Both accounts see the same cat visits. Only the owner can see **Other events** and control analysis. Either can change the two serving times, monitoring period and grace period. Only the owner can edit the profile, see Ring details, manage cameras or change sharing.
+- The other person signs in through Google on their own phone. Both accounts see the same cat visits. Either person can add, rename, retime and remove meals and change the shared monitoring and grace periods. Only the owner can see **Other events**, control analysis, set the time zone, see Ring details, manage cameras or change sharing.
 - **Stop sharing → Remove access** invalidates the member’s sessions on their next request. An open screen can show previously loaded data until refresh. Sharing again requires a fresh login.
 - The server checks the signed, verified email and binds the member to a keyed identifier for that Google account. Membership stays encrypted with the household. The Ring account holder and the Telltail owner may be different people.
 
 ## Verify delivery
 
 - **Offline.** Run `make web-test` for synthetic linking, signed delivery, revocation, role checks and recording safety tests. No account or paid request is needed. The [local sample diary](../README.md#try-the-local-preview) has invented cameras.
-- **Emulator.** Use an isolated installation or an unlinked household in Ring’s **Test with Ring Emulator**. Keep analysis off. Use two synthetic cameras and select one. During a monitoring window, only motion on the selected camera should update the time in **Feeding camera**. The emulator cannot share the one account slot with a real connection.
+- **Emulator.** Use an isolated installation or an unlinked household in Ring’s **Test with Ring Emulator**. Keep analysis off. Use two synthetic cameras and select one. During a monitoring window, only motion on the selected camera should update the time in **Ring camera**. The emulator cannot share the one account slot with a real connection.
 - **Existing real connection.** The owner can compare the saved camera and motion time with Ring. Use the [analysis guide](Analysis-Staging.md) to interpret processed events, coverage and costs. With automatic analysis enabled, eligible motion can incur charges even when the PWA is closed.
 
 ## Prepare staging

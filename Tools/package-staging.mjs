@@ -11,7 +11,7 @@ const webFiles=[
     .map(name=>'backend/'+name+'.mjs'),
   ...['index.html','app.js','client.js','styles.css','manifest.webmanifest','sw.js','assets/icons.svg',
     'assets/portrait.webp','assets/wordmark.webp','assets/paper.webp','assets/mealtime.webp','assets/journal.webp',
-    'assets/icon-180.png','assets/icon-192.png','assets/icon-512.png','assets/ring.jpg','assets/LUCIDE-LICENSE']
+    'assets/meal-icons.png','assets/icon-180.png','assets/icon-192.png','assets/icon-512.png','assets/ring.jpg','assets/LUCIDE-LICENSE']
     .map(name=>'web/'+name)
 ];
 export function packageStaging() {

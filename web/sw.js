@@ -2,7 +2,7 @@
 const version = 'telltail-shell-__TELLTAIL_BUILD__';
 const assets = ['/', '/styles.css', '/app.js', '/client.js', '/manifest.webmanifest',
   '/assets/portrait.webp', '/assets/wordmark.webp', '/assets/paper.webp', '/assets/mealtime.webp',
-  '/assets/journal.webp', '/assets/icons.svg', '/assets/ring.jpg', '/assets/icon-180.png',
+  '/assets/journal.webp', '/assets/meal-icons.png', '/assets/icons.svg', '/assets/ring.jpg', '/assets/icon-180.png',
   '/assets/icon-192.png', '/assets/icon-512.png'];
 self.addEventListener('install', event => event.waitUntil(
   caches.open(version).then(cache => cache.addAll(assets)).then(() => self.skipWaiting())

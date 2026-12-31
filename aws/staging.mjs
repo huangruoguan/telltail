@@ -1,6 +1,6 @@
 import {DatabaseSync} from 'node:sqlite';
 import {Readable} from 'node:stream';
-import {createApp,isPublicAsset} from '../backend/server.mjs';
+import {createApp,diaryWriteBytes,isPublicAsset} from '../backend/server.mjs';
 import {vault} from '../backend/auth.mjs';
 import {verifiedNotification} from '../backend/ring.mjs';
 import {analysisJobs} from '../backend/analysis-jobs.mjs';
@@ -93,9 +93,11 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
       }
       const asset=method==='GET' && isPublicAsset(path);
       if(!internal && !asset && !dynamic.has(method+' '+path)) return error(404);
-      if(query.length>4096 || (event.body?.length??0)>90000) return error(413);
+      const diaryWrite=method==='POST' && path==='/api/v1/diary';
+      const limit=diaryWrite?diaryWriteBytes:path==='/ring/webhook'?65536:8192;
+      if(query.length>4096 || (event.body?.length??0)>(diaryWrite?Math.ceil(limit/3)*4:90000)) return error(413);
       const raw=Buffer.from(event.body??'',event.isBase64Encoded?'base64':'utf8');
-      if(raw.length>(path==='/ring/webhook'?65536:8192)) return error(413);
+      if(raw.length>limit) return error(413);
       if(path==='/ring/webhook' && !/^sha256=[a-f0-9]{64}$/i.test(incoming['x-signature']??'')) return error(401);
       const headers={...incoming,cookie:(event.cookies??[]).join('; ')};
       const url=path+(query?'?'+query:'');

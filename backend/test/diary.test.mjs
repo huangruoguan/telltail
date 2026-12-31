@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHmac,randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {accounts,blank,change,dryWindowAt,snapshot,instant} from '../diary.mjs';
+import {rules} from '../monitoring.mjs';
 import {example} from '../sample.mjs';
 import {cameraOptions,chooseCamera,motionFor} from '../ring.mjs';
 import {vault,sessions} from '../auth.mjs';
@@ -23,6 +24,25 @@ test('absolute timestamps survive the Pacific date boundary and DST',()=>{
   assert.equal(instant('2026-11-01',480,zone),Date.parse('2026-11-01T16:00Z'));
   assert.throws(()=>instant('2026-02-31',480,zone));
 });
+test('a skipped wall time never opens a window, hides the diary or overlaps the next serving',()=>{
+  const d=example(now);
+  const meals=[{name:'Early',start:90},{name:'Skipped',start:150},{name:'Later',start:210}];
+  const cmd={action:'preferences',timeZone:d.timeZone,name:d.name,schedule:{meals,monitoring:60,grace:60}};
+  const before=Date.parse('2026-03-06T10:00Z');
+  d.trackingSince=new Date(before).toISOString();
+  change(d,cmd,before);
+  const view=snapshot(d,1,'2026-03-08',now,false);
+  assert.deepEqual(view.meals.map(m=>m.name),['Early','Later']);
+  assert.deepEqual(view.skippedMeals,[{id:d.schedule.meals[1].id,name:'Skipped'}]);
+  assert.equal(view.schedule[view.skippedMeals[0].id],150);
+  assert.equal(snapshot(d,1,'2026-03-09',now,false).meals.length,3);
+  assert.throws(()=>instant('2026-03-08',150,d.timeZone),{status:422});
+  change(d,{...cmd,schedule:{meals:[meals[0],{name:'Next',start:180}]}},before);
+  const [early,next]=snapshot(d,1,'2026-03-08',now,false).meals;
+  assert.equal(early.monitoringEnds,next.opens);
+  assert.equal(dryWindowAt(d,Date.parse(next.opens)).id,next.id);
+});
+
 test('the diary is read-only, including old commands and injected preference fields',()=>{
   const d=example(now), before=structuredClone(d);
   for (const action of ['log','review','serve','remove','recover','replay']) {
@@ -111,6 +131,45 @@ test('independent periods survive encrypted storage and a legacy partial schedul
     assert.deepEqual(saved.schedule,{breakfast:490,lunch:790,monitoring:45,grace:75});
   } finally {db.close()}
 });
+test('a named plan keeps stable IDs in encrypted storage and does not trust client IDs or effective times',()=>{
+  const db=new DatabaseSync(':memory:');
+  try {
+    const store=accounts(db,vault(randomBytes(32).toString('base64')));
+    const d=example(now);
+    const prefs={action:'preferences',timeZone:d.timeZone,name:d.name};
+    const schedule={meals:[{name:'  Evening snack  ',start:1095,since:0,camera:'sample-2',activity:'DRINKING'},
+      {id:'breakfast',name:'Morning',start:480,since:now}],monitoring:45,grace:75};
+    change(d,{...prefs,schedule},now);
+    store.save('test',d,0);
+    const saved=store.read('test').diary;
+    const [morning,snack]=saved.schedule.meals;
+    assert.deepEqual(morning,{id:'breakfast',name:'Morning',start:480});
+    assert.match(snack.id,/^meal_[a-f0-9]{18}$/);
+    assert.deepEqual(snack,{id:snack.id,name:'Evening snack',start:1095,since:now});
+    const view=snapshot(saved,1,day,now,false);
+    assert.equal(view.meals[0].ate,true);
+    assert.equal(view.meals[1].monitored,false);
+    assert.equal(view.schedule[snack.id],1095);
+    assert.doesNotMatch(JSON.stringify(view),/"since"/);
+    assert.ok(!Buffer.from(db.prepare('SELECT body FROM diaries').get().body).includes('Evening snack'));
+    change(saved,{...prefs,schedule:{meals:[{...snack,name:'Tea',since:123}]}},now+999);
+    assert.deepEqual(saved.schedule.meals,[{...snack,name:'Tea'}]);
+    assert.throws(()=>change(saved,{...prefs,schedule:{breakfast:480,lunch:780}}),{status:409});
+    assert.equal(saved.schedule.meals[0].name,'Tea');
+  } finally {db.close()}
+});
+test('invalid meal edits leave the plan, camera and diary unchanged',()=>{
+  const d=example(now),before=structuredClone(d);
+  const a={id:'breakfast',name:'First',start:480},b={id:'lunch',name:'Next',start:540};
+  for(const meals of [[],null,{},[null],[a,a],[{...a,id:'water-visit'}],[{...a,id:'meal_deadbeefcafebeefff'}],
+    [{...a,name:' '}],[{...a,name:'x'.repeat(33)}],[{...a,name:'a\nb'}],[{...a,start:480.5}],
+    [{...a,start:'480'}],[{...a,start:-1}],[{...a,start:1381}],[a,{...b,start:539}],[a,{...b,start:480}]]) {
+    assert.throws(()=>change(d,{action:'preferences',name:d.name,timeZone:d.timeZone,schedule:{meals}},now),{status:422});
+    assert.deepEqual(d,before);
+  }
+  change(d,{action:'preferences',name:d.name,timeZone:d.timeZone,schedule:{meals:[b,{name:'Late',start:1380},a]}},now);
+  assert.deepEqual(d.schedule.meals.map(m=>m.start),[480,540,1380]);
+});
 test('the direct eating rule needs two intake times for the correct station and window',()=>{
   const d=example(now);
   const at=m=>instant(day,m,d.timeZone);
@@ -128,6 +187,36 @@ test('the direct eating rule needs two intake times for the correct station and 
     v.activity=activity;
     assert.equal(breakfast(540).ate,false);
   }
+});
+test('a revised plan uses only same-camera meal records, including removed meal IDs and overlapping gaps',()=>{
+  const d=example(now);
+  const source=rules(d)[0].source;
+  const [visit]=d.visits;
+  const old='meal_1234567890abcdef12';
+  const at=m=>new Date(instant(day,m,d.timeZone)).toISOString();
+  const edited=instant(day,485,d.timeZone);
+  d.trackingSince=at(485); // Also covers the old, global edit cutoff.
+  d.visits=[{...visit,id:'wrong device',source:'different',watchers:['breakfast']},
+    {...visit,id:'unrelated',source,watchers:['private-rule']}];
+  d.gaps=[{start:at(481),end:at(482),source:'different',watchers:[old]},
+    {start:at(481),end:at(482),source,watchers:['private-rule']}];
+  const prefs={action:'preferences',name:d.name,timeZone:d.timeZone};
+  change(d,{...prefs,schedule:{meals:[{name:'First',start:480}],monitoring:2}},edited);
+  const meal=()=>snapshot(d,1,day,edited,false).meals[0];
+  assert.equal(meal().ate,false);
+  assert.equal(meal().gap,false);
+  d.gaps.push({start:at(481),end:at(482),source,watchers:[old],pendingUntil:edited+1000});
+  assert.equal(meal().pending,true);
+  delete d.gaps.at(-1).pendingUntil;
+  assert.equal(meal().gap,true);
+  d.visits.push({...visit,id:'earlier plan',source,watchers:[old]});
+  assert.deepEqual(meal().matches,['earlier plan']);
+  assert.equal(meal().basis,'bites');
+  assert.equal(meal().ate,true);
+  assert.equal(meal().alert,false);
+  // A single qualifying second inside the new window is insufficient.
+  d.visits.at(-1).intake=[at(479),at(480),at(482)];
+  assert.equal(meal().ate,false);
 });
 test('monitoring failures are separate from the binary result and alerts wait for deadlines',()=>{
   const d=example(now);

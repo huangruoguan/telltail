@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {hash,requireThat} from './auth.mjs';
 import {observations,otherEvent} from './analysis.mjs';
 import {balance,billingDay,estimate,reserve,reserveAttempt} from './budget.mjs';
-import {activeWindows,meals} from './monitoring.mjs';
+import {activeMeal,mealPlan,windows} from './monitoring.mjs';
 import {resolveRecording} from './recording.mjs';
 import {downloadTarget,timingToleranceMs} from './ring-download.mjs';
 import {checkDay,localDay} from './time.mjs';
@@ -35,9 +35,27 @@ function camera(diary,grant) {
 function coverage(diary,receipt) {
   const device=diary.link?.selected;
   if(!device || receipt?.source!==hash(device)) return;
-  const w=activeWindows(diary,device,receipt.at).find(w=>meals.includes(w.id) && w.activity==='EATING_DRY');
+  const w=activeMeal(diary,device,receipt.at);
   if(w) return {source:w.source,meal:w.id,opens:w.opens,end:w.monitoringEnds,
     day:localDay(receipt.at,diary.timeZone)};
+}
+
+// Keep just the elapsed monitoring intervals from today's earlier plans in
+// the active session. These can support an absence check, never a download.
+function elapsedCoverage(diary,previous,day,since,earlier) {
+  const prior={...diary,schedule:previous.schedule,trackingSince:since,watchers:[]};
+  const ranges=earlier?.day===day ? [...earlier.ranges] : [];
+  for(const w of windows(prior,day)) {
+    const from=Math.max(w.opens,w.since),to=Math.min(previous.at,w.monitoringEnds);
+    if(w.enabled && from<to) ranges.push([from,to]);
+  }
+  const merged=[];
+  for(const [from,to] of ranges.sort((a,b)=>a[0]-b[0])) {
+    const last=merged.at(-1);
+    if(last && last[1]>=from) last[1]=Math.max(last[1],to);
+    else merged.push([from,to]);
+  }
+  return {day,ranges:merged};
 }
 
 async function privacyOK({deviceID,token,hardwareID},request) {
@@ -72,6 +90,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
   };
   const pause=reason=>{
     if(reason) delete state.verified;
+    delete state.watched;
     state.mode='off';
     state.reason=reason;
     state.version=randomUUID();
@@ -121,19 +140,31 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
   async function display(diary,day,owner,previous) {
     await load(diary);
     const page=await getDay(day);
-    // A schedule edit can expand the monitored period. Never infer that
-    // the earlier part of the new window was observed retroactively.
-    if(previous && state.mode!=='off' && (previous.timeZone!==diary.timeZone ||
-      [...meals,'monitoring'].some(k=>previous.schedule[k]!==diary.schedule[k]))) {
-      state.since=clock();
-      state.pending=[];
-      save();
+    const automatic=state.mode==='auto' && !balance(state.charges,clock()).blocked;
+    const since=()=>stamp(Math.max(Date.parse(diary.trackingSince),state.since));
+    if(previous && state.mode!=='off') {
+      // Keep coverage and queued work for unchanged meals. A shared timing
+      // change affects every window. Names and grace never authorize footage.
+      const before=new Map(mealPlan(previous.schedule).map(m=>[m.id,m.start]));
+      const plan=mealPlan(diary.schedule);
+      const kept=new Set(plan.filter(m=>before.get(m.id)===m.start).map(m=>m.id));
+      const changed=kept.size!==plan.length || kept.size!==before.size;
+      const reset=previous.timeZone!==diary.timeZone || previous.schedule.monitoring!==diary.schedule.monitoring ||
+        (!diary.schedule.meals && changed);
+      if(changed || reset) {
+        if(automatic && previous.timeZone===diary.timeZone)
+          state.watched=elapsedCoverage(diary,previous,day,since(),state.watched);
+        else delete state.watched;
+        if(reset) state.since=previous.at;
+        state.pending=reset?[]:state.pending.filter(job=>kept.has(job.meal));
+        save();
+      }
     }
     const visits=owner?page.visits:page.visits.map(v=>v.mixed?{...v,summary:catOnly[v.activity]}:v);
     return {page:{visits,gaps:page.gaps},analysis:owner?status(diary):undefined,
       otherEvents:owner?page.otherEvents??[]:undefined,monitoring:state.mode,
-      since:state.mode==='auto' && !balance(state.charges,clock()).blocked?
-        stamp(Math.max(Date.parse(diary.trackingSince),state.since)):null};
+      priorCoverage:automatic && state.watched?.day===day ? state.watched.ranges : [],
+      since:automatic?since():null};
   }
   async function admit(received) {
     await load();

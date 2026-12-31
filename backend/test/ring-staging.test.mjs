@@ -59,10 +59,10 @@ function harness(t,override={},aws=false) {
     googleRequest,ringConfig:{...config,request},...override};
   const app=createApp({db,origin,...cfg,clock:()=>env.now});
   t.after(()=>{app.emit('close');db.close()});
-  const rows=new Map(),queue=[];
+  const rows=new Map(),queue=[],reads=[];
   const store={
     async claim(){if(env.busy) throw Error('Busy'); return {data:env.blob}},
-    async read(key){return rows.get(key)},
+    async read(key){reads.push(key);return rows.get(key)},
     async finish(lock,bytes,updates=[]){
       if(env.failed) throw Error('Failure');
       if(bytes) env.blob=bytes;
@@ -127,7 +127,7 @@ function harness(t,override={},aws=false) {
       data:{id,type,attributes:{source,timestamp:at,sub_type:'human'}}},null,1);
     return send('/ring/webhook',{raw,headers:{'x-signature':sig(raw)}});
   };
-  return {env,calls,db,send,login,exchange,redirect,post,session,diary,link,choose,event,queue,rows,
+  return {env,calls,db,send,login,exchange,redirect,post,session,diary,link,choose,event,queue,rows,reads,
     broker:analysisJob=>run({analysisJob})};
 }
 
@@ -855,6 +855,217 @@ test('readiness polls reuse the same interval and a complete HTTP 200 can omit l
   const requests=h.calls.filter(c=>c.url.endsWith('/download')).map(c=>c.opts.body);
   assert.equal(new Set(requests).size,1);
   assert.equal((await h.view()).analysis.tested,true);
+});
+
+const planOf=view=>view.meals.map(({id,name})=>({id,name,start:view.schedule[id]}));
+async function savePlan(h,meals,cookie=h.cookie,changes={}) {
+  const {revision,name,timeZone,schedule:{monitoring,grace}}=await h.diary(cookie);
+  const action=cookie===h.cookie?'preferences':'schedule';
+  const result=await h.post('diary',cookie,{revision,command:{action,name,timeZone,schedule:{meals,monitoring,grace,...changes}}});
+  assert.equal(result.status,200);
+  return result.body;
+}
+
+// Enable automatic monitoring before 8 AM using only simulated calls. The
+// initial check is an empty scene so it cannot satisfy any meal on its own.
+async function morning(t) {
+  const h=await pilot(t);
+  const plan=planOf(await h.view());
+  plan[0].start=360;
+  await savePlan(h,plan,h.cookie,{monitoring:300});
+  h.e.visits=[];
+  await h.arm();
+  await h.run(await h.motion(eight-minute));
+  assert.equal(await h.mode('auto'),200);
+  delete h.e.visits;
+  h.e.historyID='breakfast-recording';
+  return h;
+}
+
+test('moving breakfast from 6 to 8 at 8:05 reuses 8:01 eating immediately and on reload without replay',async t=>{
+  const h=await morning(t);
+  await h.run(await h.motion(eight+minute));
+  h.e.now=eight+5*minute;
+  const before=await h.view(),counts={...h.count},queue=[...h.queue];
+  assert.equal(before.meals[0].ate,true);
+  assert.equal(before.visits.length,1);
+  assert.equal(Date.parse(before.visits[0].start),eight+minute+1000);
+  const plan=planOf(before);
+  plan[0].start=480;
+  const edited=await savePlan(h,plan);
+  for(const view of [edited,await h.view()]) {
+    assert.equal(view.meals[0].ate,true);
+    assert.equal(view.meals[0].basis,'headDown');
+    assert.equal(view.meals[0].alert,false);
+    assert.deepEqual(view.meals[0].matches,[before.visits[0].id]);
+    assert.deepEqual(view.visits,before.visits);
+    assert.equal(view.analysis.used,before.analysis.used);
+    assert.equal(view.analysis.mode,'auto');
+  }
+  // A new ID can inherit evidence, but only for the times it now covers.
+  const late=await savePlan(h,[{name:'Later',start:482},plan[1]],h.cookie,{monitoring:60});
+  assert.equal(late.meals[0].ate,false);
+  const split=await savePlan(h,[{name:'First',start:480},...planOf(late)],h.cookie,{monitoring:2});
+  assert.deepEqual(split.meals.map(m=>m.ate),[true,false,false]);
+  assert.deepEqual(split.visits,before.visits);
+  assert.deepEqual(h.count,counts);
+  assert.deepEqual(h.queue,queue);
+  // Reusing saved evidence does not grant permission to fetch old motion.
+  await h.event({at:eight+minute+5000});
+  assert.deepEqual(h.queue,queue);
+});
+
+test('automatic monitoring already in effect supports revised deadlines, never an unwatched start',async t=>{
+  const h=await morning(t);
+  h.e.now=eight+10*minute;
+  const meals=planOf(await h.view());
+  meals[0].start=482;
+  const current=await savePlan(h,meals,h.cookie,{monitoring:20,grace:15});
+  assert.equal(current.meals[0].monitored,true);
+  assert.equal(current.meals[0].alert,false);
+  assert.equal(current.meals[0].due,false);
+  const due=await savePlan(h,meals,h.cookie,{grace:5});
+  assert.equal(due.meals[0].alert,true);
+  assert.equal((await h.view()).meals[0].alert,true);
+  const moved=await savePlan(h,[{name:'Early',start:350},meals[1]]);
+  assert.equal(moved.meals[0].monitored,false);
+  assert.equal(moved.meals[0].alert,false);
+  const restored=await savePlan(h,[{name:'Later',start:482},meals[1]]);
+  assert.equal(restored.meals[0].alert,true);
+  assert.equal(h.queue.length,1);
+  assert.equal(h.count.paid,1);
+});
+
+test('a missing span between edits or restarting automatic watch prevents a false missed meal',async t=>{
+  const h=await morning(t);
+  h.e.now=eight+6*minute;
+  await savePlan(h,[{name:'Late',start:600}],h.cookie,{monitoring:30,grace:5});
+  h.e.now=eight+15*minute;
+  const meal=[{name:'Breakfast',start:482}];
+  const partial=await savePlan(h,meal);
+  assert.equal(partial.meals[0].monitored,false);
+  assert.equal(partial.meals[0].alert,false);
+  const covered=await savePlan(h,planOf(partial),h.cookie,{grace:4});
+  assert.equal(covered.meals[0].alert,true);
+  assert.equal(await h.mode('off'),200);
+  assert.equal(await h.mode('auto'),200);
+  assert.equal((await h.view()).meals[0].alert,false);
+});
+
+test('a plan save reads one local day even for many meals or a historical URL and never rewrites visits',async t=>{
+  const h=await morning(t);
+  await h.run(await h.motion(eight+minute));
+  // UTC has rolled over. The household is still on the 30th.
+  h.e.now=Date.parse('2026-12-31T02:00Z');
+  await h.post('household',h.cookie,share);
+  h.e.claims=second;
+  const member=await h.login();
+  const today='DIARY#2026-12-30',original=h.rows.get(today);
+  assert.ok(original);
+  for(const cookie of [h.cookie,member]) {
+    const view=await h.diary(cookie);
+    const meals=cookie===member?planOf(view):Array.from({length:96},(_,i)=>({name:'Serving '+i,start:15*i}));
+    const schedule={meals,monitoring:15,grace:15};
+    const command=cookie===member ? {action:'schedule',schedule} :
+      {action:'preferences',name:view.name,timeZone:view.timeZone,schedule};
+    h.reads.length=0;
+    const r=await h.post('diary?day=2026-12-29',cookie,{revision:view.revision,command});
+    assert.equal(r.status,200);
+    assert.equal(r.body.day,'2026-12-30');
+    assert.equal(r.body.meals.length,96);
+    assert.deepEqual(r.body.meals.filter(m=>m.ate).map(m=>m.name),['Serving 32']);
+    assert.deepEqual(h.reads,['ANALYSIS#STATE',today]);
+    assert.equal(h.rows.get(today),original);
+    assert.doesNotMatch(JSON.stringify(r.body),/priorCoverage|mealCoverage|watched|headDown":\[/);
+  }
+  h.reads.length=0;
+  const older=await h.send('/api/v1/diary?day=2026-12-29',{cookie:h.cookie});
+  assert.equal(older.body.day,'2026-12-29');
+  assert.deepEqual(h.reads,['ANALYSIS#STATE','DIARY#2026-12-29']);
+  assert.equal(older.body.meals.some(m=>m.ate),false);
+});
+
+test('a custom serving gates signed motion, recording bounds, the dry meal result and the shared diary',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  await h.post('household',h.cookie,share);
+  h.e.claims=second;
+  const member=await h.login();
+  const base=planOf(await h.view());
+  const edit=await savePlan(h,[...base,{name:'Snack',start:555}],member,{grace:90});
+  assert.equal(edit.analysis,undefined);
+  assert.equal(edit.selectedCamera,null);
+  assert.deepEqual(edit.meals.map(m=>m.name),['Breakfast','Snack','Lunch']);
+  const snack=edit.meals[1];
+  assert.equal(edit.schedule[snack.id],555);
+  assert.equal(Date.parse(snack.deadline),eight+165*minute);
+  // Still in breakfast grace but outside its monitoring period.
+  await h.motion(eight+74*minute);
+  assert.deepEqual(h.queue,[]);
+  const queued=await h.motion(eight+75*minute);
+  assert.equal(h.queue.length,1);
+  await h.run(queued);
+  await h.run(queued);
+  const current=await h.view();
+  assert.equal(h.count.paid,1);
+  assert.deepEqual(current.meals.map(m=>m.ate),[false,true,false]);
+  assert.equal(current.meals[1].matches[0],current.visits[0].id);
+  assert.deepEqual((await h.diary(member)).visits,current.visits);
+  const removed=await savePlan(h,base);
+  assert.equal(removed.meals.length,2);
+  assert.deepEqual(removed.visits,current.visits);
+  await h.arm();
+  await h.motion(eight+80*minute);
+  assert.equal(h.queue.length,1);
+});
+
+test('renaming or adding another meal preserves the current job, removing or moving it prevents a download',async t=>{
+  for(const edit of ['rename','add','move','remove']) {
+    const h=await pilot(t);
+    await h.arm();
+    const job=await h.motion(eight+2*minute);
+    const meals=planOf(await h.view());
+    if(edit==='rename') meals[0].name='First serving';
+    if(edit==='add') meals.push({name:'Dinner',start:1020});
+    if(edit==='move') meals[0].start=481;
+    if(edit==='remove') meals.shift();
+    await savePlan(h,meals);
+    await h.run(job);
+    const keep=edit==='rename'||edit==='add';
+    assert.equal(h.count.history,keep?1:0);
+    assert.equal(h.count.paid,keep?1:0);
+    const view=await h.view();
+    assert.equal(view.meals[0].ate,keep);
+    assert.equal(view.meals[0].name,meals[0].name);
+    assert.equal(view.visits.length,keep?1:0);
+  }
+});
+
+test('adding a meal mid-window never permits earlier motion or gives it a retroactive missed verdict',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  h.e.now=eight+5*minute;
+  const view=await savePlan(h,[{name:'Brunch',start:482}]);
+  assert.equal(view.meals[0].monitored,false);
+  assert.equal(view.meals[0].alert,false);
+  await h.event({at:eight+4*minute});
+  assert.equal(h.queue.length,0);
+  await h.run(await h.motion(eight+6*minute));
+  assert.equal(h.count.paid,1);
+  assert.equal((await h.view()).meals[0].ate,true);
+});
+
+test('large meal plans survive a second save without raising limits for unrelated endpoints',async t=>{
+  const h=await pilot(t);
+  const rows=Array.from({length:180},(_,i)=>({name:'Small serving '+(i+1),start:i*8}));
+  const view=await savePlan(h,rows,h.cookie,{monitoring:8,grace:8});
+  assert.equal(view.meals.length,180);
+  const saved=planOf(view);
+  assert.ok(JSON.stringify(saved).length>8192);
+  assert.deepEqual(planOf(await savePlan(h,saved)),saved);
+  assert.equal((await h.post('analysis',h.cookie,{extra:saved})).status,413);
+  assert.equal((await h.post('diary',h.cookie,{extra:'x'.repeat(256*1024)})).status,413);
+  assert.deepEqual(h.queue,[]);
 });
 
 test('grace does not control analysis, but camera or monitoring edits cancel outstanding work',async t=>{
