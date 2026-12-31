@@ -11,19 +11,20 @@ function latest(store,clock) {
   const grant=store.getGrant(), {diary,revision}=store.read();
   const device=diary.link?.selected, now=clock();
   const home=store.loadHome();
-  if(!device || !grant || grant.account!==diary.link.account || home.recordingDiagnosticsUsed!==undefined) return;
-  // Preserve the first check's marker. Only the uniquely named, selected
-  // feeding camera may use the approved follow-up after a previous attempt.
-  if(home.recordingCheckUsed!==undefined) {
+  if(!device || !grant || grant.account!==diary.link.account || home.recordingCheckVersion!==undefined) return;
+  // Preserve the old markers on rollback. A spent diagnostic can only be
+  // followed up on the unique, selected feeding camera approved for this test.
+  if(home.recordingCheckUsed!==undefined || home.recordingDiagnosticsUsed!==undefined) {
     const targets=diary.link.cameras.filter(c=>c.name==='Tuanz Cam');
-    if(home.recordingCheckUsed!==true || targets.length!==1 || targets[0].id!==device) return;
+    if(home.recordingCheckUsed!==true || home.recordingDiagnosticsUsed!==true ||
+      targets.length!==1 || targets[0].id!==device) return;
   }
   const source=hash(device);
   const receipt=grant.receipts.filter(r=>r.source===source && r.at>=grant.linkedAt && r.at>now-86400000)
     .sort((a,b)=>b.at-a.at)[0];
   if(!receipt || receipt.at+10000>now || !activeWindows(diary,device,receipt.at)
     .some(w=>meals.includes(w.id) && w.activity==='EATING_DRY')) return;
-  const challenge=hash(JSON.stringify(['recording-diagnostics-v2',store.id,grant.linkedAt,revision,receipt.id,receipt.at]));
+  const challenge=hash(JSON.stringify(['recording-diagnostics-v3',store.id,grant.linkedAt,revision,receipt.id,receipt.at]));
   return {receiptId:receipt.id,challenge,refresh:grant.creds.expiresAt<=now+30000};
 }
 
@@ -40,7 +41,7 @@ export function recordingDiagnostic({store,clock,request,commit}) {
       requireThat(authorized() && latest(store,clock)?.challenge===event.challenge,409,'Camera access changed.');
       // Spend the single attempt before making the media request. An unclear
       // network outcome or a lost response must not trigger a second download.
-      store.updateHome({...store.loadHome(),recordingCheckUsed:true,recordingDiagnosticsUsed:true});
+      store.updateHome({...store.loadHome(),recordingCheckUsed:true,recordingDiagnosticsUsed:true,recordingCheckVersion:3});
       await commit();
     }});
   }

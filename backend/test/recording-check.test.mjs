@@ -39,7 +39,7 @@ function fixture() {
 }
 
 test('follow-up rejects a different or ambiguous camera and cannot be rearmed by a camera change',async()=>{
-  const f=fixture(),home={recordingCheckUsed:true};
+  const f=fixture(),home={recordingCheckUsed:true,recordingDiagnosticsUsed:true};
   const store={id:'test',getGrant:()=>f.grant,read:()=>f.state,loadHome:()=>home};
   const diagnostic=recordingDiagnostic({store,clock});
   const cameras=f.state.diary.link.cameras;
@@ -54,7 +54,7 @@ test('follow-up rejects a different or ambiguous camera and cannot be rearmed by
   cameras[0].name='Other';
   await assert.rejects(diagnostic.run(offer,()=>true),{status:409});
   cameras[0].name='Tuanz Cam';
-  home.recordingDiagnosticsUsed=true;
+  home.recordingCheckVersion=3;
   assert.equal(diagnostic.offer(),undefined);
 });
 
@@ -114,9 +114,9 @@ test('invalid eligibility never requests history, and ambiguous history or lost 
   }
 });
 
-test('owner diagnostics expose only safe media failure categories and never follow a redirect',async()=>{
+test('owner diagnostics expose only safe media failure categories and block unsupported redirects',async()=>{
   for(const [patch,message] of [
-    [{status:301},/HTTP 301.*No redirect/],
+    [{status:301},/HTTP 301.*blocked/],
     [{status:403},/HTTP 403/],
     [{status:416},/HTTP 416/],
     [{status:425},/HTTP 425/],
@@ -175,5 +175,80 @@ test('the in-memory byte limit applies without Content-Length and the reader cle
       assert.ok(borrowed.every(byte=>byte===0));
     }
     assert.ok(chunk.every(byte=>byte===0));
+  }
+});
+
+const signed='https://download-us-west-2.ring.com/v1/download?security_token=fixture%2Bonly%3D&req_type=video_download';
+function redirected(location=signed,{status=303,selected=()=>true,follow}={}) {
+  const calls=[];
+  const request=async(url,opts)=>{
+    calls.push({url,opts});
+    if(calls.length===1) return new Response('ignored',{status,headers:location?{location}:{}});
+    if(follow) return follow();
+    return new Response(container(),{headers:{'content-type':'video/mp4','x-media-timestamp':String(at)}});
+  };
+  const run=()=>withRingClip({ringToken:'fake-access',hardwareID:'fake-hardware',request,clock,diagnostic:true},
+    {deviceID:'food',at},5000,selected,{opens:at,monitoringEnds:at+5000},bytes=>bytes.length);
+  return {calls,run};
+}
+
+test('one trusted 303 uses a clean GET, preserves the signed query and shares the original timeout',async()=>{
+  for(const location of [signed,'https://download-us-east-2.amazonvision.com/v1/download?X-Amz-Signature=synthetic']) {
+    const f=redirected(location);
+    assert.equal(await f.run(),container().length);
+    assert.equal(f.calls.length,2);
+    const [post,get]=f.calls;
+    assert.equal(post.opts.redirect,'manual');
+    assert.equal(post.opts.headers.Authorization,'Bearer fake-access');
+    assert.equal(get.url,location);
+    assert.equal(get.opts.signal,post.opts.signal);
+    assert.deepEqual(get.opts,{method:'GET',redirect:'manual',credentials:'omit',cache:'no-store',
+      referrerPolicy:'no-referrer',signal:post.opts.signal});
+  }
+});
+
+test('unapproved hosts, ambiguous URLs, unexpected paths and lost selection stop before the second request',async()=>{
+  for(const location of [null,'relative/path',signed.replace('https:','http:'),signed.replace('https:',''),
+    signed.replace('ring.com','ring.com.example.org'),signed.replace('ring.com','evilring.com'),
+    signed.replace('ring.com','ring.com:8443'),signed.replace('ring.com','ring.com.'),
+    signed.replace('ring.com','s3.amazonaws.com'),signed.replace('ring.com','other.ring.com'),
+    signed.replace('download-us-west-2.ring.com','169.254.169.254'),
+    signed.replace('download-us-west-2.ring.com','[::1]'),signed.replace('//','//private:pass@'),
+    signed.replace('//','//private@'),signed.replace('//','//%64'),
+    signed.replace('/v1/','/other/../v1/'),signed.replace('/v1/','/other/%2e%2e/v1/'),
+    signed.replace('/v1/','/other/'),signed+'#fragment',signed+', '+signed,signed.split('?')[0],
+    signed.replace('security_token','other')]) {
+    const f=redirected(location);
+    await assert.rejects(f.run(),e=>{
+      assert.equal(e.status,502);
+      assert.doesNotMatch(e.message,/fixture|token=|https|pass|ring\.com|private/);
+      return true;
+    });
+    assert.equal(f.calls.length,1);
+  }
+  let checks=0;
+  const f=redirected(signed,{selected:()=>++checks===1});
+  await assert.rejects(f.run(),/Camera access changed/);
+  assert.equal(f.calls.length,1);
+});
+
+test('second hop rejects redirect chains, unsafe time ranges and partial media without exposing the link',async()=>{
+  for(const [follow,expected] of [
+    [()=>new Response(null,{status:303,headers:{location:signed}}),/second redirect/],
+    [()=>new Response(null,{status:307,headers:{location:signed}}),/second redirect/],
+    [()=>new Response(null,{status:206}),/only part/],
+    [()=>new Response(null,{status:403}),/HTTP 403/],
+    [()=>new Response(container(),{headers:{'x-media-timestamp':String(at-5)}}),/5 ms early/],
+    [()=>new Response(container(),{headers:{'x-media-timestamp':String(at),'x-media-duration':'5001'}}),/duration/],
+    [()=>{throw Error(signed)},/did not respond/]
+  ]) {
+    const f=redirected(signed,{follow});
+    await assert.rejects(f.run(),e=>{
+      assert.equal(e.status,502);
+      assert.match(e.message,expected);
+      assert.doesNotMatch(e.message,/fixture|token=|https|ring\.com/);
+      return true;
+    });
+    assert.equal(f.calls.length,2);
   }
 });

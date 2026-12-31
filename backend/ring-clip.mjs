@@ -9,9 +9,31 @@ function check(ok,message='Recording unavailable.') {
 }
 function statusMessage(status) {
   if(!Number.isInteger(status) || status<100 || status>599) return 'Unexpected Ring response.';
-  if(status>=300 && status<400) return 'Ring returned HTTP '+status+'. No redirect was followed.';
+  if(status>=300 && status<400) return 'Ring returned HTTP '+status+'. This redirect was blocked.';
   if(status===206) return 'Ring returned only part of the requested recording (HTTP 206).';
   return 'Ring’s media endpoint returned HTTP '+status+'.';
+}
+
+// Ring supplies a temporary capability in Location. Accept only the regional
+// download service and its download path, never a generic cloud storage host.
+// Reject ambiguous authorities and dot segments before URL normalization.
+function downloadTarget(location) {
+  check(location && location.length<=16384 && !/[^\x21-\x7e]|[\\#,]/.test(location),
+    'Ring returned a missing or malformed download redirect.');
+  const match=/^https:\/\/([a-z0-9.-]+)(?::443)?(\/[^?]*)\?(.+)$/i.exec(location);
+  check(match,'Ring returned an invalid HTTPS download redirect.');
+  const url=URL.parse(location);
+  check(url && url.protocol==='https:' && !url.port && !url.username && !url.password &&
+    url.hostname===match[1].toLowerCase() &&
+    /^download-[a-z0-9]+(?:-[a-z0-9]+){0,5}(?:\.prod)?\.(?:ring|amazonvision)\.com$/.test(url.hostname),
+    'Ring redirected to a host outside the approved download services.');
+  check(match[2]==='/v1/download' && url.pathname===match[2],
+    'Ring redirected to an unrecognized download path.');
+  check([...url.searchParams].some(([key,value])=>
+    /^(?:security_token|x-amz-signature|signature)$/i.test(key) && value.length>0),
+    'Ring returned a download link without a recognized signature or token.');
+  // Do not rebuild the query. Its exact encoding can be part of the signature.
+  return url.href;
 }
 
 // No files, disk cache, object storage, request logs or user-facing media URLs.
@@ -53,18 +75,30 @@ export async function withRingClip({ringToken,hardwareID,request,clock=Date.now,
   // Ring's opaque IDs can include dots. Keep the selected ID in one path segment.
   check(typeof deviceID==='string' && deviceID.length>0 && !/^(?:\.|\.\.)$|[\/\\?#\x00-\x1f]/.test(deviceID));
   const uri='https://api.amazonvision.com/v1/devices/'+encodeURIComponent(deviceID)+'/media/video/download';
-  let start,bytes,response;
+  let start,bytes,response,redirected=false;
   const signal=AbortSignal.timeout(timeoutMs);
   try {
-    // In the diagnostic inspect the status without following a redirect or
-    // reading its Location. Never forward the access token to another host.
-    response=await request(uri,{redirect:diagnostic?'manual':'error',cache:'no-store',method:'POST',signal,
+    response=await request(uri,{redirect:'manual',cache:'no-store',method:'POST',signal,
       headers:{Authorization:'Bearer '+ringToken,Hardware_Id:hardwareID,'Content-Type':'application/json','User-Agent':'Telltail/0.1'},
       body:JSON.stringify({timestamp:at,duration:durationMs,audio_options:{audio_enabled:true}})});
+    if(response.status===303) {
+      const target=downloadTarget(response.headers.get('location'));
+      await response.body?.cancel();
+      response=undefined;
+      check(stillSelected(),'Camera access changed before the download.');
+      // One fresh GET, no POST headers or body, no cookies or referrer.
+      // Both legs share the timeout. Never follow a second redirect.
+      redirected=true;
+      response=await request(target,{method:'GET',redirect:'manual',cache:'no-store',
+        credentials:'omit',referrerPolicy:'no-referrer',signal});
+      check(response.status<300 || response.status>=400,'Ring returned a second redirect. Download stopped.');
+    }
     check(response.status===200,statusMessage(response.status));
     start=Number(response.headers.get('x-media-timestamp'));
-    const length=response.headers.get('x-media-length');
-    check(length===null || Number(length)===durationMs,'Ring returned a different clip duration.');
+    for(const header of ['x-media-length','x-media-duration']) {
+      const length=response.headers.get(header);
+      check(length===null || Number(length)===durationMs,'Ring returned a different clip duration.');
+    }
     check(Number.isSafeInteger(start) && start>0,'Ring did not supply a valid clip start time.');
     const offset=start-at;
     check(Math.abs(offset)<=1000,'The returned recording started over one second outside the requested start time.');
@@ -77,7 +111,8 @@ export async function withRingClip({ringToken,hardwareID,request,clock=Date.now,
     if(diagnostic) {
       if(e instanceof ClipFailure) throw e;
       throw new RequestError(502,signal.aborted?'Ring media request timed out.':
-        response?'Reading the recording stream failed.':'Ring media request failed before a response arrived.');
+        response?'Reading the recording stream failed.':redirected?'The approved Ring download service did not respond.':
+          'Ring media request failed before a response arrived.');
     }
     throw new RequestError(502,'Recording unavailable.');
   }

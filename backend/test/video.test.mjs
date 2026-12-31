@@ -141,13 +141,14 @@ function stub(mode='success') {
   const calls=[];
   const request=async (url,opts)=>{
     calls.push(opts.method+' '+url.split('/').at(-1));
-    assert.equal(opts.redirect,'error');
     if(url==='https://api.amazonvision.com/v1/devices/kitchen/media/video/download') {
+      assert.equal(opts.redirect,'manual');
       assert.equal(opts.headers.Authorization,'Bearer ring');
       assert.deepEqual(JSON.parse(opts.body),{timestamp:at,duration:length,audio_options:{audio_enabled:true}});
       return new Response(Buffer.from('0000ftyp0000FAKE-MEDIA'),{status:mode==='partial'?206:200,
         headers:{'content-type':'video/mp4','x-media-timestamp':String(at)}});
     }
+    assert.equal(opts.redirect,'error');
     assert.equal(opts.headers.Authorization,'Bearer openai');
     if(url==='https://api.openai.com/v1/files') {
       assert.equal(opts.body.get('purpose'),'user_data');
