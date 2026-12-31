@@ -1,6 +1,6 @@
 # Telltail’s video and audio prompt
 
-The [AWS worker](../aws/analysis.mjs) selects `eventInstructions` and `eventFormat` from [the analysis module](../backend/analysis.mjs). It sends the video reference and one request through [the video adapter](../backend/video.mjs). The same response supplies cat visits and, when applicable, one private observation. The standalone calibration tool uses the cat-only `instructions` and `format`.
+The [AWS worker](../aws/analysis.mjs) selects `eventInstructions` and `eventFormat` from [the analysis module](../backend/analysis.mjs). It sends the video reference through [the video adapter](../backend/video.mjs). The same response supplies cat visits and, when applicable, one private observation. The standalone calibration tool uses the cat-only `instructions` and `format`.
 
 ## Inspect the exact prompt
 

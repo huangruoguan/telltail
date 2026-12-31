@@ -323,7 +323,7 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
   const workerArchive = join(outdir, 'asset.' + worker.Code.S3Key);
   assert.deepEqual(readFileSync(workerArchive), readFileSync(packageAnalysis()));
   assert.deepEqual(execFileSync('/usr/bin/unzip', ['-Z1', workerArchive], {encoding: 'utf8'}).trim().split('\n'),
-    ['aws/analysis.mjs','aws/identity.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-download.mjs','backend/ring-clip.mjs','backend/video.mjs']);
+    ['aws/analysis.mjs','aws/identity.mjs','aws/openai-error.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-download.mjs','backend/ring-clip.mjs','backend/video.mjs']);
   const archive = join(outdir, 'asset.' + web.Code.S3Key);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
   assert.equal(new Set(entries).size, 36);
@@ -349,7 +349,7 @@ test('the packaged worker rejects malformed deliveries without reading secrets o
   const unpacked = join(outdir, 'analysis');
   execFileSync('/usr/bin/unzip', ['-q', join(outdir, 'asset.' + worker.Code.S3Key), '-d', unpacked]);
   const path = join(unpacked, 'aws/analysis.mjs');
-  for (const file of [path,join(unpacked,'aws/identity.mjs')]) {
+  for (const file of [path,join(unpacked,'aws/identity.mjs'),join(unpacked,'aws/openai-error.mjs')]) {
     assert.doesNotMatch(readFileSync(file,'utf8'), /console\.|PILOT_SECRET|OPENAI_SECRET|OPENAI_API_KEY|client-secrets-manager|client-dynamodb|client-sqs/);
   }
   const {handler} = await import(pathToFileURL(path).href);

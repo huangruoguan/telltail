@@ -45,7 +45,8 @@ const dateOf = t => {
   const p = Object.fromEntries(formatter.formatToParts(new Date(t)).map(part=>[part.type,part.value]));
   return [p.year,p.month,p.day].join('-');
 };
-const clock = t => new Date(t).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:state.timeZone});
+const clock = (t,seconds=false) => new Date(t).toLocaleTimeString('en-US',{
+  hour:'numeric',minute:'2-digit',second:seconds?'2-digit':undefined,timeZone:state.timeZone});
 const mm = n => String(n).padStart(2,'0');
 const inputTime = m => mm(Math.floor(m/60))+':'+mm(m%60);
 const minutes = t => Number(t.split(':')[0])*60+Number(t.split(':')[1]);
@@ -59,6 +60,11 @@ const checkErrors={
   daily:'Daily check limit reached.',
   budget:'Spending limit reached.',
   quota:'OpenAI usage or rate limit reached.',
+  rateLimit:'OpenAI temporarily limited requests.',
+  overloaded:'OpenAI was temporarily overloaded.',
+  authTimeout:'OpenAI sign-in timed out.',
+  authUnavailable:'The sign-in service was unavailable.',
+  modelTimeout:'OpenAI didn’t return the analysis in time.',
   overspend:'The check exceeded its spending allowance.',
   incomplete:'Some seconds of the recording were not checked.',
   analysis:'The video review failed.',
@@ -71,6 +77,8 @@ const checkErrors={
   upload:'Couldn’t upload the recording.',
   schedule:'The meal plan changed before the check started.',
   cancelled:'The check was cancelled.',
+  paused:'Skipped when Meal watch paused.',
+  unfinished:'No result or reason was recorded.',
   expired:'The check timed out.',
   busy:'Too many checks were waiting.',
   cleanup:'Couldn’t confirm deletion of the temporary upload.',
@@ -79,8 +87,17 @@ const checkErrors={
 const checkReason=code=>Object.hasOwn(checkErrors,code)?checkErrors[code]:'Couldn’t verify the recording.';
 const failedChecks=()=>state.access==='owner'?state.analysis?.failedChecks??[]:[];
 const checkSummary=f=>clock(f.at)+' · '+checkReason(f.code);
-const failureList=checks=>'<ul class="check-failures">'+checks.map(f=>
-  '<li><time>'+clock(f.at)+'</time><span>'+checkReason(f.code)+'</span></li>').join('')+'</ul>';
+function failureList(checks) {
+  // Closely spaced motion events can otherwise look like duplicate entries.
+  const times=checks.map(f=>clock(f.at));
+  return '<ul class="check-failures">'+checks.map((f,i)=>{
+    const repeated=times[i]===times[i-1] || times[i]===times[i+1];
+    return '<li><time>'+(repeated?clock(f.at,true):times[i])+'</time><span>'+checkReason(f.code)+'</span></li>';
+  }).join('')+'</ul>';
+}
+const skipped=f=>f.code==='paused';
+const checkHistory=(title,items)=>items.length?'<details class="analysis-info"><summary>'+title+
+  ' · '+pretty(state.day,'short')+' ('+items.length+')</summary>'+failureList(items)+'</details>':'';
 const shortPeriod=n=>n%60?n+'m':(n/60)+'h';
 const duration = seconds => {
   const n = Math.round(seconds);
@@ -175,11 +192,17 @@ function mealNotices() {
     if(meal.ate) continue;
     const items=checks.filter(f=>f.meal===meal.id);
     if(!meal.gap && !items.length) continue;
-    const title=items.length>1?items.length+' checks failed for '+meal.name:meal.name+' check failed';
-    warning+=failed('meal:'+meal.id,title,items);
+    const failures=items.filter(f=>!skipped(f));
+    const title=items.length && !failures.length?meal.name+' checks skipped':
+      failures.length>1?failures.length+' checks failed for '+meal.name:meal.name+' check failed';
+    warning+=failed('meal:'+meal.id,title,failures.length?failures:items);
   }
   const unassigned=checks.filter(f=>!f.meal);
-  if(unassigned.length) warning+=failed('analysis','Recording check failed',unassigned);
+  if(unassigned.length) {
+    const failures=unassigned.filter(f=>!skipped(f));
+    warning+=failed('analysis',failures.length?'Recording check failed':'Recording check skipped',
+      failures.length?failures:unassigned);
+  }
   const alerts=state.meals.filter(m=>m.alert && !m.ate && !m.gap && !m.pending);
   return warning+alerts.map(m=>button('meal:'+m.id,icon('bell',21)+'<span><b>Missed '+safe(m.name)+
     '</b><small>No eating detected by '+clock(m.deadline)+'.'+
@@ -320,7 +343,7 @@ function analysisLabel() {
   const a=state.access==='owner' && state.analysis;
   if(a?.reason) return 'Meal watch paused for review';
   if(a?.blocked) return 'Meal watch limit reached';
-  if(state.monitoring==='once') return a?.busy?'Checking one recording':'Waiting for next recording';
+  if(a?.paused) return 'Meal watch paused';
   return state.monitoring==='auto'?'Meal watch on':'Meal watch off';
 }
 function analysisPanel() {
@@ -331,8 +354,12 @@ function analysisPanel() {
     camera:'Check Ring access and the selected camera.',
     privacy:'The camera has privacy zones or their status could not be verified. No upload was authorized.',
     credentials:'OpenAI authorization failed. Check the AWS workload identity and its OpenAI project permissions.',
+    authTimeout:'OpenAI sign-in timed out. You can resume Meal watch when the service is available.',
+    authUnavailable:'Sign-in was temporarily unavailable. Try resuming in a few minutes.',
+    rateLimit:'OpenAI temporarily limited requests. Wait before resuming.',
+    overloaded:'OpenAI was temporarily overloaded. Try resuming in a few minutes.',
     quota:'Check API credits and rate limits before trying again.',
-    uncertain:'A request may have been charged. The $1 hold remains in the estimate. Check API usage.',
+    uncertain:'A request may have been charged. The estimate keeps $1 per unconfirmed request. Check API usage.',
     cleanup:'Temporary file deletion is unconfirmed. Check OpenAI files and usage.',
     overspend:'The last request cost more than its $1 reservation. Review pricing and usage.',
     interrupted:'Meal watch was interrupted. Review Ring and API usage before trying again.'
@@ -345,13 +372,13 @@ function analysisPanel() {
     '<small class="last-result">Last result · '+pretty(state.day,'short')+' at '+clock(last.at)+'<br>'+
       (failed?'<b>Failed</b> · '+checkReason(last.code):
         safe(last.count)+(last.count===1?' cat visit':' cat visits')+(event?' · '+event:''))+
-      ' · '+(last.cost===null?'Cost unknown':usd(last.cost))+'</small>':'';
+      ' · '+(last.cost===null?'Cost unknown':usd(last.cost))+
+      (last.retryHold?' · Includes a $1 hold for the first request':'')+'</small>':'';
   const active=a.mode!=='off';
-  const attention=reasons[a.reason] || (a.blocked==='daily'?'The daily limit resets at midnight Pacific.':
-    a.blocked?'There is less than $1 of budget left for another request.':'');
+  const attention=[reasons[a.reason],a.blocked==='daily'?'The daily limit resets at midnight Pacific.':
+    a.blocked?'There is less than $1 of budget left for another request.':''].filter(Boolean).join(' ');
   const actions=!a.ready?'<p>Choose Tuanz Cam under Settings → Ring camera first.</p>':active || a.blocked || a.busy?'':
-    button('mode:once','Check one new recording','primary wide')+
-    (a.tested && !a.reason?button('mode:auto','Turn on automatic meal watch','secondary wide'):'');
+    button('mode:auto',a.paused || a.reason?'Resume automatic meal watch':'Turn on automatic meal watch','primary wide');
   modal('Meal watch','<div class="analysis-summary"><b>'+analysisLabel()+'</b>'+
     '<div class="usage"><span>31-day estimate<strong>'+usd(a.used)+' / $80</strong></span>'+
     '<span>Attempts today<strong>'+safe(a.attempts)+' / 15</strong></span></div></div>'+
@@ -366,19 +393,20 @@ function analysisPanel() {
     '<p>The $80 cutoff is an estimate. Actual charges may differ.</p></div>'+
     actions+
     result+
-    (checks.length?'<details class="analysis-info"><summary>Failed checks · '+pretty(state.day,'short')+
-      ' ('+checks.length+')</summary>'+failureList(checks)+'</details>':'')+
+    checkHistory('Failed checks',checks.filter(f=>!skipped(f)))+
+    checkHistory('Skipped checks',checks.filter(skipped))+
     '<details class="analysis-info"><summary>What counts as eating?</summary>'+
     '<p>During a meal window, a visit to the PETKIT tray counts if she takes bites or licks of dry food in at least two different seconds.</p>'+
     (rule?'<p>It also counts if she spends at least <b>'+safe(rule.seconds)+' seconds</b> total with her head down in the tray within any <b>'+
       safe(rule.windowSeconds)+' seconds</b> of one visit. She can look up between dips. Pauses and drinking don’t count.</p>':'')+
     '</details>'+
     '<details class="analysis-info"><summary>Limits and privacy</summary>'+
-    '<p>Telltail reserves $1 per request, warns at $50 and allows 15 attempts per Pacific day. The $80 cutoff applies to Telltail’s 31-day estimate.</p>'+
+    '<p>Telltail reserves $1 per model request, warns at $50 and allows 15 attempts per Pacific day. The $80 cutoff applies to Telltail’s 31-day estimate.</p>'+
+    '<p>One retry is allowed for a temporary sign-in failure or an explicit rate or capacity rejection. A second model request counts toward both limits. Resuming only checks new motion.</p>'+
     '<p>Household members can edit the meal plan. Other events, including people and moving objects, are private to your account.</p></details>');
 }
 async function changeAnalysis(mode) {
-  if(pending || state.access!=='owner' || !state.analysis) return;
+  if(pending || state.access!=='owner' || !state.analysis || !['off','auto'].includes(mode)) return;
   pending=true;
   const id=turn;
   try {
@@ -566,9 +594,11 @@ function mealDetail(id) {
   const m = state.meals.find(item=>item.id===id);
   const related=state.visits.filter(v=>Date.parse(v.start)<Date.parse(m.monitoringEnds) && Date.parse(v.end)>Date.parse(m.opens));
   const checks=m.ate?[]:failedChecks().filter(f=>f.meal===id);
+  const failures=checks.filter(f=>!skipped(f));
   const reason=m.ate && related.some(v=>v.activity===m.food)?'':
     m.ate?(m.basis==='headDown'?'She met the head-down eating threshold at the PETKIT tray.':'She ate at the PETKIT tray.'):
-    m.gap?(checks.length>1?'Some checks failed. ':'A recording check failed. ')+'This meal won’t be marked missed.':
+    m.gap?(checks.length && !failures.length?'Meal watch was paused. ':
+      failures.length>1?'Some checks failed. ':'A recording check failed. ')+'This meal won’t be marked missed.':
     !m.started?'This meal window hasn’t started yet.':
     !m.monitored?'Telltail doesn’t have a full monitoring history for this meal.':
     m.pending?'A recording is still being checked.':

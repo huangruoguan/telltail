@@ -129,7 +129,7 @@ test('an empty filter does not claim the entire diary is empty',async()=>{
 test('routine meal watch modes have no Overview card or duplicate deadline shortcut',async()=>{
   for(const role of ['owner','member']) {
     const {click,data}=diary(role);
-    for(const mode of ['auto','off','once']) {
+    for(const mode of ['auto','off']) {
       data.monitoring=mode;
       if(role==='owner') data.analysis={mode,ready:true,used:120000,attempts:1};
       else data.selectedCamera=null;
@@ -144,12 +144,12 @@ test('routine meal watch modes have no Overview card or duplicate deadline short
 test('monitoring and spending warnings follow the date and precede the meals summary',async()=>{
   const {click,data}=diary('owner');
   data.meals[0].gap=true;
-  data.analysis={used:51000000,attempts:3,mode:'off',tested:true,ready:true,warning:true};
+  data.analysis={used:51000000,attempts:3,mode:'off',ready:true,warning:true};
   const overview=await click('tab:overview');
   assert.match(overview,/<\/header><main[^>]*><div class="date-control".*data-action="analysis".*\$50 spending warning.*data-action="meal:breakfast".*Breakfast check failed.*Meals observed/);
   assert.equal(overview.match(/class="notice/g).length,2);
   assert.doesNotMatch(overview,/\$51|31-day estimate/);
-  assert.match(await click('analysis'),/Meal watch off.*\$51\.00.*3 \/ 15.*Tuanz Cam.*OpenAI.*mode:once.*Check one new recording.*mode:auto.*Turn on automatic meal watch.*Limits and privacy/);
+  assert.match(await click('analysis'),/Meal watch off.*\$51\.00.*3 \/ 15.*Tuanz Cam.*OpenAI.*mode:auto.*Turn on automatic meal watch.*Limits and privacy/);
   data.meals[0].gap=false;
   assert.match(await click('tab:overview'),/date-control.*\$50 spending warning.*Meals observed/);
   data.analysis.warning=false;
@@ -162,10 +162,47 @@ test('monitoring and spending warnings follow the date and precede the meals sum
   data.analysis.reason='privacy';
   assert.match(await click('tab:overview'),/date-control.*Meal watch paused for review.*Meals observed/);
   data.analysis.reason=null;
-  data.analysis.mode=data.monitoring='once';
-  assert.match(await click('analysis'),/Waiting for next recording.*Pause meal watch/);
+  data.analysis.mode=data.monitoring='auto';
+  assert.match(await click('analysis'),/Meal watch on.*Pause meal watch/);
   data.analysis.busy=true;
-  assert.match(await click('analysis'),/Checking one recording.*Pause meal watch/);
+  assert.match(await click('analysis'),/Pause meal watch.*A recording is in progress/);
+});
+
+test('a paused owner can resume directly, with one action and separate failures and skips',async()=>{
+  const {click,data,api}=diary('owner');
+  const sent=[];
+  api.analysis=async(...args)=>sent.push(args);
+  data.revision=8;
+  data.meals[0].gap=true;
+  data.analysis={mode:'off',version:'v1',reason:'authTimeout',paused:true,ready:true,attempts:9,used:840000,
+    failedChecks:['authTimeout','paused','paused'].map((code,i)=>({
+      at:data.day+'T16:'+['00:40','01:12','01:36'][i]+'Z',code,meal:'breakfast'}))};
+  const overview=await click('tab:overview');
+  assert.match(overview,/Breakfast check failed.*OpenAI sign-in timed out/);
+  assert.doesNotMatch(overview,/3 checks failed|Missed Breakfast/);
+  const panel=await click('analysis');
+  assert.deepEqual(panel.match(/data-action="mode:\w+"/g),['data-action="mode:auto"']);
+  assert.match(panel,/Resume automatic meal watch.*Failed checks .*\(1\).*Skipped checks .*\(2\)/);
+  assert.match(panel,/8:00 AM.*8:01:12 AM.*8:01:36 AM/);
+  assert.doesNotMatch(panel,/Check one|one new recording|mode:once|The check timed out/);
+  assert.equal(panel.match(/Skipped when Meal watch paused/g).length,2);
+  await click('mode:once');
+  assert.deepEqual(sent,[]);
+  await click('mode:auto');
+  assert.deepEqual(sent,[['auto','v1',8]]);
+});
+
+test('automatic start is hidden for members and while busy, unready or out of budget',async()=>{
+  const {click,data}=diary('owner');
+  for(const condition of [{ready:false},{busy:true},{blocked:'daily'},{blocked:'budget'}]) {
+    data.analysis={mode:'off',paused:true,ready:true,reason:'credentials',used:0,attempts:0,...condition};
+    assert.doesNotMatch(await click('analysis'),/data-action="mode:/);
+  }
+  const member=diary('member');
+  member.data.analysis={mode:'off',ready:true,paused:true};
+  member.api.analysis=()=>assert.fail('a member cannot change Meal watch');
+  assert.doesNotMatch(await member.click('tab:settings'),/Meal watch|data-action="analysis"/);
+  await member.click('mode:auto');
 });
 
 test('members see coverage and missed-meal warnings without the owner’s controls or spending information',async()=>{
@@ -476,7 +513,7 @@ test('Meal watch explains both ways to count a dry meal using the current rule, 
   const {click,data}=diary('owner');
   for(const [mode,rule] of [['auto',headDownRule],['off',{seconds:15,windowSeconds:45}]]) {
     data.monitoring=mode;
-    data.analysis={mode,used:0,attempts:0,ready:true,tested:true};
+    data.analysis={mode,used:0,attempts:0,ready:true};
     data.headDownRule=rule;
     const html=await click('analysis');
     assert.match(html,/<details class="analysis-info"><summary>What counts as eating\?<\/summary>.*meal window.*PETKIT tray.*bites or licks of dry food.*two different seconds/);
@@ -505,7 +542,7 @@ test('each meal still shows the missed-meal check and pending status for both ro
 test('last result labels only a validated event type, handles previous records and keeps private details out of Settings',async()=>{
   const {click,data}=diary('owner');
   const last={at:Date.parse(data.visits[0].start),count:1,cost:60000,complete:true};
-  data.analysis={mode:'off',ready:true,tested:true,attempts:1,used:60000,last};
+  data.analysis={mode:'off',ready:true,attempts:1,used:60000,last};
   assert.match(await click('analysis'),/1 cat visit · \$0\.06/);
   for(const [type,label] of [['HUMAN','Human'],['OBJECT','Object'],['OTHER','Other']]) {
     Object.assign(last,{eventType:type,count:0,complete:true});

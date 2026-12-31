@@ -30,6 +30,52 @@ test('15 attempts per Pacific day and only one active attempt',()=>{
   state.active={};
   assert.equal(reserveAttempt(state,now+60001),false);
 });
+test('only the active submitted job can reserve a second dollar, once and within the rolling ceiling',()=>{
+  const state={charges:[{at:now,cost:ceiling-2*reserve+1}]};
+  assert.equal(reserveAttempt(state,now),true);
+  const job=state.active={stage:'started'};
+  assert.equal(reserveAttempt(state,now,job),false);
+  state.charges[0].cost--;
+  assert.equal(reserveAttempt(state,now,{...job}),false);
+  job.stage='uploading';
+  assert.equal(reserveAttempt(state,now,job),false);
+  job.stage='started';
+  assert.equal(reserveAttempt(state,now,job),true);
+  assert.equal(balance(state.charges,now).used,ceiling);
+  state.charges[0].cost-=reserve;
+  assert.equal(reserveAttempt(state,now,job),false);
+  assert.equal(balance(state.charges,now).attempts,2);
+});
+
+test('an old one-recording authorization is retired without processing or automatically starting',async()=>{
+  const day='2026-12-31',at=Date.parse(day+'T08:06:00-08:00');
+  const trackingSince=new Date(at-3600000).toISOString();
+  const diary={...blank(),trackingSince,link:{account:'test',selected:'food',cameras:[{id:'food',name:'Tuanz Cam'}]}};
+  const grant={account:'test',linkedAt:at-3600000,receipts:[]};
+  const camera=hash(JSON.stringify([grant.account,grant.linkedAt,'food',trackingSince]));
+  const pending=[{id:'old',day,expires:at+60000}];
+  const gap={id:'old',start:new Date(at).toISOString(),end:new Date(at+60000).toISOString(),pendingUntil:at+60000};
+  const records=new Map([
+    ['ANALYSIS#STATE',{mode:'once',version:'previous',pending,charges:[],seen:[],verified:camera,camera}],
+    ['DIARY#'+day,{visits:[],gaps:[gap,{...gap,id:'earlier',pendingUntil:at-1}]}]
+  ]);
+  const jobs=()=>analysisJobs({home:{read:()=>({diary,revision:3}),getGrant:()=>grant},clock:()=>at,
+    read:k=>structuredClone(records.get(k)),write:(k,v)=>records.set(k,structuredClone(v)),
+    enqueue:()=>assert.fail('no job allowed'),request:()=>assert.fail('no media allowed')});
+  assert.deepEqual(await jobs().broker({step:'prepare',id:'old'}),{action:'stop'});
+  const {analysis}=await jobs().display(diary,day,true);
+  assert.equal(analysis.mode,'off');
+  assert.equal(analysis.busy,false);
+  assert.equal(analysis.tested,undefined);
+  assert.deepEqual(analysis.failedChecks.map(f=>f.code),['paused','unfinished']);
+  assert.equal(records.get('ANALYSIS#STATE').verified,undefined);
+  assert.deepEqual(records.get('ANALYSIS#STATE').pending,[]);
+  await assert.rejects(jobs().control({mode:'auto',version:'previous',revision:3}));
+  await jobs().control({mode:'auto',version:analysis.version,revision:3});
+  assert.equal(records.get('ANALYSIS#STATE').mode,'auto');
+  assert.deepEqual(await jobs().broker({step:'prepare',id:'old'}),{action:'stop'});
+});
+
 test('a blocked motion remains a failed check for its own date after the spending limit resets',async()=>{
   const at=Date.parse('2026-12-31T08:06:00-08:00');
   let time=at;

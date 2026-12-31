@@ -2,6 +2,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {consumeDownload} from '../backend/ring-clip.mjs';
 import {analyzeClip} from '../backend/video.mjs';
 import {checkIdentity,workloadIdentity} from './identity.mjs';
+import {rejection} from './openai-error.mjs';
 
 // Exactly one opaque ID. No action, time, URL, secret or media from the queue.
 export function jobID(event,queue) {
@@ -13,7 +14,7 @@ export function jobID(event,queue) {
 }
 
 const check=ok=>{if(!ok) throw Error()};
-export async function runJob(id,{call,authenticate=workloadIdentity,remaining,request=fetch,sleep=delay,jitter=Math.random}) {
+export async function runJob(id,{call,authenticate=workloadIdentity,remaining,request=fetch,sleep=delay,jitter=Math.random,now=Date.now}) {
   let ticket;
   // Only poll for a short initial period, leaving time for a bounded GET,
   // upload, model call, cleanup and settlement within the Lambda timeout.
@@ -32,13 +33,33 @@ export async function runJob(id,{call,authenticate=workloadIdentity,remaining,re
     const result=await call({step,id,attempt,...fields});
     check(result.action==='proceed');
   };
-  let uploading=false;
+  let uploading=false,retried=false,expiresAt;
+  const retry=async(phase,{code,delayMs})=>{
+    if(retried || !Number.isSafeInteger(delayMs) || delayMs<0) return false;
+    // Leave room for the rest of the recording, including file deletion and
+    // settlement. Never shorten the provider's delay to fit a deadline.
+    const needed={auth:286000,upload:220000,model:175000}[phase];
+    const enough=ms=>remaining()>=needed+ms && (phase==='auth' || expiresAt-now()>=needed+ms);
+    const wait=delayMs+Math.floor(jitter()*1000);
+    if(!enough(wait)) return false;
+    retried=true;
+    await sleep(wait);
+    if(!enough(0)) return false;
+    await permit('retry',{phase,code});
+    return enough(0);
+  };
   try {
-    let token;
-    try {
-      ({token}=await authenticate());
-      check(typeof token==='string' && token.length>0);
-    } catch {outcome.failure='credentials';throw Error()}
+    outcome.failure='credentials';
+    let identity=await authenticate();
+    if(!identity.token) {
+      outcome.failure=identity.code??'credentials';
+      if(await retry('auth',identity)) identity=await authenticate();
+    }
+    const {token}=identity;
+    outcome.failure=identity.code??'credentials';
+    check(typeof token==='string' && token.length>0);
+    delete outcome.failure;
+    expiresAt=identity.expiresAt;
     check(remaining()>=250000);
     await consumeDownload(ticket,request,async(bytes,start,length)=>{
       await permit('upload',{start,length});
@@ -50,11 +71,16 @@ export async function runJob(id,{call,authenticate=workloadIdentity,remaining,re
           check(remaining()>=175000);
           await permit('start');
         },
-        rejected(status) {
-          if([400,401,402,403,413,429].includes(status)) uploading=false;
-          outcome.failure=[401,403].includes(status)?'credentials':
-            [402,429].includes(status)?'quota':'api';
+        async rejected(response,phase) {
+          const error=await rejection(response,false,now);
+          if([400,401,402,403,413,429].includes(response.status) || error.code==='overloaded') uploading=false;
+          outcome.failure=error.code;
+          if(!await retry(phase,error)) return false;
+          delete outcome.failure;
+          uploading=phase==='upload';
+          return true;
         },
+        modelTimeout(){outcome.failure='modelTimeout'},
         usage(data){
           const {input_tokens:input,output_tokens:output,input_tokens_details:detail}=data??{};
           outcome.usage={input,output,cached:detail?.cached_tokens,cacheWrite:detail?.cache_write_tokens};
@@ -66,8 +92,7 @@ export async function runJob(id,{call,authenticate=workloadIdentity,remaining,re
       if(Buffer.byteLength(JSON.stringify(result))<64000) outcome.output=result;
     });
   } catch {
-    // Neither file upload nor model submission has a retry path. Unknown
-    // upload outcomes require review even when a file ID never arrived.
+    // Unknown upload outcomes require review even if no file ID arrived.
     if(uploading) outcome.cleanupFailed=true;
   }
   for(let n=0;n<3;n++) {

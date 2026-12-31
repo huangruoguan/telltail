@@ -14,6 +14,10 @@ const ledgerKey='ANALYSIS#STATE';
 const stamp=t=>new Date(t).toISOString();
 const stop={action:'stop'};
 const wait={action:'wait'};
+const retryStages={auth:'reserved',upload:'uploading',model:'started'};
+const temporaryRejections=['rateLimit','overloaded'];
+const authFailures=['authTimeout','authUnavailable'];
+const pauseFailures=['credentials','quota',...authFailures,...temporaryRejections];
 const deviceBase='https://api.amazonvision.com/v1/devices/';
 
 // A mixed scene can leak background details even in a model's cat summary.
@@ -106,60 +110,70 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
   };
   // Reuse the existing encrypted claim. Only fixed codes, never provider
   // messages, identifiers, file URLs or scene descriptions, reach the UI.
-  function recordFailure(page,job,code,cost=0) {
+  function closeCheck(page,job,code) {
     const claim=page.gaps.find(g=>g.id===job.id);
-    if(!claim) return;
+    if(!claim || claim.code) return;
     delete claim.pendingUntil;
     claim.code=code;
     write('DIARY#'+job.day,page);
-    state.last={at:Date.parse(claim.start),status:'failed',code,cost};
+    return claim;
   }
-  const pause=reason=>{
-    if(reason) delete state.verified;
+  function recordFailure(page,job,code,cost=0) {
+    const claim=closeCheck(page,job,code);
+    if(claim) state.last={at:Date.parse(claim.start),status:'failed',code,cost,
+      ...(job.retry==='model'?{retryHold:true}:{})};
+  }
+  async function pause(reason) {
+    // Close queued checks in the same transaction as the pause. They never
+    // ran and must neither turn into timeouts nor replace the actual result.
+    for(const [day,jobs] of Map.groupBy(state.pending,j=>j.day)) {
+      const page=await getDay(day);
+      for(const job of jobs) closeCheck(page,job,job.expires<=clock()?'expired':'paused');
+    }
     delete state.watched;
     state.mode='off';
     state.reason=reason;
     state.version=randomUUID();
     state.pending=[];
-  };
+  }
   async function load(diary=home.read().diary) {
     if(state) return;
     state=await read(ledgerKey)??{mode:'off',version:'initial',pending:[],charges:[],seen:[]};
-    const expired=state.mode==='once' && state.pending.find(j=>j.expires<=clock());
-    if(expired) {
-      recordFailure(await getDay(expired.day),expired,'expired');
-      pause('interrupted');
+    // Never promote an old, single-recording authorization to automatic.
+    delete state.verified;
+    if(!['off','auto'].includes(state.mode)) {
+      await pause();
       save();
     }
     if(state.active && state.active.until<=clock()) {
       // A crashed sender may have paid. Keep its reservation and tombstone.
       const job=state.active;
       recordFailure(await getDay(job.day),job,'expired',null);
-      pause(state.active.stage==='started'?'uncertain':'interrupted');
+      await pause(state.active.stage==='started'?'uncertain':'interrupted');
       delete state.active;
       save();
     }
     if(state.mode!=='off' && state.camera!==camera(diary,home.getGrant())) {
-      pause('camera');
+      await pause('camera');
       save();
     }
   }
   function status(diary) {
     const available=camera(diary,home.getGrant());
-    const {mode,version,reason,last,active,verified}=state;
+    const {mode,version,reason,last,active}=state;
     return {mode,version,reason,last,busy:Boolean(active),ready:Boolean(available),
-      tested:Boolean(available && available===verified),...balance(state.charges,clock())};
+      paused:Boolean(mode==='off' && available && available===state.camera),...balance(state.charges,clock())};
   }
   async function control(command) {
     const {diary,revision}=home.read();
     await load(diary);
     const {mode,version,revision:expected}=command??{};
-    requireThat(['off','once','auto'].includes(mode),422);
-    if(mode==='off') pause(state.reason);
+    requireThat(['off','auto'].includes(mode),422);
+    if(mode==='off') await pause(state.reason);
     else {
       const s=status(diary);
       requireThat(s.ready && !s.busy && !s.blocked && s.mode==='off' && s.version===version &&
-        revision===expected && (mode==='once' || (s.tested && !s.reason)),
+        revision===expected,
       409,'Refresh and review the camera, schedule and analysis limits.');
       Object.assign(state,{mode,version:randomUUID(),since:clock(),reason:null,pending:[],
         camera:camera(diary,home.getGrant()),failures:0});
@@ -207,7 +221,9 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
         const meal=meals.find(w=>w.source===g.source && w.opens<=at && at<w.monitoringEnds) ??
           meals.find(w=>w.source===g.source && g.watchers?.includes(w.id) &&
             Date.parse(g.end)>w.opens && at<w.monitoringEnds);
-        return {at:g.start,meal:meal?.id,code:g.code??(g.pendingUntil?'expired':'unknown')};
+        // Previous releases also left pending claims behind on cancellation.
+        // An elapsed display timer alone cannot establish a timeout.
+        return {at:g.start,meal:meal?.id,code:g.code??(g.pendingUntil?'unfinished':'unknown')};
       });
     }
     return {page:{visits,gaps:page.gaps},analysis,
@@ -224,7 +240,6 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     if(!scope || receipt.at<state.since) return;
     let job=state.pending.find(j=>j.receipt===receipt.id);
     if(received.duplicate && (!job || job.sent)) return;
-    if(!job && state.mode==='once' && (state.pending.length || state.active)) return;
     if(!job) {
       const page=await getDay(scope.day);
       state.pending=state.pending.filter(j=>j.expires>clock());
@@ -234,14 +249,13 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       const gap={id:job.id,start:stamp(receipt.at),end:stamp(scope.end),watchers:[scope.meal],source:scope.source};
       if(!skipped) gap.pendingUntil=job.expires+7*minute;
       if(page.gaps.length>=100) {
-        pause('interrupted');
+        await pause('interrupted');
         save();
         return;
       }
       page.gaps.push(gap);
       if(skipped) {
         recordFailure(page,job,skipped);
-        if(state.mode==='once') pause();
         save();
         return;
       }
@@ -276,7 +290,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
   async function fail(job,code,reason) {
     recordFailure(await getDay(job.day),job,code);
     // A single overlong recording doesn't disable subsequent automatic checks.
-    if(reason || state.mode==='once') pause(reason);
+    if(reason) await pause(reason);
     return discard(job);
   }
   async function prepare(id) {
@@ -331,16 +345,19 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
   }
   async function finish(job,message) {
     const paid=job.stage==='started';
-    const cost=paid?estimate(message.usage):0;
-    if(cost!==null && paid) state.charges.at(-1).cost=cost;
+    const latest=paid?estimate(message.usage):0;
+    if(latest!==null && paid) state.charges.at(-1).cost=latest;
     if(!paid) state.charges.pop();
+    const retryHold=job.retry==='model';
+    const cost=latest===null?null:latest+(retryHold?reserve:0);
     let reason=message.cleanupFailed?'cleanup':
-      message.failure==='credentials'?'credentials':message.failure==='quota'?'quota':
-      cost===null?'uncertain':cost>reserve?'overspend':null;
+      pauseFailures.includes(message.failure)?message.failure:
+      latest===null?'uncertain':latest>reserve?'overspend':null;
     const page=await getDay(job.day);
     // The failure seen by the owner and the safety reason for pausing can
     // differ. An API error with unknown usage still retains its reservation.
-    const failure=message.failure==='api' && !message.cleanupFailed?'api':reason || job.failure;
+    const failure=message.cleanupFailed?'cleanup':job.failure ||
+      (['api','modelTimeout'].includes(message.failure)?message.failure:reason);
     const {code,rows,event}=failure?{code:failure}:
       !authorized(job)?{code:'cancelled'}:
       !paid?{code:job.stage==='reserved'?'download':'upload'}:
@@ -349,7 +366,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     if(code) {
       recordFailure(page,job,code,cost);
       state.failures=(state.failures??0)+1;
-      if(state.mode==='once' || state.failures>=2) reason??='interrupted';
+      if(state.failures>=2) reason??='interrupted';
     } else {
       page.gaps=page.gaps.filter(g=>g.id!==job.id);
       // Same encrypted daily record and one-use settlement as the visits.
@@ -360,12 +377,11 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       }
       page.visits.push(...rows);
       write('DIARY#'+job.day,page);
-      state.last={at:clock(),cost,count:rows.length,complete:true,
+      state.last={at:clock(),cost,count:rows.length,complete:true,...(retryHold?{retryHold:true}:{}),
         ...(event?{eventType:event.type}:{})};
       state.failures=0;
-      state.verified=state.camera;
     }
-    if(reason || state.mode==='once' || balance(state.charges,clock()).blocked==='budget') pause(reason);
+    if(reason || balance(state.charges,clock()).blocked==='budget') await pause(reason);
     save();
     return stop;
   }
@@ -376,20 +392,37 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     if(step==='prepare') return prepare(id);
     if(step==='unavailable') {
       const pending=state.pending.find(j=>j.id===id);
-      return pending?fail(pending,'unavailable',state.mode==='once'?'interrupted':null):stop;
+      return pending?fail(pending,'unavailable'):stop;
     }
     const job=state.active;
     if(!job || id!==job.id || attempt!==job.attempt) return stop;
     if(step==='finish') return finish(job,message);
     if(!authorized(job) || job.failure) return stop;
-    if(step==='upload' && job.stage==='reserved') {
+    if(step==='retry') {
+      // One durable permission across all phases of this recording. Recheck
+      // consent and budget after the wait. A lost approval is never replayed.
+      const {phase,code}=message;
+      const now=clock();
+      if(job.retry || typeof phase!=='string' || !Object.hasOwn(retryStages,phase) || retryStages[phase]!==job.stage ||
+        !(temporaryRejections.includes(code) || (phase==='auth' && authFailures.includes(code))) ||
+        job.expires<=now) return stop;
+      const model=phase==='model';
+      const blocked=balance(model?state.charges:state.charges.slice(0,-1),now).blocked;
+      if(blocked) {
+        job.failure=blocked;
+        save();
+        return stop;
+      }
+      if(model) {
+        if(!reserveAttempt(state,now,job)) return stop;
+      } else job.retry=phase;
+    } else if(step==='upload' && job.stage==='reserved') {
       if(!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || length<=0 || length>150000 ||
         Math.abs(start-job.at)>timingToleranceMs || Math.abs(length-job.durationMs)>timingToleranceMs ||
         start<job.bounds.opens || start+length>job.bounds.monitoringEnds) return stop;
       Object.assign(job,{start,length,stage:'uploading'});
     } else if(step==='start' && job.stage==='uploading') {
-      // This transition may succeed exactly once. A lost acknowledgement
-      // sacrifices this visit, never opening a second paid request.
+      // A lost acknowledgement never permits resending this transition.
       const now=clock();
       const blocked=balance(state.charges.slice(0,-1),now).blocked;
       if(blocked) {

@@ -498,7 +498,7 @@ async function pilot(t) {
     const {revision,analysis:{version}}=await diary();
     return (await h.post('analysis',cookie,{mode,revision,version})).status;
   };
-  const arm=async()=>{assert.equal(await mode('once'),200)};
+  const start=async()=>{assert.equal(await mode('auto'),200)};
   const motion=async(at=eight)=>{
     e.now=at;
     e.at=at;
@@ -538,6 +538,7 @@ async function pilot(t) {
       e.form=o.body;
       if(e.uploadLost) throw Error();
       await e.uploading?.();
+      if(e.fileResponses?.length) return e.fileResponses.shift();
       return Response.json({id:'file-synthetic'});
     }
     if(url.endsWith('/files/file-synthetic') && o.method==='DELETE') {
@@ -549,6 +550,7 @@ async function pilot(t) {
       e.body=JSON.parse(o.body);
       if(e.lost) throw Error();
       await e.processing?.();
+      if(e.modelResponses?.length) return e.modelResponses.shift();
       if(e.reject) return new Response(null,{status:e.reject});
       const visits=e.visits??[{from:0,to:30,station:'dispenser',activity:'EATING_DRY',clearIntake:false,intakeSeconds:[],
         sound:'dry_clicks',soundSeconds:[1,21],headDown:[{from:0,to:12},{from:16,to:28}],summary:'She ate kibble.'}];
@@ -564,16 +566,22 @@ async function pilot(t) {
     throw Error();
   };
   async function run(id) {
-    await runJob(id,{remaining:()=>420000,authenticate:async()=>e.missingKey?{failure:'sts'}:{token:'wif-test'},request,
-      sleep:async ms=>{e.now+=ms},jitter:()=>0,async call(message){
+    await runJob(id,{remaining:()=>e.remaining??420000,now:()=>e.now,request,
+      async authenticate(){
+        e.signIns=(e.signIns??0)+1;
+        if(e.missingKey) return {failure:'sts'};
+        return e.identities?.shift()??{token:'wif-test',expiresAt:e.now+(e.lifetime??299000)};
+      },
+      sleep:async ms=>{e.now+=ms;await e.waiting?.(ms)},jitter:()=>0,async call(message){
         const result=await h.broker(message);
         if(!result.action) throw Error('Broker failed');
         if(message.step==='finish' && ++count.saves===1 && e.lostSave) throw Error();
         if(message.step==='start' && e.lostStart) throw Error();
+        if(message.step==='retry' && e.lostRetry) throw Error();
         return result;
       }});
   }
-  return {...h,e,cookie,view:diary,mode,arm,motion,run,count};
+  return {...h,e,cookie,view:diary,mode,start,motion,run,count};
 }
 
 test('signed motion offers no media checks and stale clients cannot request one',async t=>{
@@ -592,17 +600,17 @@ test('signed motion offers no media checks and stale clients cannot request one'
   assert.deepEqual(h.queue,[]);
 });
 
-test('default off, owner-only versioned controls, no browser job route or replay on arming',async t=>{
+test('default off, owner-only versioned controls, no browser job route or replay on starting',async t=>{
   const h=await pilot(t);
   assert.equal((await h.view()).analysis.mode,'off');
-  assert.equal(await h.mode('auto'),409);
-  assert.equal((await h.post('analysis',h.cookie,{mode:'once',version:'stale'})).status,409);
+  assert.equal(await h.mode('once'),422);
+  assert.equal((await h.post('analysis',h.cookie,{mode:'auto',version:'stale'})).status,409);
   assert.equal((await h.post('analysis',h.cookie,{mode:'off'},'https://evil.invalid')).status,403);
   assert.equal((await h.post('analysis',h.cookie,{analysisJob:{step:'prepare'}})).status,422);
   assert.equal((await h.post('analysis/job',h.cookie,{step:'prepare'})).status,404);
   await h.motion();
   assert.equal(h.queue.length,0);
-  await h.arm();
+  await h.start();
   await h.event({at:eight});
   await h.event({source:'yard'});
   await h.event({at:eight+3600000});
@@ -612,12 +620,12 @@ test('default off, owner-only versioned controls, no browser job route or replay
   const member=await h.login();
   assert.equal((await h.diary(member)).analysis,undefined);
   assert.equal((await h.post('analysis',member,{mode:'off'})).status,403);
-  assert.equal((await h.view()).analysis.mode,'once');
+  assert.equal((await h.view()).analysis.mode,'auto');
 });
 
-test('cold-start end-to-end, one dry visit, owner review, safe settlement retry and recording deduplication',async t=>{
+test('cold-start end-to-end, one dry visit, safe settlement retry and recording deduplication',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   const id=await h.motion();
   assert.match(id,/^[a-f0-9-]{36}$/);
   await h.event({at:eight});
@@ -627,8 +635,8 @@ test('cold-start end-to-end, one dry visit, owner review, safe settlement retry 
   await h.run(id);
   const d=await h.view();
   assert.deepEqual(h.count,{history:1,get:1,uploads:1,paid:1,deletes:1,saves:2});
-  assert.equal(d.analysis.mode,'off');
-  assert.equal(d.analysis.tested,true);
+  assert.equal(d.analysis.mode,'auto');
+  assert.equal(d.analysis.tested,undefined);
   assert.equal(d.analysis.last.count,1);
   assert.equal(d.analysis.last.eventType,undefined);
   assert.equal(d.analysis.used,100000);
@@ -646,7 +654,6 @@ test('cold-start end-to-end, one dry visit, owner review, safe settlement retry 
   assert.ok(h.rows.has('DIARY#2026-12-30'));
   for(const row of h.rows.values()) assert.doesNotMatch(row.toString(),/file-synthetic|security_token|PETKIT|wif-test|ftyp/);
   assert.doesNotMatch(JSON.stringify(d),/file-synthetic|security_token|wif-test|recordingID/);
-  assert.equal(await h.mode('auto'),200);
   await h.run(await h.motion(eight+2*minute));
   assert.equal(h.count.paid,1);
   h.e.historyID='other';
@@ -666,9 +673,8 @@ test('private events use the same paid request and encrypted day, with no cat vi
     ['OTHER','A shadow crossed the floor.']
   ];
   const expected=[];
-  await h.arm();
+  await h.start();
   for(const [i,[type,summary]] of cases.entries()) {
-    if(i===1) assert.equal(await h.mode('auto'),200);
     h.e.otherEvent={type,summary,extra:'drop-this'};
     h.e.historyID='recording-'+i;
     const at=eight+2*i*minute;
@@ -696,7 +702,7 @@ test('private events use the same paid request and encrypted day, with no cat vi
 
 test('members never receive other events or mixed scene text, even via schedule updates',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   h.e.otherEvent={type:'HUMAN',summary:'A person crossed the kitchen.'};
   h.e.visits=[{activity:'DRINKING',from:1,to:6,station:'water',summary:'She drank as a person crossed the kitchen.',
     intakeSeconds:[],clearIntake:false,headDown:[],sound:'none',soundSeconds:[]}];
@@ -728,7 +734,7 @@ test('members never receive other events or mixed scene text, even via schedule 
 test('unsafe private text is discarded without affecting cat evidence or retrying',async t=>{
   const h=await pilot(t);
   h.e.otherEvent={type:'OBJECT',summary:'https://private.example/secret'};
-  await h.arm();
+  await h.start();
   await h.run(await h.motion());
   const d=await h.view();
   assert.doesNotMatch(JSON.stringify(d),/private.example/);
@@ -738,7 +744,7 @@ test('unsafe private text is discarded without affecting cat evidence or retryin
 
 test('queue failure is retryable, orphan dispatch after a failed commit cannot authorize a download',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   h.e.now=eight;
   h.e.failed=true;
   assert.equal((await h.event()).status,503);
@@ -760,30 +766,32 @@ for(const [flag,value,reason,cost,paid,deletes] of [
   ['cleanupFailed',true,'cleanup',100000,1,3],['uploadLost',true,'cleanup',0,0,0],
   ['missingKey',true,'credentials',0,0,0],['reject',429,'quota',1000000,1,1],
   ['reject',401,'credentials',1000000,1,1],['reject',503,'uncertain',1000000,1,1],
-  ['bad',true,'interrupted',100000,1,1],['sparse',true,'interrupted',100000,1,1]
+  ['bad',true,null,100000,1,1],['sparse',true,null,100000,1,1]
 ]) test('no paid retry on '+flag+' '+value,async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   h.e[flag]=value;
   const id=await h.motion();
   await h.run(id);
   await h.run(id);
   const {analysis}=await h.view();
-  assert.equal(analysis.mode,'off');
+  assert.equal(analysis.mode,reason?'off':'auto');
   assert.equal(analysis.reason,reason);
   assert.equal(analysis.used,cost);
   assert.equal(h.count.paid,paid);
   assert.equal(h.count.deletes,deletes);
   assert.ok(h.count.uploads<=1);
-  assert.equal(await h.mode('auto'),409);
+  assert.equal(await h.mode('auto'),reason?200:409);
+  assert.equal(h.count.paid,paid);
 });
 
 test('only one outstanding reservation, crash after paid fence stops all jobs and holds one dollar',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   const id=await h.motion(),a=await h.broker({step:'prepare',id});
-  await h.motion(eight+2*minute);
-  assert.equal(h.queue.length,1);
+  const queued=await h.motion(eight+2*minute);
+  assert.equal(h.queue.length,2);
+  assert.equal((await h.broker({step:'prepare',id:queued})).action,'wait');
   assert.equal((await h.broker({step:'prepare',id})).action,'stop');
   const pair={id,attempt:a.attempt};
   assert.equal((await h.broker({...pair,step:'upload',start:a.at,length:a.durationMs})).action,'proceed');
@@ -792,6 +800,7 @@ test('only one outstanding reservation, crash after paid fence stops all jobs an
   assert.equal((await h.broker({...pair,step:'start'})).action,'stop');
   h.e.now+=8*minute;
   await h.run(id);
+  await h.run(queued);
   const s=(await h.view()).analysis;
   assert.equal(s.reason,'uncertain');
   assert.equal(s.used,1000000);
@@ -802,9 +811,8 @@ test('only one outstanding reservation, crash after paid fence stops all jobs an
 
 test('concurrent auto jobs wait behind the single durable reservation',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   await h.run(await h.motion());
-  assert.equal(await h.mode('auto'),200);
   h.e.historyID='auto';
   const id=await h.motion(eight+2*minute);
   assert.equal((await h.broker({step:'prepare',id})).action,'download');
@@ -817,7 +825,7 @@ test('concurrent auto jobs wait behind the single durable reservation',async t=>
 test('pause during download, upload or inference prevents further disclosure and settles any started call',async t=>{
   for(const step of ['downloading','uploading','processing']) {
     const h=await pilot(t);
-    await h.arm();
+    await h.start();
     h.e[step]=async()=>{assert.equal(await h.mode('off'),200)};
     await h.run(await h.motion());
     const d=await h.view();
@@ -832,7 +840,7 @@ test('pause during download, upload or inference prevents further disclosure and
 test('unknown or configured zones, wrong interval, repeated not-ready history and stale jobs never reach OpenAI',async t=>{
   for(const scenario of [{zones:null},{zones:[{}]},{offset:-1001},{noHistory:true},{ringStatus:425},{expired:true}]) {
     const h=await pilot(t);
-    await h.arm();
+    await h.start();
     const id=await h.motion();
     Object.assign(h.e,scenario);
     if(scenario.expired) h.e.now+=6*minute;
@@ -846,7 +854,7 @@ test('unknown or configured zones, wrong interval, repeated not-ready history an
 
 test('readiness polls reuse the same interval and a complete HTTP 200 can omit length',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   h.e.noLength=true;
   h.e.readiness=[416,425,303];
   await h.run(await h.motion());
@@ -854,7 +862,7 @@ test('readiness polls reuse the same interval and a complete HTTP 200 can omit l
   assert.equal(h.count.history,3);
   const requests=h.calls.filter(c=>c.url.endsWith('/download')).map(c=>c.opts.body);
   assert.equal(new Set(requests).size,1);
-  assert.equal((await h.view()).analysis.tested,true);
+  assert.equal((await h.view()).analysis.last.complete,true);
 });
 
 const planOf=view=>view.meals.map(({id,name})=>({id,name,start:view.schedule[id]}));
@@ -874,9 +882,8 @@ async function morning(t) {
   plan[0].start=360;
   await savePlan(h,plan,h.cookie,{monitoring:300});
   h.e.visits=[];
-  await h.arm();
+  await h.start();
   await h.run(await h.motion(eight-minute));
-  assert.equal(await h.mode('auto'),200);
   delete h.e.visits;
   h.e.historyID='breakfast-recording';
   return h;
@@ -987,7 +994,7 @@ test('a plan save reads one local day even for many meals or a historical URL an
 
 test('a custom serving gates signed motion, recording bounds, the dry meal result and the shared diary',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   await h.post('household',h.cookie,share);
   h.e.claims=second;
   const member=await h.login();
@@ -1014,7 +1021,6 @@ test('a custom serving gates signed motion, recording bounds, the dry meal resul
   const removed=await savePlan(h,base);
   assert.equal(removed.meals.length,2);
   assert.deepEqual(removed.visits,current.visits);
-  await h.arm();
   await h.motion(eight+80*minute);
   assert.equal(h.queue.length,1);
 });
@@ -1022,7 +1028,7 @@ test('a custom serving gates signed motion, recording bounds, the dry meal resul
 test('renaming or adding another meal preserves the current job, removing or moving it prevents a download',async t=>{
   for(const edit of ['rename','add','move','remove']) {
     const h=await pilot(t);
-    await h.arm();
+    await h.start();
     const job=await h.motion(eight+2*minute);
     const meals=planOf(await h.view());
     if(edit==='rename') meals[0].name='First serving';
@@ -1043,10 +1049,13 @@ test('renaming or adding another meal preserves the current job, removing or mov
 
 test('adding a meal mid-window never permits earlier motion or gives it a retroactive missed verdict',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   h.e.now=eight+5*minute;
-  const view=await savePlan(h,[{name:'Brunch',start:482}]);
+  // Automatic coverage began at 8:00. A new 7:58 serving is missing its
+  // first two minutes, even though the old breakfast covered 8:00–8:05.
+  const view=await savePlan(h,[{name:'Brunch',start:478}],h.cookie,{grace:5});
   assert.equal(view.meals[0].monitored,false);
+  assert.equal(view.meals[0].due,true);
   assert.equal(view.meals[0].alert,false);
   await h.event({at:eight+4*minute});
   assert.equal(h.queue.length,0);
@@ -1071,7 +1080,7 @@ test('large meal plans survive a second save without raising limits for unrelate
 test('grace does not control analysis, but camera or monitoring edits cancel outstanding work',async t=>{
   for(const edit of ['grace','camera','monitoring','revoke']) {
     const h=await pilot(t);
-    await h.arm();
+    await h.start();
     const id=await h.motion(eight+2*minute);
     const d=await h.view();
     if(edit==='camera') await h.choose(h.cookie,'yard');
@@ -1088,7 +1097,7 @@ test('grace does not control analysis, but camera or monitoring edits cancel out
 
 test('one bounded refresh for an expired Ring grant, no reauthorization or catch-up',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   await h.run(await h.motion(eight+5*60*minute));
   assert.equal(h.calls.filter(c=>c.url.includes('oauth.ring.com')).length,2);
   assert.equal(h.count.paid,1);
@@ -1096,7 +1105,7 @@ test('one bounded refresh for an expired Ring grant, no reauthorization or catch
 
 test('an overlong recording fails from metadata without any media, authorization, charge or retry',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   h.e.length=180000;
   const id=await h.motion();
   await h.run(id);
@@ -1107,8 +1116,7 @@ test('an overlong recording fails from metadata without any media, authorization
   const d=await h.view();
   assert.deepEqual(d.analysis.last,{at:eight,status:'failed',code:'duration',cost:0});
   assert.deepEqual(d.analysis.failedChecks,[{at:new Date(eight).toISOString(),meal:'breakfast',code:'duration'}]);
-  assert.equal(d.analysis.mode,'off');
-  assert.equal(d.analysis.tested,false);
+  assert.equal(d.analysis.mode,'auto');
   assert.equal(d.analysis.attempts,0);
   assert.equal(d.analysis.used,0);
   assert.deepEqual(d.visits,[]);
@@ -1119,7 +1127,7 @@ test('an overlong recording fails from metadata without any media, authorization
 
 test('a single uninspected second fails the entire review, including valid-looking visits and private events',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   h.e.omitted=1;
   h.e.otherEvent={type:'HUMAN',summary:'A person approached the camera.'};
   const id=await h.motion();
@@ -1184,7 +1192,7 @@ test('failures stay on the selected day through a successful non-meal, the deadl
 
 test('a rejected OpenAI request reports an API failure while preserving the unknown charge hold',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   h.e.reject=503;
   await h.run(await h.motion());
   const d=await h.view();
@@ -1201,9 +1209,8 @@ test('a rejected OpenAI request reports an API failure while preserving the unkn
 test('a sixteenth attempt is a daily limit failure without another queued job, download or charge',async t=>{
   const h=await pilot(t);
   h.e.visits=[];
-  await h.arm();
+  await h.start();
   for(let i=0;i<15;i++) {
-    if(i===1) assert.equal(await h.mode('auto'),200);
     h.e.historyID='check-'+i;
     await h.run(await h.motion(eight+2*i*minute));
   }
@@ -1224,11 +1231,10 @@ test('a sixteenth attempt is a daily limit failure without another queued job, d
   assert.deepEqual(h.count,counts);
 });
 
-test('two consecutive invalid auto results stop further spending and require a new successful test',async t=>{
+test('two consecutive invalid results pause spending until the owner explicitly resumes',async t=>{
   const h=await pilot(t);
-  await h.arm();
+  await h.start();
   await h.run(await h.motion());
-  assert.equal(await h.mode('auto'),200);
   h.e.bad=true;
   for(let i=1;i<=3;i++) {
     h.e.historyID='recording'+i;
@@ -1238,6 +1244,238 @@ test('two consecutive invalid auto results stop further spending and require a n
   assert.equal(h.count.paid,3);
   assert.equal(d.analysis.used,300000);
   assert.equal(d.analysis.mode,'off');
-  assert.equal(d.analysis.tested,false);
+  assert.equal(d.analysis.paused,true);
   assert.equal(d.analysis.reason,'interrupted');
+  assert.equal(await h.mode('auto'),200);
+  assert.equal((await h.view()).analysis.reason,null);
+  assert.equal(h.count.paid,3);
+});
+
+const signInTimeout={failure:'exchange-timeout',code:'authTimeout',delayMs:5000};
+const limited=(headers={})=>Response.json({error:{type:'rate_limit_error',code:'rate_limit_exceeded',
+  message:'never-persist-this'}},{status:429,headers});
+const overloaded=()=>Response.json({error:{type:'service_unavailable_error',code:'server_is_overloaded'}},{status:503});
+
+test('a sign-in failure pauses two waiting checks immediately without fabricating timeouts or replacing the cause',async t=>{
+  const h=await morning(t);
+  const at=eight+75*minute+40000;
+  const id=await h.motion(at);
+  for(const offset of [32000,56000]) assert.equal((await h.event({at:at+offset})).status,200);
+  assert.equal(h.queue.length,4); // Includes the successful earlier check.
+  const before=await h.view(), payments=h.count.paid;
+  h.e.identities=[signInTimeout,signInTimeout];
+  const attempts=h.e.signIns;
+  await h.run(id);
+  const paused=await h.view();
+  assert.equal(h.e.signIns-attempts,2);
+  assert.equal(paused.analysis.mode,'off');
+  assert.equal(paused.analysis.paused,true);
+  assert.equal(paused.analysis.reason,'authTimeout');
+  assert.deepEqual(paused.analysis.last,{at,status:'failed',code:'authTimeout',cost:0});
+  assert.deepEqual(paused.analysis.failedChecks.map(x=>x.code),['authTimeout','paused','paused']);
+  assert.equal(paused.analysis.used,before.analysis.used);
+  assert.equal(paused.analysis.attempts,before.analysis.attempts);
+  assert.equal(h.count.get,payments);
+  assert.equal(h.count.uploads,payments);
+  assert.equal(h.count.paid,payments);
+  await h.start();
+  const counts={...h.count};
+  for(const queued of h.queue.slice(1)) await h.run(queued);
+  h.e.now+=15*minute;
+  const later=await h.view();
+  assert.equal(later.analysis.reason,null);
+  assert.equal(later.analysis.mode,'auto');
+  assert.deepEqual(later.analysis.failedChecks,paused.analysis.failedChecks);
+  assert.deepEqual(h.count,counts);
+  assert.equal(later.meals[0].alert,false);
+});
+
+test('a transient sign-in failure can recover with a single retry before any media or model request',async t=>{
+  const h=await pilot(t);
+  await h.start();
+  h.e.identities=[signInTimeout];
+  const waits=[];
+  h.e.waiting=ms=>waits.push(ms);
+  await h.run(await h.motion());
+  const view=await h.view();
+  assert.deepEqual(waits,[5000]);
+  assert.equal(h.e.signIns,2);
+  assert.deepEqual(h.count,{history:1,get:1,uploads:1,paid:1,deletes:1,saves:1});
+  assert.equal(view.analysis.mode,'auto');
+  assert.equal(view.analysis.attempts,1);
+  assert.equal(view.analysis.used,100000);
+  assert.deepEqual(view.analysis.failedChecks,[]);
+});
+
+test('a temporary model rejection reuses one file, debits two attempts and saves one result across redelivery',async t=>{
+  for(const [response,delay] of [[limited({'Retry-After':'7'}),7000],[overloaded(),5000]]) {
+    const h=await pilot(t);
+    await h.start();
+    const waits=[];
+    h.e.waiting=ms=>waits.push(ms);
+    h.e.modelResponses=[response];
+    const id=await h.motion();
+    await h.run(id);
+    await h.run(id);
+    const d=await h.view();
+    assert.deepEqual(waits,[delay]);
+    assert.equal(h.e.signIns,1);
+    assert.deepEqual(h.count,{history:1,get:1,uploads:1,paid:2,deletes:1,saves:1});
+    assert.equal(d.analysis.attempts,2);
+    assert.equal(d.analysis.used,1100000);
+    assert.equal(d.analysis.last.retryHold,true);
+    assert.equal(d.analysis.last.cost,d.analysis.used);
+    assert.equal(d.analysis.mode,'auto');
+    assert.equal(d.visits.length,1);
+    assert.deepEqual(d.analysis.failedChecks,[]);
+    assert.doesNotMatch(JSON.stringify(d),/never-persist-this|wif-test|file-synthetic/);
+  }
+});
+
+test('the broker permits one matching retry and rejects stale, malformed or unsafe requests',async t=>{
+  const h=await pilot(t);
+  await h.start();
+  const id=await h.motion();
+  const ticket=await h.broker({id,step:'prepare'});
+  const pair={id,attempt:ticket.attempt};
+  const retry=overrides=>h.broker({...pair,step:'retry',phase:'model',code:'rateLimit',...overrides});
+  assert.equal((await retry({})).action,'stop');
+  await h.broker({...pair,step:'upload',start:ticket.at,length:ticket.durationMs});
+  await h.broker({...pair,step:'start'});
+  for(const invalid of [{phase:['model']},{phase:'upload'},{code:'authTimeout'},{code:'api'},
+    {code:'quota'},{code:'modelTimeout'},{attempt:'wrong'}])
+    assert.equal((await retry(invalid)).action,'stop');
+  assert.equal((await h.view()).analysis.attempts,1);
+  assert.equal((await retry({})).action,'proceed');
+  assert.equal((await retry({})).action,'stop');
+  assert.equal((await retry({code:'overloaded'})).action,'stop');
+  const {analysis}=await h.view();
+  assert.equal(analysis.attempts,2);
+  assert.equal(analysis.used,2000000);
+});
+
+test('worker uses separate upload and model timers and an explicit upload denial makes no paid request',async t=>{
+  const h=await pilot(t);
+  await h.start();
+  const deadlines=[];
+  const original=AbortSignal.timeout;
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    deadlines.push(ms);
+    return original(ms);
+  });
+  await h.run(await h.motion());
+  assert.ok(deadlines.includes(45000));
+  assert.ok(deadlines.includes(120000));
+  assert.ok(!deadlines.includes(90000));
+  h.e.historyID='denied';
+  h.e.fileResponses=[new Response(null,{status:403})];
+  await h.run(await h.motion(eight+2*minute));
+  const {analysis}=await h.view();
+  assert.equal(analysis.reason,'credentials');
+  assert.equal(analysis.last.cost,0);
+  assert.equal(analysis.attempts,1);
+  assert.equal(h.count.uploads,2);
+  assert.equal(h.count.paid,1);
+  assert.equal(h.count.deletes,1);
+});
+
+test('the retry is shared across authentication, upload and model submission',async t=>{
+  for(const stage of ['auth','upload','model']) {
+    const h=await pilot(t);
+    await h.start();
+    if(stage==='auth') h.e.identities=[signInTimeout];
+    if(stage==='upload') h.e.fileResponses=[limited()];
+    h.e.modelResponses=[overloaded(),limited(),limited()];
+    const waits=[];
+    h.e.waiting=ms=>waits.push(ms);
+    await h.run(await h.motion());
+    const {analysis:a}=await h.view();
+    assert.deepEqual(waits,[5000],JSON.stringify({stage,counts:h.count,last:a.last}));
+    assert.equal(h.e.signIns,stage==='auth'?2:1);
+    assert.equal(h.count.get,1);
+    assert.equal(h.count.uploads,stage==='upload'?2:1);
+    assert.equal(h.count.paid,stage==='model'?2:1);
+    assert.equal(a.attempts,h.count.paid);
+    assert.equal(a.used,h.count.paid*1000000);
+    assert.equal(h.count.deletes,1);
+    assert.equal(a.mode,'off');
+    assert.equal(a.last.code,stage==='model'?'rateLimit':'overloaded');
+    assert.equal(a.last.cost,null);
+  }
+});
+
+test('quota, veto, unknown rejection, time and token limits prevent another paid request',async t=>{
+  for(const [response,changes] of [
+    [Response.json({error:{code:'project_spend_limit_exceeded'}},{status:429}),{}],
+    [Response.json({error:{code:'insufficient_quota'}},{status:429}),{}],
+    [limited({'x-should-retry':'false'}),{}],
+    [limited({'retry-after':'500'}),{}],
+    [limited({'retry-after':'70'}),{lifetime:240000}],
+    [limited({'retry-after':'120'}),{remaining:275000}],
+    [Response.json({error:{code:'unknown'}},{status:503}),{}],
+    [Response.json({error:{code:'server_is_overloaded'},usage:{input_tokens:5}},{status:503}),{}]
+  ]) {
+    const h=await pilot(t);
+    await h.start();
+    const waits=[];
+    Object.assign(h.e,changes,{modelResponses:[response],waiting:ms=>waits.push(ms)});
+    await h.run(await h.motion());
+    assert.deepEqual(waits,[]);
+    assert.equal(h.count.uploads,1);
+    assert.equal(h.count.paid,1);
+    assert.equal(h.count.deletes,1);
+    assert.equal((await h.view()).analysis.mode,'off');
+  }
+});
+
+test('a pause during backoff or a lost retry approval cannot send a second analysis',async t=>{
+  for(const lost of [false,true]) {
+    const h=await pilot(t);
+    await h.start();
+    h.e.modelResponses=[limited()];
+    h.e.lostRetry=lost;
+    if(!lost) h.e.waiting=async()=>assert.equal(await h.mode('off'),200);
+    const id=await h.motion();
+    await h.run(id);
+    await h.run(id);
+    const d=await h.view();
+    assert.equal(h.count.paid,1);
+    assert.equal(h.count.uploads,1);
+    assert.equal(h.count.deletes,1);
+    assert.equal(d.analysis.mode,'off');
+    assert.equal(d.analysis.attempts,lost?2:1);
+    assert.equal(d.visits.length,0);
+  }
+});
+
+test('the fifteenth model submission cannot start a sixteenth on a capacity rejection',async t=>{
+  const h=await pilot(t);
+  await h.start();
+  for(let i=0;i<15;i++) {
+    h.e.historyID='model-'+i;
+    if(i===14) h.e.modelResponses=[overloaded()];
+    await h.run(await h.motion(eight+i*2*minute));
+  }
+  const {analysis}=await h.view();
+  assert.equal(analysis.blocked,'daily');
+  assert.equal(analysis.attempts,15);
+  assert.equal(analysis.last.code,'daily');
+  assert.equal(h.count.paid,15);
+  assert.equal(await h.mode('auto'),409);
+});
+
+test('a timed-out model request retains the hold, has a specific reason, and is never repeated',async t=>{
+  const h=await pilot(t);
+  await h.start();
+  h.e.processing=()=>{throw new DOMException('secret details','TimeoutError')};
+  const id=await h.motion();
+  await h.run(id);
+  await h.run(id);
+  const {analysis}=await h.view();
+  assert.equal(analysis.last.code,'modelTimeout');
+  assert.equal(analysis.reason,'uncertain');
+  assert.equal(analysis.used,1000000);
+  assert.equal(h.count.paid,1);
+  assert.equal(h.count.deletes,1);
+  assert.doesNotMatch(JSON.stringify(analysis),/secret details/);
 });

@@ -7,16 +7,25 @@ const check=ok=>requireThat(ok,502,'Analysis unavailable.');
 const timeout=ms=>AbortSignal.timeout(ms);
 const options={redirect:'error',cache:'no-store'};
 
+// The worker can grant one extra send only after an explicit rejection.
+// Lost connections, timeouts, and invalid successful responses never loop.
+async function submit(send,phase,guard) {
+  for(let n=0;n<2;n++) {
+    const response=await send();
+    if(response.ok) return response.json();
+    if(!guard || !await guard.rejected(response,phase)) break;
+  }
+  check(false);
+}
+
 async function upload(request,auth,bytes,guard) {
   const form=new FormData();
   form.append('purpose','user_data');
   form.append('expires_after[anchor]','created_at');
   form.append('expires_after[seconds]','3600');
   form.append('file',new Blob([bytes],{type:'video/mp4'}),'observation.mp4');
-  const response=await request(api+'/files',{...options,method:'POST',headers:auth,body:form,signal:timeout(guard?45000:90000)});
-  if(!response.ok) guard?.rejected(response.status);
-  check(response.ok);
-  const {id}=await response.json();
+  const {id}=await submit(()=>request(api+'/files',{...options,method:'POST',headers:auth,body:form,
+    signal:timeout(guard?45000:90000)}),'upload',guard);
   check(typeof id==='string' && /^file[-_][a-z0-9_-]+$/i.test(id));
   return id;
 }
@@ -49,11 +58,10 @@ async function inspect(request,auth,id,includeAudio,guard,includeEvents) {
     body.service_tier='default';
     await guard.start();
   }
-  const result=await request(api+'/responses',{...options,method:'POST',headers:{...auth,'Content-Type':'application/json'},
-    signal:timeout(guard?120000:180000),body:JSON.stringify(body)});
-  if(!result.ok) guard?.rejected(result.status);
-  check(result.ok);
-  const response=await result.json();
+  // Reuse the same temporary file. Deletion runs once in the outer finally.
+  const response=await submit(()=>request(api+'/responses',{...options,method:'POST',
+    headers:{...auth,'Content-Type':'application/json'},signal:timeout(guard?120000:180000),
+    body:JSON.stringify(body)}),'model',guard);
   guard?.usage(response.usage);
   check(response.status==='completed' && Array.isArray(response.output));
   const calls=new Map(response.output.filter(c=>c.type==='video_read_call' && c.call_id &&
@@ -106,12 +114,13 @@ export async function analyzeClip(bytes,{apiKey,request=fetch,stillSelected=()=>
     try {
       check(apiKey && stillSelected() && bytes.length>12 && bytes.length<=maxSize &&
         bytes.toString('ascii',4,8)==='ftyp');
-      id=await upload(request,auth,bytes);
+      id=await upload(request,auth,bytes,guard);
       guard?.uploaded();
     } finally {bytes.fill(0)}
     check(stillSelected());
     return await inspect(request,auth,id,includeAudio,guard,includeEvents);
-  } catch {
+  } catch(error) {
+    if(id && error?.name==='TimeoutError') guard?.modelTimeout();
     // Provider errors can contain request bodies, URLs and credentials.
     throw new RequestError(502,'Analysis unavailable.');
   } finally {

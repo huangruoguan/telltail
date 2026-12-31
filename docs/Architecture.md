@@ -17,7 +17,7 @@ flowchart TD
     W -->|History, camera configuration, download request| R
     A -->|One approved download| C[Ring media host]
     A -->|Short-lived identity| T[AWS STS]
-    A -->|Token exchange, temporary file, one analysis, deletion| M[OpenAI]
+    A -->|Token exchange, temporary file, analysis, deletion| M[OpenAI]
 ```
 
 ## Who can do what
@@ -33,10 +33,10 @@ flowchart TD
 ## From motion to text
 
 1. The [receiver](../backend/ring-staging.mjs) verifies the webhook signature over the original bytes. It checks the account, selected device, event time and monitoring windows. It records a deduplicated receipt even with analysis off. A receipt alone never counts as a visit.
-2. The [job coordinator](../backend/analysis-jobs.mjs) accepts newly authorized motion for the unique selected **Tuanz Cam**. It records pending coverage and enqueues a random ID. With analysis off this step stops before the queue. One-recording mode waits for a new eligible event. Automatic mode requires a separate owner action.
+2. When the owner turns on Meal watch, the [job coordinator](../backend/analysis-jobs.mjs) accepts new eligible motion for the selected **Tuanz Cam**. It records pending coverage and enqueues a random ID. With Meal watch off, this step stops before the queue.
 3. After the queue delay, the worker calls the web Lambda directly. The web Lambda checks consent, time, budget and camera access again. It [matches a single history event](../backend/recording.mjs), checks privacy zones and requests a short-lived Ring download URL. Unavailable or ambiguous evidence cannot authorize a download.
 4. The [worker](../aws/analysis.mjs) uses [workload identity](../aws/identity.mjs) and downloads the MP4 into memory. The [URL checks](../backend/ring-download.mjs) run in both functions. The media host receives no Ring bearer token. The worker rechecks authorization before upload and again before paid analysis.
-5. One [GPT request](GPT-Prompt.md) covers cat visits and other activity. Telltail requests deletion of the temporary upload. The web Lambda settles any cost and accepts observations only after verifying coverage of every second. A failed check records a time and a reason code. It cannot add a visit, a private event or meal credit.
+5. A single [GPT response](GPT-Prompt.md) covers cat visits and other activity. The worker can retry once across all OpenAI steps, only for a temporary sign-in error or an explicit rate or capacity rejection. Another model submission requires its own [spending reservation](Analysis-Staging.md#request-and-spending-controls). Telltail requests deletion of the temporary upload. The web Lambda settles the cost and accepts observations only after verifying coverage of every second. A failed check records a time and a reason code. It cannot add a visit, a private event or meal credit.
 
 See [analysis safeguards](Analysis-Staging.md) for retry limits, upload cleanup and the scope of the spending estimate.
 
@@ -54,7 +54,7 @@ The shared plan in `staging-v1` stores a stable ID, display name and local servi
 
 The daily record retains failed checks in the existing `gaps` list. The owner sees the event times and reasons under **Meal watch** for the selected date. Household members receive the shared meal result without failure codes, motion timestamps or spending details. Overview groups failures by meal. Confirmed eating clears that meal’s failure card without erasing its history. Passing the deadline, resetting a usage limit or successfully checking a different recording without eating does not clear it. A known failure before a deadline prevents an unsupported missed verdict. Other meals are evaluated independently.
 
-Only the owner can post to `/api/v1/analysis`. The encrypted payload of `ANALYSIS#STATE` stores one `mode` value (`off`, `once` or `auto`). The next webhook checks that value. It survives closing the PWA and deploying application updates. A one-recording request returns to `off` after settlement. Automatic analysis continues until paused by the owner or a safeguard.
+Only the owner can post to `/api/v1/analysis`. The encrypted `ANALYSIS#STATE` stores `mode` as `off` or `auto`. The next webhook checks that value. Closing the PWA and deploying updates preserve the choice. A pause closes queued checks as skipped. Resuming requires a fresh owner action and covers new motion only. The previous single-recording mode returns to `off` on first use and can never start automatic monitoring.
 
 These keys assume one household. Its ID is part of the authenticated encryption context for the ledger and daily records. It is absent from the partition key. No Telltail table, queue or release bucket stores the actual recordings. Ring retains the originals according to the Ring account settings. Treat signed URLs, tokens and invocation bodies as private.
 

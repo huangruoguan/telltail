@@ -29,9 +29,15 @@ export function balance(charges,now) {
   return {used,attempts,warning:used>=warning,blocked:used+reserve>ceiling?'budget':attempts>=dailyLimit?'daily':null};
 }
 
-export function reserveAttempt(state,now) {
-  if(balance(state.charges,now).blocked || state.active) return false;
+export function reserveAttempt(state,now,retryOf) {
+  // Only the current, already submitted job can add a second reservation.
+  // Keep the original dollar when the provider did not return usage.
+  if(retryOf!==undefined) {
+    if(!retryOf || state.active!==retryOf || retryOf.stage!=='started' || retryOf.retry) return false;
+  } else if(state.active) return false;
+  if(balance(state.charges,now).blocked) return false;
   state.charges=state.charges.filter(c=>c.at>now-31*dayMs);
   state.charges.push({at:now,day:billingDay(now),cost:reserve});
+  if(retryOf) retryOf.retry='model';
   return true;
 }
