@@ -36,7 +36,6 @@ jobs:
           make aws-synth
           bash -n .github/scripts/deploy.sh
           python3 -B .github/scripts/infrastructure.py infra/cdk.out validate
-          python3 -B Tools/package-enrollment.py infra/cdk.out/telltail-foundation.template.json infra/cdk.out/telltail-enroll.py
           mkdir release
           cp infra/cdk.out/{telltail-*.template.json,asset.*.zip} release/
           cd release
@@ -48,7 +47,6 @@ jobs:
           name: telltail-foundation
           path: |
             infra/cdk.out/telltail-foundation.template.json
-            infra/cdk.out/telltail-enroll.py
           if-no-files-found: error
           retention-days: 14
       - name: Save the tested release

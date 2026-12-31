@@ -1,6 +1,6 @@
 import {strict as assert} from 'node:assert';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, readdirSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, test} from 'node:test';
@@ -64,7 +64,10 @@ function grants(identity, expected) {
   for (const statement of identity.Policies[0].PolicyDocument.Statement) {
     assert.equal(statement.Effect, 'Allow');
     assert.ok(statement.Resource);
-    assert.ok(![statement.Resource].flat().includes('*'));
+    if ([statement.Resource].flat().includes('*')) {
+      assert.equal(identity, analysisRole);
+      assert.equal(statement.Action, 'sts:GetWebIdentityToken');
+    }
     for (const action of [statement.Action].flat()) {
       assert.ok(!actions[action]);
       actions[action] = statement;
@@ -253,24 +256,38 @@ test('one mapping in infrastructure, no public worker or database and config per
   for (const type of ['AWS::Lambda::Url', 'AWS::Scheduler::Schedule',
     'AWS::SecretsManager::ResourcePolicy']) template.resourceCountIs(type, 0);
   assert.deepEqual(worker.Role, analysisRole.attr('Arn'));
-  assert.deepEqual(worker.Environment.Variables,
-    {OPENAI_SECRET_ARN: openAI.ref, JOBS_ARN: jobs.attr('Arn'), WEB_ARN:functionARN(web)});
+  assert.deepEqual(worker.Environment.Variables, {
+    OPENAI_IDENTITY_PROVIDER_ID: {Ref:'OpenAIIdentityProviderId'},
+    OPENAI_SERVICE_ACCOUNT_ID: {Ref:'OpenAIServiceAccountId'},
+    JOBS_ARN: jobs.attr('Arn'), WEB_ARN:functionARN(web),
+  });
+  for (const id of ['OpenAIIdentityProviderId','OpenAIServiceAccountId']) {
+    assert.equal(base.Parameters[id].Default, undefined);
+    const pattern = new RegExp('^' + base.Parameters[id].AllowedPattern + '$');
+    assert.ok(pattern.test('idp_synthetic') && !pattern.test('sk-synthetic'));
+    assert.deepEqual(base.Outputs[id+'Output'], {Value:{Ref:id}, Export:{Name:'telltail-foundation:'+id}});
+  }
   assert.equal(worker.Handler, 'aws/analysis.handler');
   assert.equal(worker.Runtime, 'nodejs24.x');
   assert.deepEqual(worker.Architectures, ['arm64']);
   assert.deepEqual(worker.LoggingConfig, {LogGroup: workerLogs.ref});
   assert.equal(workerLogs.RetentionInDays, 7);
-  const allowed = grants(analysisRole, ['secretsmanager:GetSecretValue', 'sqs:ReceiveMessage', 'sqs:DeleteMessage',
+  const allowed = grants(analysisRole, ['sts:GetWebIdentityToken', 'sqs:ReceiveMessage', 'sqs:DeleteMessage',
     'sqs:GetQueueAttributes', 'logs:CreateLogStream', 'logs:PutLogEvents']);
   const workerPolicy=linked.Resources.WorkerAccess.Properties;
   assert.deepEqual(workerPolicy.RoleName,analysisRole.ref);
   assert.deepEqual(workerPolicy.PolicyDocument.Statement,[{Effect:'Allow', Action:'lambda:InvokeFunction',
     Resource:functionARN(web),Condition:{ArnEquals: {'lambda:SourceFunctionArn': functionARN(worker)}}}]);
-  assert.deepEqual(allowed['secretsmanager:GetSecretValue'].Condition,
-    {ArnEquals: {'lambda:SourceFunctionArn': functionARN(worker)}});
+  assert.deepEqual(allowed['sts:GetWebIdentityToken'].Condition, {
+    ArnEquals: {'lambda:SourceFunctionArn': functionARN(worker)},
+    StringEquals: {'aws:RequestedRegion':'us-east-2','sts:SigningAlgorithm':'ES384','sts:SubjectMode':'AWSIdentity'},
+    Null: {'sts:IdentityTokenAudience':'false'},
+    'ForAllValues:StringEquals': {'sts:IdentityTokenAudience':['https://api.openai.com/v1']},
+    NumericLessThanEquals: {'sts:DurationSeconds':300},
+  });
   for (const [action, policy] of Object.entries(allowed)) {
     const target = action.startsWith('sqs:') ? jobs.attr('Arn') :
-      action.startsWith('logs:') ? workerLogs.attr('Arn') : action==='lambda:InvokeFunction'?functionARN(web):openAI.ref;
+      action.startsWith('logs:') ? workerLogs.attr('Arn') : '*';
     assert.deepEqual(policy.Resource, target, action);
   }
 });
@@ -305,7 +322,7 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
   const workerArchive = join(outdir, 'asset.' + worker.Code.S3Key);
   assert.deepEqual(readFileSync(workerArchive), readFileSync(packageAnalysis()));
   assert.deepEqual(execFileSync('/usr/bin/unzip', ['-Z1', workerArchive], {encoding: 'utf8'}).trim().split('\n'),
-    ['aws/analysis.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-clip.mjs','backend/video.mjs']);
+    ['aws/analysis.mjs','aws/identity.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-clip.mjs','backend/video.mjs']);
   const archive = join(outdir, 'asset.' + web.Code.S3Key);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
   assert.equal(new Set(entries).size, 34);
@@ -329,9 +346,12 @@ test('the packaged worker rejects malformed deliveries without reading secrets o
   const unpacked = join(outdir, 'analysis');
   execFileSync('/usr/bin/unzip', ['-q', join(outdir, 'asset.' + worker.Code.S3Key), '-d', unpacked]);
   const path = join(unpacked, 'aws/analysis.mjs');
-  assert.doesNotMatch(readFileSync(path, 'utf8'), /console\.|PILOT_SECRET|client-dynamodb|client-sqs/);
+  for (const file of [path,join(unpacked,'aws/identity.mjs')]) {
+    assert.doesNotMatch(readFileSync(file,'utf8'), /console\.|PILOT_SECRET|OPENAI_SECRET|OPENAI_API_KEY|client-secrets-manager|client-dynamodb|client-sqs/);
+  }
   const {handler} = await import(pathToFileURL(path).href);
   await assert.rejects(handler({Records:[]}), {message: 'Analysis job unavailable.'});
+  await assert.rejects(handler({checkWorkloadIdentity:true,Records:[]}), {message:'Analysis job unavailable.'});
 });
 
 test('the packaged receiver serves the PWA and rejects unsigned motion before reading configuration', async () => {
@@ -463,19 +483,42 @@ test('infrastructure execution is restricted to bounded role policies and worker
   ]);
 });
 
+// The original enrollment handoff must keep rejecting any changes beyond
+// Phase 1. Replay it against its original schema, never against the live WIF
+// proposal. Its pinned Phase 1 digest also catches unrelated bootstrap edits.
+function legacyEnrollment() {
+  const legacy=structuredClone(base);
+  for (const name of ['OpenAIIdentityProviderId','OpenAIServiceAccountId']) {
+    delete legacy.Parameters[name];
+    delete legacy.Outputs[name+'Output'];
+  }
+  const role=legacy.Resources[analysisRole.ref.Ref].Properties;
+  for(const policy of [role.Policies[0],legacy.Resources[role.PermissionsBoundary.Ref].Properties]) {
+    const rules=policy.PolicyDocument.Statement;
+    assert.equal(rules[0].Action,'sts:GetWebIdentityToken');
+    rules[0]={Action:'secretsmanager:GetSecretValue',Effect:'Allow',Resource:openAI.ref,
+      Condition:{ArnEquals:{'lambda:SourceFunctionArn':functionARN(worker)}}};
+  }
+  const folder=mkdtempSync(join(outdir,'legacy-'));
+  const file=join(folder,'telltail-foundation.template.json');
+  writeFileSync(file,JSON.stringify(legacy));
+  return {folder,file};
+}
+
 test('deployment and one-time enrollment scripts work against the synthesized assembly with a fake control plane',()=>{
   const opts={encoding:'utf8',timeout:10000,env:{TMPDIR:tmpdir(),PATH:'/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}};
   const artifact=join(outdir,'enroll.py');
   execFileSync('python3',['-B',join(import.meta.dirname,'../../Tools/package-enrollment.py'),
-    join(outdir,'telltail-foundation.template.json'),artifact],opts);
+    legacyEnrollment().file,artifact],opts);
   execFileSync('python3',['-B',join(import.meta.dirname,'infrastructure_test.py'),outdir,artifact],opts);
 });
 
 test('read-only enrollment reviewer accepts only the observed dependency chain and the six property changes',()=>{
   const opts={encoding:'utf8',timeout:10000,env:{TMPDIR:tmpdir(),PATH:'/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}};
   const reviewer=join(outdir,'review.py');
+  const legacy=legacyEnrollment();
   execFileSync('python3',['-B',join(import.meta.dirname,'../../Tools/package-enrollment.py'),
-    join(outdir,'telltail-foundation.template.json'),reviewer,'--review-only'],opts);
+    legacy.file,reviewer,'--review-only'],opts);
   assert.doesNotMatch(readFileSync(reviewer,'utf8'),/create-change-set|execute-change-set|delete-change-set|\bAPPLY\b/);
-  execFileSync('python3',['-B',join(import.meta.dirname,'review_enrollment_test.py'),outdir,reviewer],opts);
+  execFileSync('python3',['-B',join(import.meta.dirname,'review_enrollment_test.py'),legacy.folder,reviewer],opts);
 });

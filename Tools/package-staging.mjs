@@ -19,7 +19,7 @@ export function packageStaging() {
 }
 
 export function packageAnalysis() {
-  return buildPackage('telltail-staging-analysis.zip',['aws/analysis.mjs','backend/analysis.mjs',
+  return buildPackage('telltail-staging-analysis.zip',['aws/analysis.mjs','aws/identity.mjs','backend/analysis.mjs',
     'backend/auth.mjs','backend/feeding.mjs','backend/ring-clip.mjs','backend/video.mjs']);
 }
 

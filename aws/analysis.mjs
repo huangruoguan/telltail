@@ -1,6 +1,7 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {consumeDownload} from '../backend/ring-clip.mjs';
 import {analyzeClip} from '../backend/video.mjs';
+import {checkIdentity,workloadIdentity} from './identity.mjs';
 
 // Exactly one opaque ID. No action, time, URL, secret or media from the queue.
 export function jobID(event,queue) {
@@ -12,7 +13,7 @@ export function jobID(event,queue) {
 }
 
 const check=ok=>{if(!ok) throw Error()};
-export async function runJob(id,{call,secret,remaining,request=fetch,sleep=delay,jitter=Math.random}) {
+export async function runJob(id,{call,authenticate=workloadIdentity,remaining,request=fetch,sleep=delay,jitter=Math.random}) {
   let ticket;
   // Only poll for a short initial period, leaving time for a bounded GET,
   // upload, model call, cleanup and settlement within the Lambda timeout.
@@ -33,17 +34,17 @@ export async function runJob(id,{call,secret,remaining,request=fetch,sleep=delay
   };
   let uploading=false;
   try {
-    let apiKey;
+    let token;
     try {
-      apiKey=await secret();
-      check(typeof apiKey==='string' && /^sk-[!-~]+$/.test(apiKey));
+      ({token}=await authenticate());
+      check(typeof token==='string' && token.length>0);
     } catch {outcome.failure='credentials';throw Error()}
     check(remaining()>=250000);
     await consumeDownload(ticket,request,async(bytes,start,length)=>{
       await permit('upload',{start,length});
       check(remaining()>=200000);
       uploading=true;
-      const {output}=await analyzeClip(bytes,{apiKey,request,includeAudio:true,guard:{
+      const {output}=await analyzeClip(bytes,{apiKey:token,request,includeAudio:true,guard:{
         uploaded(){uploading=false},
         async start(){
           check(remaining()>=175000);
@@ -76,19 +77,13 @@ export async function runJob(id,{call,secret,remaining,request=fetch,sleep=delay
 
 export async function handler(event,context) {
   try {
-    const {JOBS_ARN,WEB_ARN,OPENAI_SECRET_ARN}=process.env;
+    if(event?.checkWorkloadIdentity===true && Object.keys(event).length===1) return await checkIdentity();
+    const {JOBS_ARN,WEB_ARN}=process.env;
     const id=jobID(event,JOBS_ARN);
     const {LambdaClient,InvokeCommand}=await import('@aws-sdk/client-lambda');
-    const {SecretsManagerClient,GetSecretValueCommand}=await import('@aws-sdk/client-secrets-manager');
     const lambda=new LambdaClient({maxAttempts:1});
-    const secrets=new SecretsManagerClient({maxAttempts:1});
     await runJob(id,{
       remaining:()=>context.getRemainingTimeInMillis(),
-      async secret(){
-        const result=await secrets.send(new GetSecretValueCommand({SecretId:OPENAI_SECRET_ARN}),
-          {abortSignal:AbortSignal.timeout(5000)});
-        return JSON.parse(result.SecretString).OPENAI_API_KEY;
-      },
       async call(message){
         const result=await lambda.send(new InvokeCommand({FunctionName:WEB_ARN,InvocationType:'RequestResponse',
           Payload:Buffer.from(JSON.stringify({analysisJob:message}))}),{abortSignal:AbortSignal.timeout(29000)});

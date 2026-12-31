@@ -807,6 +807,7 @@ async function pilot(t) {
       return new Response(container(),{headers:{'content-type':'video/mp4',...(e.noLength?{}:{'x-media-length':String(e.download.duration)}),
         'x-media-timestamp':String(e.download.timestamp+(e.offset??0))}});
     }
+    if(url.startsWith('https://api.openai.com/v1/')) assert.equal(o.headers.Authorization,'Bearer wif-test');
     if(url==='https://api.openai.com/v1/files') {
       count.uploads++;
       e.form=o.body;
@@ -838,7 +839,7 @@ async function pilot(t) {
     throw Error();
   };
   async function run(id) {
-    await runJob(id,{remaining:()=>420000,secret:async()=>e.missingKey?null:'sk-test',request,
+    await runJob(id,{remaining:()=>420000,authenticate:async()=>e.missingKey?{failure:'sts'}:{token:'wif-test'},request,
       sleep:async ms=>{e.now+=ms},jitter:()=>0,async call(message){
         const result=await h.broker(message);
         if(!result.action) throw Error('Broker failed');
@@ -899,8 +900,8 @@ test('cold-start end-to-end, one dry visit, owner review, safe settlement retry 
   assert.equal(h.e.body.max_tool_calls,6);
   assert.equal(h.e.body.max_output_tokens,4096);
   assert.ok(h.rows.has('DIARY#2026-12-30'));
-  for(const row of h.rows.values()) assert.doesNotMatch(row.toString(),/file-synthetic|security_token|PETKIT|sk-test|ftyp/);
-  assert.doesNotMatch(JSON.stringify(d),/file-synthetic|security_token|sk-test|recordingID/);
+  for(const row of h.rows.values()) assert.doesNotMatch(row.toString(),/file-synthetic|security_token|PETKIT|wif-test|ftyp/);
+  assert.doesNotMatch(JSON.stringify(d),/file-synthetic|security_token|wif-test|recordingID/);
   assert.equal(await h.mode('auto'),200);
   await h.run(await h.motion(eight+2*minute));
   assert.equal(h.count.paid,1);

@@ -18,7 +18,7 @@ admin = iam+'CloudFormationRoleManager-us-east-2-stack'
 deploy = runpy.run_path(str(Path(__file__).resolve().parents[2]/'.github/scripts/infrastructure.py'))['deploy']
 cli_adapter = deploy.__globals__['aws']
 enroll = runpy.run_path(str(bundle))['enroll']
-foundation, workload = (json.loads((folder/(s+'.template.json')).read_text()) for s in (base, infra))
+current_foundation, workload = (json.loads((folder/(s+'.template.json')).read_text()) for s in (base, infra))
 observed = json.loads(Path(__file__).with_name('fixtures').joinpath('foundation-changes.json').read_text())
 os.environ.update(TARGET_ACCOUNT=account,AWS_REGION='us-east-2',GITHUB_RUN_ID='125',GITHUB_RUN_ATTEMPT='1')
 
@@ -69,6 +69,7 @@ def check_cli():
 
 
 def scenario(case, bootstrap=False):
+    foundation = enroll.__globals__['PROPOSAL'] if bootstrap else current_foundation
     target = base if bootstrap else infra
     fn = enroll if bootstrap else deploy
     ctx = fn.__globals__
@@ -211,7 +212,7 @@ with patch('subprocess.run',side_effect=AssertionError('External commands forbid
         wrong=deepcopy(workload)
         wrong['Resources']['AnalysisTrigger']['Properties'][prop]=value
         try:
-            deploy.__globals__['validate_infra'](wrong,foundation)
+            deploy.__globals__['validate_infra'](wrong,current_foundation)
             raise AssertionError('Unapproved mapping')
         except deploy.__globals__['Stop']:
             pass

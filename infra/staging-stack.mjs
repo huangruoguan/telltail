@@ -1,5 +1,5 @@
 import {
-  App, BootstraplessSynthesizer, CfnOutput, CliCredentialsStackSynthesizer, Duration, RemovalPolicy, Stack,
+  App, BootstraplessSynthesizer, CfnOutput, CfnParameter, CliCredentialsStackSynthesizer, Duration, Fn, RemovalPolicy, Stack,
   aws_apigatewayv2 as gateway, aws_apigatewayv2_integrations as integrations,
   aws_dynamodb as dynamodb, aws_iam as iam, aws_lambda as lambda,
   aws_logs as logs, aws_secretsmanager as secrets, aws_sqs as sqs,
@@ -33,6 +33,16 @@ function analysisResources(stack) {
   });
   secret.applyRemovalPolicy(RemovalPolicy.RETAIN);
   new CfnOutput(stack, 'OpenAISecretArn', {value: secret.ref});
+  // The preceding staging revision still imports this export during rollout.
+  // Keep the empty resource intact without granting the worker access.
+  stack.exportValue(secret.ref);
+  for (const key of ['OpenAIIdentityProviderId', 'OpenAIServiceAccountId']) {
+    const id = new CfnParameter(stack, key, {
+      type: 'String', allowedPattern: '(?!sk-)[A-Za-z0-9_-]{6,128}',
+      description: 'Non-secret OpenAI workload identity ID. Never supply an API key.',
+    });
+    new CfnOutput(stack, key + 'Output', {value: id.valueAsString, exportName: stack.stackName + ':' + key});
+  }
 
   // Each job contains a random UUID only.
   const queueOptions = {encryption: sqs.QueueEncryption.SQS_MANAGED, enforceSSL: true, maxMessageSizeBytes: 4096};
@@ -55,8 +65,15 @@ function analysisResources(stack) {
   });
   const baseline = [
     new iam.PolicyStatement({
-      actions: ['secretsmanager:GetSecretValue'], resources: [secret.ref],
-      conditions: {ArnEquals: {'lambda:SourceFunctionArn': functionArn(stack, analysisName)}},
+      // STS does not expose a resource ARN for this action. Pin every audience.
+      actions: ['sts:GetWebIdentityToken'], resources: ['*'],
+      conditions: {
+        ArnEquals: {'lambda:SourceFunctionArn': functionArn(stack, analysisName)},
+        StringEquals: {'aws:RequestedRegion': region, 'sts:SigningAlgorithm': 'ES384', 'sts:SubjectMode': 'AWSIdentity'},
+        Null: {'sts:IdentityTokenAudience': 'false'},
+        'ForAllValues:StringEquals': {'sts:IdentityTokenAudience': ['https://api.openai.com/v1']},
+        NumericLessThanEquals: {'sts:DurationSeconds': 300},
+      },
     }),
     new iam.PolicyStatement({
       actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage', 'sqs:GetQueueAttributes'], resources: [jobs.queueArn],
@@ -72,7 +89,7 @@ function analysisResources(stack) {
       Analysis: new iam.PolicyDocument({statements: baseline}),
     },
   });
-  return {role, logGroup, secret, jobs};
+  return {role, logGroup, jobs};
 }
 
 class FoundationStack extends Stack {
@@ -153,8 +170,11 @@ export class StagingStack extends Stack {
       handler: 'aws/analysis.handler',
       code: lambda.Code.fromAsset(packageAnalysis()),
       memorySize: 512, timeout: analysisTimeout,
-      environment: {OPENAI_SECRET_ARN: analysis.secret.ref, JOBS_ARN: analysis.jobs.queueArn,
-        WEB_ARN: functionArn(this, functionName)},
+      environment: {
+        OPENAI_IDENTITY_PROVIDER_ID: Fn.importValue(foundation.stackName + ':OpenAIIdentityProviderId'),
+        OPENAI_SERVICE_ACCOUNT_ID: Fn.importValue(foundation.stackName + ':OpenAIServiceAccountId'),
+        JOBS_ARN: analysis.jobs.queueArn, WEB_ARN: functionArn(this, functionName),
+      },
     });
 
     const route = new gateway.HttpRoute(this, 'Proxy', {
