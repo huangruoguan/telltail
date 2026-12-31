@@ -14,6 +14,7 @@ const assets = new Map([
   ['/','text/html'], ['/app.js','text/javascript'], ['/client.js','text/javascript'],
   ['/styles.css','text/css'], ['/sw.js','text/javascript'], ['/manifest.webmanifest','application/manifest+json'],
   ['/assets/icons.svg','image/svg+xml'],
+  ['/assets/ring.jpg','image/jpeg'],
   ...['portrait','wordmark','paper','mealtime','journal'].map(name => ['/assets/'+name+'.webp','image/webp']),
   ...[180,192,512].map(size => ['/assets/icon-'+size+'.png','image/png'])
 ]);
@@ -37,7 +38,7 @@ async function payload(req) {
   try {return JSON.parse(raw)} catch {throw new RequestError(400,'Invalid JSON.')}
 }
 
-export function createApp({db,origin,secret,clientID,clientSecret,demo=false,googleRequest,clock=Date.now,ringConfig,continuation,diagnostic,analysis}) {
+export function createApp({db,origin,secret,clientID,clientSecret,demo=false,googleRequest,clock=Date.now,ringConfig,continuation,analysis}) {
   const site = new URL(origin);
   const secure = site.protocol === 'https:';
   const loopback = ['localhost','127.0.0.1'].includes(site.hostname);
@@ -53,7 +54,6 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
   const home=ringConfig && householdStore({db,crypto,realm:ringRealm(ringConfig),restore:continuation?.restore});
   const ring=home && ringStaging({store:home,clock,config:ringConfig,continuation});
   const access=home && householdAccess({store:home,crypto,ownerEmail:ringConfig.ownerEmail,clock});
-  const recording=home && diagnostic?.(home);
   const jobs=home && analysis?.(home,ring);
   // The standalone preview and Google-only server retain per-user diaries.
   const diaries = !home && accounts(db,crypto);
@@ -176,10 +176,6 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         await ring.refresh();
         return send(200,{ok:true});
       }
-      if (recording && post && (path==='/api/v1/ring/check-recording' || path==='/api/v1/ring/check-hostname')) {
-        requireThat(user==='owner',403);
-        return send(200,await recording.run(await payload(req),()=>principal(sid)==='owner',path==='/api/v1/ring/check-hostname'));
-      }
       requireThat(path==='/api/v1/diary',404,'Page not found.');
       const body = post ? await payload(req) : undefined;
       const {diary,revision} = home ? home.read() : diaries.read(user);
@@ -216,13 +212,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         if(member) {
           view.cameras=[];
           view.selectedCamera=null;
-        } else {
-          view.ringTest=ring.status(diary);
-          if(recording && !post && view.ringTest.lastMotion) {
-            view.ringTest.check=recording.offer();
-            view.ringTest.hostnameCheck=recording.offer(true);
-          }
-        }
+        } else view.ringTest=ring.status(diary);
       }
       if (post) {
         if(home) home.save(diary,revision);

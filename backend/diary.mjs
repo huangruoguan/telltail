@@ -61,7 +61,7 @@ export function change(d,cmd,now=Date.now()) {
       422,'Enter both periods in whole minutes greater than zero.');
     requireThat(next.breakfast+next.monitoring<=next.lunch && next.lunch+next.monitoring<=1440,
       422,'End breakfast monitoring by lunch and lunch monitoring by midnight.');
-    requireThat(next.lunch+next.grace<=1440,422,'Set the lunch alert for midnight or earlier.');
+    requireThat(next.lunch+next.grace<=1440,422,'Set the lunch deadline for midnight or earlier.');
     // Propagate only edits made in the shared form. A grace adjustment
     // must not reset an independently selected source or monitoring time.
     for(const rule of d.watchers??[]) {

@@ -323,20 +323,22 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
   const workerArchive = join(outdir, 'asset.' + worker.Code.S3Key);
   assert.deepEqual(readFileSync(workerArchive), readFileSync(packageAnalysis()));
   assert.deepEqual(execFileSync('/usr/bin/unzip', ['-Z1', workerArchive], {encoding: 'utf8'}).trim().split('\n'),
-    ['aws/analysis.mjs','aws/identity.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-clip.mjs','backend/video.mjs']);
+    ['aws/analysis.mjs','aws/identity.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-download.mjs','backend/ring-clip.mjs','backend/video.mjs']);
   const archive = join(outdir, 'asset.' + web.Code.S3Key);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
-  assert.equal(new Set(entries).size, 34);
+  assert.equal(new Set(entries).size, 35);
+  assert.ok(entries.includes('web/assets/ring.jpg'));
   assert.ok(entries.includes('backend/household.mjs'));
-  assert.ok(entries.includes('backend/recording-check.mjs'));
-  assert.ok(entries.includes('backend/ring-clip.mjs'));
+  assert.ok(entries.includes('backend/recording.mjs'));
+  assert.ok(entries.includes('backend/ring-download.mjs'));
+  assert.ok(!entries.includes('backend/recording-check.mjs') && !entries.includes('backend/ring-clip.mjs'));
   assert.ok(!entries.includes('backend/video.mjs') && !entries.includes('backend/motion.mjs'));
   for (const path of entries.filter(p => p.endsWith('.mjs'))) {
     const source = execFileSync('/usr/bin/unzip', ['-p', archive, path], {encoding:'utf8'});
     assert.doesNotMatch(source, /api\.openai\.com|OPENAI_API_KEY|input_video_reference/);
   }
   for (const path of entries) {
-    assert.match(path, /^(?:aws\/(?:index|staging)\.mjs|backend\/[a-z-]+\.mjs|web\/(?:assets\/)?[\w-]+\.(?:html|js|css|webmanifest|svg|png)|web\/assets\/(?:portrait|wordmark|paper|mealtime|journal)\.webp|web\/assets\/LUCIDE-LICENSE)$/);
+    assert.match(path, /^(?:aws\/(?:index|staging)\.mjs|backend\/[a-z-]+\.mjs|web\/(?:assets\/)?[\w-]+\.(?:html|js|css|webmanifest|svg|png)|web\/assets\/(?:portrait|wordmark|paper|mealtime|journal)\.webp|web\/assets\/ring\.jpg|web\/assets\/LUCIDE-LICENSE)$/);
   }
   assert.ok(entries.includes('aws/index.mjs'));
   assert.ok(entries.includes('web/index.html'));
@@ -373,6 +375,13 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
     requestContext: {domainName: host, http: {method}},
   });
   assert.equal((await send('POST', '/ring/webhook')).statusCode, 401);
+  for(const path of ['/api/v1/ring/check-recording','/api/v1/ring/check-hostname']) {
+    assert.equal((await send('POST',path)).statusCode,404);
+    assert.equal((await send('GET',path)).statusCode,404);
+  }
+  for(const path of ['web/app.js','web/client.js']) {
+    assert.doesNotMatch(readFileSync(join(unpacked,path),'utf8'),/check-recording|check-hostname|reviewCheck|runCheck|runHostname/);
+  }
   assert.equal(reads, 0);
   const build = await send('GET','/version.json');
   assert.equal(build.headers['cache-control'],'no-store');
@@ -382,15 +391,17 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
   assert.equal(page.statusCode, 200);
   assert.deepEqual(Buffer.from(page.body, page.isBase64Encoded ? 'base64' : 'utf8'),
     readFileSync(join(unpacked, 'web/index.html')));
-  for (const name of ['portrait', 'wordmark', 'paper', 'mealtime', 'journal']) {
-    const path = '/assets/' + name + '.webp';
+  for (const name of ['portrait.webp', 'wordmark.webp', 'paper.webp', 'mealtime.webp', 'journal.webp', 'ring.jpg']) {
+    const path = '/assets/' + name;
     const image = await send('GET', path);
     assert.equal(image.statusCode, 200);
-    assert.equal(image.headers['content-type'], 'image/webp');
+    assert.equal(image.headers['content-type'], name.endsWith('.jpg') ? 'image/jpeg' : 'image/webp');
     assert.equal(image.isBase64Encoded, true);
     assert.deepEqual(Buffer.from(image.body, 'base64'), readFileSync(join(unpacked, 'web', path)));
   }
   assert.equal((await send('GET', '/assets/unknown.webp')).statusCode, 404);
+  assert.equal((await send('GET', '/assets/unknown.jpg')).statusCode, 404);
+  assert.match(readFileSync(join(unpacked, 'web/sw.js'), 'utf8'), /'\/assets\/ring\.jpg'/);
 });
 
 test('infrastructure workflow pins both stacks to separate service roles and CI previews', () => {

@@ -1,86 +1,65 @@
 # Telltail household architecture
 
-**Personal household design.** [Ring staging](Ring-Staging.md) handles motion metadata for a single household. The current storage adapter associates the diary and camera grant with a stable household ID. The analysis, scheduling and notification paths below are planned services.
-
-Telltail analyzes motion from one feeding camera only during two daily dry food windows. A separate scheduled check evaluates each window even if Ring sends nothing. Both paths are designed to work with the phone asleep.
-
-The [local watcher backend](Watchers.md) implements the event and deadline decisions behind this proposal. The diagram shows the planned cloud services. The current preview has no background scheduler, Ring history reconciliation or push delivery.
+One household uses a single Ring account, one selected camera and two scheduled dry meals. The [PWA](../web/app.js) displays a shared cat diary and a separate owner-only event list. The AWS installation runs in Ohio (`us-east-2`).
 
 ```mermaid
 flowchart TD
-    R[Ring feeding camera and cloud] -->|Signed motion webhook| W[API Gateway and receiver Lambda]
-    W -->|In-window identifiers and time only| Q[SQS]
+    P[Home Screen PWA or browser] -->|Session and diary requests| G[API Gateway]
+    R[Ring] -->|Signed webhook| G
+    G --> W[Web Lambda]
+    W -->|Verified Google sign-in| O[Google]
+    W -->|App configuration| S[Secrets Manager]
+    W <-->|Encrypted household, job state and diary| D[(DynamoDB)]
+    W -->|Random job ID| Q[SQS]
     Q --> A[Analysis Lambda]
-    A -->|OAuth token and time range| R
-    R -->|MP4 with available audio in memory| A
-    S[AWS Secrets Manager] -->|Project key| A
-    A -->|Temporary file and analysis request| O[OpenAI API]
-    O -->|Visit observations| A
-    A -->|Validated text and timestamps| D[(Encrypted DynamoDB diary)]
-    T[EventBridge Scheduler] --> M[Meal check Lambda]
-    M -->|Recheck history| R
-    M -->|Recover missing events| Q
-    D --> M
-    M -->|Web Push if due| P[iPhone Home Screen PWA]
-    P -->|Google sign-in and diary access| B[Telltail API]
-    B --> D
+    Q -->|Repeated delivery failures| F[Dead-letter queue]
+    A <-->|Authorize and settle| W
+    W -->|History, camera configuration, download request| R
+    A -->|One approved download| C[Ring media host]
+    A -->|Short-lived identity| T[AWS STS]
+    A -->|Token exchange, temporary file, one analysis, deletion| M[OpenAI]
 ```
 
-## Three separate permissions
+## Who can do what
 
-| Connection | What it authorizes | Where access lives |
-| --- | --- | --- |
-| Google → Telltail | Owner and one optional Gmail member can read the diary and edit meal times and periods. | Verify the Google identity on the server and use a secure, HTTP-only session cookie. Reserve profile changes, Ring and sharing controls for the owner. |
-| Ring → Telltail | Read motion and recordings for the selected camera. | Server-side Ring OAuth credentials, encrypted and revocable. |
-| Telltail → OpenAI | Analyze footage using the owner's API funding. | A dedicated project service-account key in Secrets Manager, available only to the worker. |
-
-Serve the PWA through CloudFront with a private S3 origin for public app assets only. Route authenticated requests to API Gateway on the same origin. Exclude private responses from browser and CDN caches. There is no video or manual diary-entry endpoint.
-
-## Ring access prerequisites
-
-Use the public app track in staging for Telltail. It keeps a future Appstore launch possible. Ring says a private app cannot be converted into a public app. [Ring developer FAQ](https://developer.amazon.com/docs/ring/developer-faq.html#private-apps)
-
-- The developer registers an unpublished public draft in the [Ring developer console](https://developer.amazon.com/ring/console/apps). Use the [staging receiver](Ring-Staging.md) to test a virtual camera before authorizing a real camera. [Developer registration](https://developer.amazon.com/docs/ring/get-started.html)
-- The primary location owner authorizes access to the feeding camera. Standard shared users can download recordings in Ring, but Ring requires the owner for Appstore integrations. The Ring app shows the owner under Settings → Location Settings. [User permissions](https://ring.com/support/articles/clv68/Adding-Shared-Users) and [app access](https://ring.com/support/articles/e2sg9/Ring-appstore-third-party-integrations)
-- Check that the camera is covered by the active plan at that location. [Ring Multi](https://ring.com/support/plans/multi) includes recordings and Ring Appstore access. Confirm that the specific camera permits partner access before testing video. Ring documents [encryption limitations](https://developer.amazon.com/docs/ring/developer-faq.html).
-- Ring groups motion, doorbell events, streaming and video download into one camera permission. The owner should share only the feeding camera. Telltail should use only the motion, history and recording operations it needs. [Camera scopes](https://developer.amazon.com/docs/ring/configure.html)
-
-## How Ring starts a job
-
-1. Create Telltail with the Cameras and Doorbells scope. Store credentials securely. Configure the HTTPS staging endpoints before authorizing the owner's Ring account on the Test page. [Ring configuration](https://developer.amazon.com/docs/ring/configure.html)
-2. Configure three HTTPS routes. In Ring's account-linking flow, `POST /ring/token` receives the authorization code for immediate exchange at `https://oauth.ring.com/oauth/token`. On `/ring/link`, verify Ring's signed nonce, associate the pending credentials with the signed-in Google owner and complete activation through the App Integrations API. Share only the feeding camera. Verify its ID against `GET /v1/devices` and bind the account and device IDs to the diary. Unlinking cancels new work and revokes access. [Ring account linking](https://developer.amazon.com/docs/ring/api-documentation.html#one-way-account-linking)
-3. Verify the raw motion webhook against `X-Signature` using Ring’s HMAC key. Match `meta.account_id` and `data.attributes.source` against the linked account and camera. For any `motion_detected` subtype, check the signed event timestamp against the saved local PETKIT times. Admit events from each dispensing time up to, but excluding, `monitoringEnds`. Acknowledge all other valid events without enqueueing, downloading, paying for GPT or writing a diary entry. [Ring notifications](https://developer.amazon.com/docs/ring/api-documentation.html#notifications)
-4. The staging test stops at a deduplicated motion receipt. For live analysis, enqueue only identifiers and event time in [SQS](https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html). Respond within five seconds of webhook receipt, after durable enqueue. Return a retryable error if enqueue fails. Suppress duplicates by account, camera and event. Recheck authorization, camera selection and the event’s scheduled window before download, upload and save. The event time is decisive even if a retry occurs after the deadline.
-5. The worker calls `GET /v1/history/devices/{device_id}/events?event_types=motion` with a Ring access token. Match the event to that camera's history and use its start and end times. The webhook reports when motion occurred. The recording can start earlier. Validate the returned media timing and retry if Ring is still processing it. Never guess between conflicting records. [Ring event history](https://developer.amazon.com/docs/ring/api-documentation.html#event-history)
-6. Intersect the requested recording range with the eligible window. Request `POST /v1/devices/{device_id}/media/video/download` with the start time, duration in milliseconds and `audio_options.audio_enabled` set to true. Allow up to one second of variation each in start time and duration. Check the returned interval against the monitoring window before upload, using the requested duration if Ring omits it. Ring may return video without audio. Keep media in memory and out of logs. [Ring media clips](https://developer.amazon.com/docs/ring/api-documentation.html#media-clips)
-
-The prototype currently assumes that recording start and motion time are within one second. Replace this assumption with the history lookup and test real camera timing before enabling alerts.
-
-## How the owner pays for GPT
-
-The owner linked their API organization and ran the four-clip calibration successfully. Check remaining API credits and eligible usage under [API billing](https://platform.openai.com/settings/organization/billing/overview) before enabling unattended processing.
-
-In that organization, create a [Telltail project and service account](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). Limit the key to required file and response operations. The worker sends it as an HTTP bearer credential to OpenAI. Your ChatGPT password, session and phone are never involved in processing a visit.
-
-| Worker request | Purpose |
+| Identity | Access |
 | --- | --- |
-| `POST /v1/files` | Upload the MP4 under a generic filename with a [one-hour expiry](https://developers.openai.com/api/reference/resources/files/methods/create) as a cleanup fallback. Audio may include conversations. |
-| `POST /v1/responses` | Supply the file ID, station map and instructions. Request structured cat observations from `gpt-6.3-astra` with `video_read` and `store: false`. Ask for frames and available audio. Exclude speech from summaries. |
-| `DELETE /v1/files/{id}` | Request deletion even on errors, retry cleanup and release the local buffer. |
+| Telltail owner | Google sign-in, both diary views, profile, household sharing, camera selection, analysis and usage controls. |
+| Invited Gmail member | Cat visits and meal schedule. The server omits camera details, spending and private events. In mixed scenes, members see a standard description of the cat activity. |
+| Ring account owner | Grants device access in Ring. This person can use a different email from the Telltail owner. |
+| Web Lambda | Reads app configuration, coordinates Ring and Google, updates encrypted records and sends job IDs to the queue. |
+| Analysis Lambda | Consumes jobs and calls the web Lambda privately. It uses the dedicated Telltail project mapping for OpenAI. It has no direct diary or Secrets Manager access. |
 
-The [hosted video API](https://developers.openai.com/api/docs/guides/tools-video-understanding) temporarily holds the file. Deletion and disabled response storage do not guarantee zero provider retention. OpenAI's [data controls](https://developers.openai.com/api/docs/guides/your-data) describe abuse-monitoring retention. Ring keeps its own original according to its settings. Telltail keeps only diary text and times, essential account and alert configuration, and limited operational metadata with expiry.
+## From motion to text
 
-The two dry food clips cost an estimated $0.30450 in the [four-clip calibration](Calibration.md). One comparable pair daily for 30 days would use about $9.14. Each distinct qualifying motion event can incur a charge, even after a meal is detected. The schedule limits eligible hours, not the number of events or dollars. Track usage separately and evaluate a spending cap before expanding coverage.
+1. The [receiver](../backend/ring-staging.mjs) verifies the webhook signature over the original bytes. It checks the account, selected device, event time and monitoring windows. It records a deduplicated receipt even with analysis off. A receipt alone never counts as a visit.
+2. The [job coordinator](../backend/analysis-jobs.mjs) accepts newly authorized motion for the unique selected **Tuanz Cam**. It records pending coverage and enqueues a random ID. With analysis off this step stops before the queue. One-recording mode waits for a new eligible event. Automatic mode requires a separate owner action.
+3. After the queue delay, the worker calls the web Lambda directly. The web Lambda checks consent, time, budget and camera access again. It [matches a single history event](../backend/recording.mjs), checks privacy zones and requests a short-lived Ring download URL. Unavailable or ambiguous evidence cannot authorize a download.
+4. The [worker](../aws/analysis.mjs) uses [workload identity](../aws/identity.mjs) and downloads the MP4 into memory. The [URL checks](../backend/ring-download.mjs) run in both functions. The media host receives no Ring bearer token. The worker rechecks authorization before upload and again before paid analysis.
+5. One [GPT request](GPT-Prompt.md) covers cat visits and other activity. Telltail requests deletion of the temporary upload. The web Lambda validates the result, settles the cost and writes text, evidence times and coverage information. A partial result can support a positive observation while leaving a coverage gap.
 
-## How Telltail decides and alerts
+See [analysis safeguards](Analysis-Staging.md) for retry limits, upload cleanup and the scope of the spending estimate.
 
-- Record each cat visit in plain text. Within the meal window, require two distinct sampled seconds of visible intake or at least 20 sampled seconds of head-down feeding posture within any minute of the same visit at the correct food bowl. Exclude pauses and missing samples. The near water bowl never qualifies. Sniffing and food dispensing alone do not count. Sounds can help GPT interpret posture and bowl location. They never satisfy a meal by themselves. **Ate** means the evidence passed. **Hasn’t eaten** means no qualifying intake was observed.
-- Both periods are in minutes from dispensing. `schedule.monitoring` determines `monitoringEnds` for downloads, GPT, diary evidence and coverage gaps. `schedule.grace` determines the missed-meal `deadline`. Both default to 60. An early deadline leaves monitoring active, and later evidence within monitoring clears the in-app alert. Extending grace never authorizes more video.
-- Run [EventBridge Scheduler](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html) for each deadline, initially 9 AM and 2 PM Pacific. No dinner or water checks run. A drink in an eligible recording can still appear in the text diary.
-- Before a missed-meal alert, compare Ring history with completed jobs only from dispensing to the earlier of the deadline and monitoring end. Recover missing work through the same time and camera checks. Allow a short retry for pending video. On a healthy check with no qualifying observation, send one [iPhone Home Screen Web Push](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/) after opt-in. If coverage failed, send a separate monitoring interruption notice. Apply late evidence using event time.
+## Storage
 
-## First live test
+The foundation’s `State` table has one string partition key (`pk`) and no sort key. The physical table name is generated by CloudFormation. The web function restores the household into SQLite in memory under a short DynamoDB write lease. It commits the household and any updated analysis records together. The browser caches public application assets only.
 
-Verify plan coverage and the project balance. Then prove one real signed event, history match and temporary download from the intended network. Ring [warns about cloud IP filtering](https://developer.amazon.com/docs/ring/api-documentation.html) that may require a fixed outbound IP and support approval. Test that before committing to networking costs. With approved footage, measure API cost and compare clear eating, water, sniffing and occlusion examples. Exercise duplicates, a disconnected camera, an unavailable recording and a missed webhook before trusting notifications.
+| DynamoDB key | Encrypted contents |
+| --- | --- |
+| `staging-v1` | Household membership, sessions, settings, Ring authorization, camera list, motion receipts and short-lived sign-in or linking state. |
+| `ANALYSIS#STATE` | Owner-selected mode, job IDs, deduplication hashes, reservations, cost estimates and the last result. The result can include an event category. |
+| `DIARY#YYYY-MM-DD` | Visits, timestamps, supporting evidence, private event descriptions and coverage gaps for the household date. |
 
-The [local Apple comparison](Calibration.md) is a separate experiment. One alternative is an awake Mac that retrieves jobs from the queue, downloads the recording directly from Ring and sends only text results back to the service. The PWA and scheduled checks can stay in place. This would require a worker heartbeat, retries and an explicit interruption notice if the Mac goes offline.
+Only the owner can post to `/api/v1/analysis`. The encrypted payload of `ANALYSIS#STATE` stores one `mode` value (`off`, `once` or `auto`). The next webhook checks that value. It survives closing the PWA and deploying application updates. A one-recording request returns to `off` after settlement. Automatic analysis continues until paused by the owner or a safeguard.
+
+These keys assume one household. Its ID is part of the authenticated encryption context for the ledger and daily records. It is absent from the partition key. No Telltail table, queue or release bucket stores the actual recordings. Ring retains the originals according to the Ring account settings. Treat signed URLs, tokens and invocation bodies as private.
+
+## Deadlines and current limits
+
+The web service evaluates [meal windows](../backend/monitoring.mjs) when the diary is read. The PWA refreshes while open. Monitoring controls eligible footage and grace sets the deadline. Both start at dispensing. A pending or interrupted review suppresses a negative verdict. A quiet camera alone cannot establish that monitoring worked.
+
+There is no background deadline scheduler, reconciliation of missing webhooks or push delivery. Returning to the diary shows the current decision. The broader [watcher design](Watchers.md) is available for offline development.
+
+## Delivery
+
+[GitHub Actions](../.github/workflows/pipeline.yml) checks the three CDK stacks and deploys eligible pushes to `main`. Foundation owns long-lived resources and permission boundaries, infrastructure owns the worker trigger and additional runtime policies, and staging owns the functions and HTTP routes. See [continuous delivery](AWS-Staging.md) and [Ring access](Ring-Staging.md).

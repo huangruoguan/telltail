@@ -1,7 +1,7 @@
 import {hash,requireThat} from './auth.mjs';
 import {activeWindows,motionNotices,rules} from './monitoring.mjs';
 import {motionFor} from './ring.mjs';
-import {timingToleranceMs} from './ring-clip.mjs';
+import {timingToleranceMs} from './ring-download.mjs';
 import {observations} from './analysis.mjs';
 import {videoReader} from './video.mjs';
 

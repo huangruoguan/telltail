@@ -19,8 +19,6 @@ export const api = {
   confirmRing: challenge => call('/api/v1/ring/confirm',{challenge}),
   cancelRing: () => call('/api/v1/ring/cancel',{}),
   refreshRing: () => call('/api/v1/ring/refresh',{}),
-  checkRecording: challenge => call('/api/v1/ring/check-recording',{challenge}),
-  checkHostname: challenge => call('/api/v1/ring/check-hostname',{challenge}),
   read: day => call(endpoint(day)),
   settings: (day,revision,command) => call(endpoint(day), {revision,command})
 };

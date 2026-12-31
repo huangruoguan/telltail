@@ -3,10 +3,9 @@ import {Readable} from 'node:stream';
 import {createApp,isPublicAsset} from '../backend/server.mjs';
 import {vault} from '../backend/auth.mjs';
 import {verifiedNotification} from '../backend/ring.mjs';
-import {recordingDiagnostic} from '../backend/recording-check.mjs';
 import {analysisJobs} from '../backend/analysis-jobs.mjs';
 
-// One household, metadata only. Rehydrate the existing synchronous repositories
+// Rehydrate one household's encrypted state and synchronous repositories
 // per invocation, including short-lived login continuations. No Lambda disk.
 const maps=['google','pending','redirects','exchanges','used'];
 const tables={
@@ -17,7 +16,7 @@ const tables={
 };
 const dynamic=new Set(['POST /api/v1/analysis','GET /auth/google','GET /auth/callback','GET /ring/link','POST /auth/logout',
   'POST /ring/token','POST /ring/webhook','GET /api/v1/session','POST /api/v1/ring/confirm',
-  'GET /api/v1/household','POST /api/v1/household','POST /api/v1/ring/check-recording','POST /api/v1/ring/check-hostname',
+  'GET /api/v1/household','POST /api/v1/household',
   'POST /api/v1/ring/cancel','POST /api/v1/ring/refresh','GET /api/v1/diary','POST /api/v1/diary']);
 const error=statusCode=>({statusCode,headers:{'cache-control':'no-store','content-type':'application/json'},
   body:'{"error":"Staging request unavailable."}'});
@@ -132,30 +131,21 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
         });
         return jobs;
       });
-      let committing=false;
-      const commit=async()=>{
-        committing=true;
-        const next=snapshot(db,continuation,clock());
-        const sealed=Buffer.concat([format,crypto.seal(next,'telltail:home:v1:'+host)]);
-        if(sealed.length>370000) throw Error('Household capacity reached.');
-        const updates=[...changes].map(([key,value])=>{
-          const bytes=crypto.seal(value,context(key));
-          if(bytes.length>370000) throw Error();
-          return [key,bytes];
-        });
-        await store.finish(lock,sealed,updates);
-        lock=undefined;
-      };
-      // The one-time check commits its marker and releases the lease before
-      // requesting any media. Nothing after that point can enter the snapshot.
-      const diagnostic=home=>recordingDiagnostic({store:home,clock,request:cfg.ringConfig.request??fetch,commit});
-      app=createApp({...cfg,db,origin,clock,continuation,diagnostic,analysis});
+      app=createApp({...cfg,db,origin,clock,continuation,analysis});
       const result=internal?await jobs.broker(event.analysisJob):await dispatch(app,method,url,headers,raw);
       // A storage error during admission must roll back the receipt too.
       // An explicit enqueue 503 preserves its pending job for Ring's retry.
       if(path==='/ring/webhook' && result.statusCode===500) return error(503);
-      if(lock && committing) return error(503); // A failed reservation must never be retried here.
-      if(lock) await commit();
+      const next=snapshot(db,continuation,clock());
+      const sealed=Buffer.concat([format,crypto.seal(next,'telltail:home:v1:'+host)]);
+      if(sealed.length>370000) throw Error('Household capacity reached.');
+      const updates=[...changes].map(([key,value])=>{
+        const bytes=crypto.seal(value,context(key));
+        if(bytes.length>370000) throw Error();
+        return [key,bytes];
+      });
+      await store.finish(lock,sealed,updates);
+      lock=undefined;
       return result;
     } catch {
       // Never serialize upstream failures, raw headers, request URLs, credentials

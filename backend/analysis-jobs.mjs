@@ -5,8 +5,8 @@ import {hash,requireThat} from './auth.mjs';
 import {observations,otherEvent} from './analysis.mjs';
 import {balance,billingDay,estimate,reserve,reserveAttempt} from './budget.mjs';
 import {activeWindows,meals} from './monitoring.mjs';
-import {resolveRecording} from './recording-check.mjs';
-import {downloadTarget,timingToleranceMs} from './ring-clip.mjs';
+import {resolveRecording} from './recording.mjs';
+import {downloadTarget,timingToleranceMs} from './ring-download.mjs';
 import {checkDay,localDay} from './time.mjs';
 
 const minute=60000,dayMs=86400000;
@@ -265,7 +265,9 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
         }
         page.visits.push(...rows);
         write('DIARY#'+job.day,page);
-        state.last={at:clock(),cost,count:rows.length,complete:valid};
+        // Only the owner reads this status. The scene text stays in the daily diary.
+        state.last={at:clock(),cost,count:rows.length,complete:valid,
+          ...(event?{eventType:event.type}:{})};
       }
     }
     delete state.active;

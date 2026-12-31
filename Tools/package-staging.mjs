@@ -6,12 +6,12 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const webFiles=[
   'aws/index.mjs','aws/staging.mjs',
-  ...['analysis','analysis-jobs','auth','budget','diary','feeding','household','monitoring','recording-check','ring','ring-clip','ring-staging',
+  ...['analysis','analysis-jobs','auth','budget','diary','feeding','household','monitoring','recording','ring','ring-download','ring-staging',
     'sample','server','time','watchers']
     .map(name=>'backend/'+name+'.mjs'),
   ...['index.html','app.js','client.js','styles.css','manifest.webmanifest','sw.js','assets/icons.svg',
     'assets/portrait.webp','assets/wordmark.webp','assets/paper.webp','assets/mealtime.webp','assets/journal.webp',
-    'assets/icon-180.png','assets/icon-192.png','assets/icon-512.png','assets/LUCIDE-LICENSE']
+    'assets/icon-180.png','assets/icon-192.png','assets/icon-512.png','assets/ring.jpg','assets/LUCIDE-LICENSE']
     .map(name=>'web/'+name)
 ];
 export function packageStaging() {
@@ -20,7 +20,7 @@ export function packageStaging() {
 
 export function packageAnalysis() {
   return buildPackage('telltail-staging-analysis.zip',['aws/analysis.mjs','aws/identity.mjs','backend/analysis.mjs',
-    'backend/auth.mjs','backend/feeding.mjs','backend/ring-clip.mjs','backend/video.mjs']);
+    'backend/auth.mjs','backend/feeding.mjs','backend/ring-download.mjs','backend/ring-clip.mjs','backend/video.mjs']);
 }
 
 // Use the same explicit inputs from the standalone build and CDK synthesis.

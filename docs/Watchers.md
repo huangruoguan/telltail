@@ -1,4 +1,6 @@
-# Watcher backend
+# Standalone watcher backend
+
+The AWS app uses the meal decision functions described here. Its queue and analysis path is documented in [household architecture](Architecture.md). The independent rule examples and `backend/motion.mjs` below are for local development.
 
 The [decision engine](../backend/watchers.mjs) answers two questions about typed observations. The [household adapter](../backend/monitoring.mjs) associates those observations with camera grants and applies the appropriate evidence test. All times below use the diary's local time zone.
 
