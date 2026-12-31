@@ -72,11 +72,19 @@ For a version 3 recording check with an unused hostname diagnostic, the owner ca
 
 The server matches a signed motion against device history and commits a separate attempt flag. It requests a redirect for up to one second with audio disabled. It cancels the body even on a direct MP4 response. Only a syntactically valid DNS hostname from an absolute HTTPS 303 location can reach the owner's uncached response. The app never requests that destination or stores the hostname, signed link or response body. Ring may mark the event as accessed. Verify the hostname independently before considering a policy change.
 
+## One-time duration diagnostic
+
+The owner of a household with the completed version 4 recording and hostname markers can choose **Settings → Feeding camera → Review duration check** for the uniquely selected **Tuanz Cam**. Verify the event time before choosing **Check duration once**. The server chooses the diagnostic from the prior markers. Neither an older confirmation nor a client option can switch it to a track check.
+
+This repeats the same request for up to five seconds with audio enabled. It uses the history, monitoring window and redirect restrictions below. After HTTP 200, Telltail cancels the stream without reading the media body, even on a match. It shows only the requested milliseconds and the reported `X-Media-Length` and `X-Media-Duration` values. Absent fields show **Missing**. Values outside the accepted decimal format or 0–900,000 ms range show **Invalid**. These are provider metadata, not a measured playback duration. The regular recording check still rejects duration mismatches.
+
+The attempt commits version 5 before the media request and cannot be retried. Ring may mark the event as accessed. The timing results never enter the stored household or diary. The diagnostic performs no playback, audio analysis or GPT request.
+
 ## One-time recording check
 
 Only AWS staging offers this [check](../backend/recording-check.mjs). The local preview and Google-only server have no recording route. Use `node --test backend/test/{recording-check,ring-staging}.test.mjs` for simulated Ring responses and synthetic track headers.
 
-The approved version 4 follow-up uses the existing version 3 recording and hostname markers and requires the selected camera to be the only device named **Tuanz Cam**. It commits version 4 before the media request, including when the download fails. A hostname-only check on version 4 cannot reopen a recording check. A fresh household gets a single attempt. Older confirmation buttons cannot authorize the new check. The owner sees the track counts or a sanitized failure category. No provider error body, header or URL goes to the browser.
+The recording follow-up uses the existing version 3 recording and hostname markers and requires the selected camera to be the only device named **Tuanz Cam**. All checks in this release commit version 5 before the media request, including when the download fails. A fresh household gets a single attempt. Older confirmation buttons cannot authorize the new check. The owner sees the track counts or a sanitized failure category. No provider error body, raw header or URL goes to the browser.
 
 The [Ring media guide](https://developer.amazon.com/docs/ring/api-documentation.html#media-clips) describes redirects. The staging transport accepts a direct MP4 or one HTTP 303 from the authenticated video request. It requires the signed HTTPS path `/v1/download`. In addition to regional Ring and Amazon Vision download services, the only allowed Amazon device host is `download-us-east-1.prod.phoenix.devices.amazon.dev`. Other `amazon.dev` hosts, including regional variants and subdomains, are blocked. This local restriction uses Ring’s [download example](https://developer.amazon.com/docs/ring/api-documentation.html#download-flow). Ring does not guarantee a complete list of video hosts there. Unrecognized destinations fail closed.
 

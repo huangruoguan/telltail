@@ -73,8 +73,49 @@ test('follow-up rejects a different or ambiguous camera and cannot be rearmed by
   assert.equal(diagnostic.offer(),undefined);
   cameras.pop();
   home.recordingCheckVersion=4;
+  assert.equal(diagnostic.offer(true),undefined);
+  const duration=diagnostic.offer();
+  assert.equal(duration.durationOnly,true);
+  assert.notEqual(duration.challenge,offer.challenge);
+  await assert.rejects(diagnostic.run(offer,()=>true),{status:409});
+  await assert.rejects(diagnostic.run({challenge:duration.challenge},()=>true,true),{status:409});
+  cameras[0].name='Other';
+  assert.equal(diagnostic.offer(),undefined);
+  cameras[0].name='Tuanz Cam';
+  cameras.push({id:'other',name:'Tuanz Cam'});
+  assert.equal(diagnostic.offer(),undefined);
+  cameras.pop();
+  for(const marker of ['hostnameCheckUsed','recordingCheckUsed','recordingDiagnosticsUsed']) {
+    delete home[marker];
+    assert.equal(diagnostic.offer(),undefined);
+    home[marker]=true;
+  }
+  home.recordingCheckVersion=5;
   assert.equal(diagnostic.offer(),undefined);
   assert.equal(diagnostic.offer(true),undefined);
+});
+
+test('duration mode cancels the body and reports only bounded timing values even on a match',async()=>{
+  for(const [headers,mediaLengthMs,mediaDurationMs] of [
+    [{},null,null],
+    [{'x-media-length':'5000'},5000,null],
+    [{'x-media-duration':'5033.333'},null,5033.333],
+    [{'x-media-length':'4999','x-media-duration':'0'},4999,0],
+    [{'x-media-length':'5000, 4999','x-media-duration':'900001'},'invalid','invalid'],
+    [{'x-media-length':'https://example.invalid/private','x-media-duration':'5e3'},'invalid','invalid'],
+    [{'x-media-length':'-15','x-media-duration':'1234567890123'},'invalid','invalid']
+  ]) {
+    let canceled=0,reads=0;
+    const request=async()=>({status:200,headers:new Headers({...headers,'x-media-timestamp':String(at),
+      'content-length':'600000',location:'https://private.invalid/secret'}),body:{
+      async cancel(){canceled++},getReader(){reads++;throw Error('must not read')}
+    }});
+    const result=await withRingClip({ringToken:'fake',hardwareID:'example',request,clock,diagnostic:'duration'},
+      {deviceID:'food',at},5000,()=>true,{opens:at,monitoringEnds:at+5000},()=>assert.fail('must not consume'));
+    assert.deepEqual(result,{requestedMs:5000,mediaLengthMs,mediaDurationMs});
+    assert.equal(canceled,1);
+    assert.equal(reads,0);
+  }
 });
 
 test('one exact receipt selects at most five seconds, cut off at monitoring end, and checks actual track headers',async()=>{

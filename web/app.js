@@ -216,6 +216,11 @@ function reviewRecording() {
     '<p>Telltail will ask Ring for a redirect with audio off and show only the hostname. The link will not be followed.</p>'+
     '<p>No playback, saved footage, GPT request or diary entry. Ring may mark this event as accessed.</p>'+
     button('runHostname','Check hostname once','primary wide')+button('camera','Cancel','secondary wide'));
+  if(test.check.durationOnly) return modal('Check duration once?',
+    '<p><b>'+safe(camera.name)+'</b><br>'+safe(when)+'</p>'+
+    '<p>Telltail will repeat the request for up to 5 seconds of video with audio. It will read only the duration headers and cancel the stream.</p>'+
+    '<p>No playback, saved footage, GPT request or diary entry. Ring may mark this event as accessed.</p>'+
+    button('runCheck','Check duration once','primary wide')+button('camera','Cancel','secondary wide'));
   modal('Check recording once?',
     '<p><b>'+safe(camera.name)+'</b><br>'+safe(when)+'</p>'+
     '<p>Telltail will request up to 5 seconds of video with audio from Ring. It will count the tracks in memory and discard the clip.</p>'+
@@ -226,16 +231,26 @@ async function runRecordingCheck(hostnameOnly=false) {
   const key=hostnameOnly?'hostnameCheck':'check';
   const challenge=state.ringTest?.[key]?.challenge;
   if(!challenge) return;
+  const durationOnly=state.ringTest[key].durationOnly;
   pending=true;
   const id=turn;
   delete state.ringTest[key];
   if(hostnameOnly) modal('Checking hostname…','<p>Reading the redirect without following it.</p>');
+  else if(durationOnly) modal('Checking duration…','<p>Reading only the duration headers.</p>');
   else modal('Checking recording…','<p>Reading the track headers in memory.</p>');
   try {
     const result=await (hostnameOnly?api.checkHostname(challenge):api.checkRecording(challenge));
     if(id!==turn) return;
     if(hostnameOnly) return modal('Ring redirect hostname','<p class="shared-address"><b>'+safe(result.hostname)+'</b></p>'+
       '<p>The link was not followed. This hostname has not been approved.</p>'+button('close','Done','primary wide'));
+    if(durationOnly) {
+      const timing=value=>value===null?'Missing':Number.isFinite(value)?value+' ms':'Invalid';
+      return modal('Ring duration headers','<p>Requested · '+timing(result.requestedMs)+
+        '<br>X-Media-Length · '+timing(result.mediaLengthMs)+
+        '<br>X-Media-Duration · '+timing(result.mediaDurationMs)+'</p>'+
+        '<p>Telltail canceled the stream without reading video or audio. No diary entry was created.</p>'+
+        button('close','Done','primary wide'));
+    }
     modal('Recording checked','<p>Requested '+result.requestedMs/1000+' seconds.</p>'+
       '<p>Video tracks · '+result.videoTracks+'<br>Audio tracks · '+result.audioTracks+'</p>'+
       '<p>The clip was discarded. This only checks for tracks. It cannot tell whether eating sounds are audible.</p>'+
@@ -257,7 +272,7 @@ function cameraPicker() {
     (c.id===state.selectedCamera?'checked':'')+'>'+icon('video')+safe(c.name)+'</label>').join('');
   const check=test?.check?.refresh || test?.hostnameCheck?.refresh?'<p>Refresh shared cameras before running the check.</p>':
     test?.hostnameCheck?.challenge?button('reviewCheck','Review hostname check','secondary wide'):
-    test?.check?.challenge?button('reviewCheck','Review one-time recording check','secondary wide'):'';
+    test?.check?.challenge?button('reviewCheck',test.check.durationOnly?'Review duration check':'Review one-time recording check','secondary wide'):'';
   modal('Feeding camera','<p>'+(test?safe(ringStatus())+' Automatic analysis is off.':
     'These are sample cameras. Choose one camera for meal monitoring. Events from other cameras are ignored.')+'</p>'+
     '<form data-form="camera">'+options+'<label class="camera"><input type="radio" name="device" value="" '+

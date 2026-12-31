@@ -311,8 +311,9 @@ const legacyContext='telltail:pilot:v1:test.example.org';
 const homeState=(key,blob)=>key.open(blob.subarray(8),'telltail:home:v1:test.example.org');
 
 const route='ring/check-recording';
-test('only one Tuanz Cam attempt after hostname verification, including a signed GET or blocked redirect',async t=>{
-  for(const status of [200,301,303]) {
+test('only one Tuanz Cam attempt per approved check, with v4 restricted to duration headers',async t=>{
+  for(const [version,status] of [[3,200],[3,301],[3,303],[4,301],[4,303]]) {
+    const durationOnly=version===4;
     const secret=randomBytes(32).toString('base64'),key=vault(secret);
     const h=harness(t,{secret},true);
     h.env.devices=structuredClone(devices);
@@ -323,28 +324,37 @@ test('only one Tuanz Cam attempt after hostname verification, including a signed
     const prior=homeState(key,h.env.blob),row=prior.household[0],context='household:'+row.id;
     const home=key.open(Buffer.from(row.body,'base64'),context);
     row.body=key.seal({...home,recordingCheckUsed:true,recordingDiagnosticsUsed:true,
-      recordingCheckVersion:3,hostnameCheckUsed:true},context).toString('base64');
+      recordingCheckVersion:version,hostnameCheckUsed:true},context).toString('base64');
     h.env.blob=Buffer.concat([Buffer.from('TT-HOME1'),key.seal(prior,'telltail:home:v1:test.example.org')]);
     h.env.now=eight;
     await h.event();
     h.env.now+=minute;
-    const offer=(await h.diary(owner)).ringTest.check;
+    const {check}= (await h.diary(owner)).ringTest;
+    const offer={challenge:check.challenge};
+    assert.equal(check.durationOnly,durationOnly?true:undefined);
     assert.match(offer.challenge,/^[\w-]{43}$/);
     h.env.claims=second;
     const member=await h.login();
     h.calls.length=0;
     assert.equal((await h.post(route,member,offer)).status,403);
-    const oldChallenge=hash(JSON.stringify(['recording-diagnostics-v3',home.id,eight-minute,
+    const oldChallenge=hash(JSON.stringify(['recording-diagnostics-v'+version,home.id,eight-minute,
       (await h.diary(owner)).revision,hash(JSON.stringify([account,'food','event-'+eight])),eight]));
     assert.equal((await h.post(route,owner,{challenge:oldChallenge})).status,409);
+    assert.equal((await h.post(route,owner,{...offer,durationOnly:false})).status,409);
+    assert.equal((await h.post('ring/check-hostname',owner,offer)).status,409);
     assert.equal(h.calls.length,0);
     const location='https://download-us-east-1.prod.phoenix.devices.amazon.dev/v1/download?security_token=fixture-only';
+    let canceled=false;
     h.env.recording=(url,opts)=>{
       if(url===location) {
         assert.equal(opts.method,'GET');
         assert.equal(opts.headers,undefined);
         assert.equal(opts.body,undefined);
         assert.equal(opts.credentials,'omit');
+        if(durationOnly) return {status:200,headers:new Headers({'x-media-length':'4998',
+          'x-media-duration':'5001',location,'x-media-timestamp':String(eight)}),body:{
+          async cancel(){canceled=true},getReader(){throw Error('unexpected read')}
+        }};
         return new Response(container(),{headers:{'content-type':'video/mp4','x-media-timestamp':String(eight)}});
       }
       if(opts.method==='GET') return Response.json({data:[{type:'history-events',id:'recording-a',
@@ -353,7 +363,7 @@ test('only one Tuanz Cam attempt after hostname verification, including a signed
       const saved=homeState(key,h.env.blob).household[0];
       assert.deepEqual(key.open(Buffer.from(saved.body,'base64'),context),
         {...home,member:{...home.member,subject:key.account(home.realm+':second')},
-          recordingCheckUsed:true,recordingDiagnosticsUsed:true,recordingCheckVersion:4,hostnameCheckUsed:true});
+          recordingCheckUsed:true,recordingDiagnosticsUsed:true,recordingCheckVersion:5,hostnameCheckUsed:true});
       assert.equal(url,'https://api.amazonvision.com/v1/devices/food/media/video/download');
       assert.equal(opts.redirect,'manual');
       assert.deepEqual(JSON.parse(opts.body),{timestamp:eight,duration:5000,audio_options:{audio_enabled:true}});
@@ -362,6 +372,13 @@ test('only one Tuanz Cam attempt after hostname verification, including a signed
     };
     const result=await h.post(route,owner,offer);
     if(status===301) assert.deepEqual(result.body,{error:'Ring returned HTTP 301. This redirect was blocked.'});
+    else if(durationOnly) {
+      assert.equal(canceled,true);
+      assert.equal(result.status,200);
+      assert.match(result.headers['cache-control'],/no-store/);
+      assert.deepEqual(result.body,{requestedMs:5000,mediaLengthMs:4998,mediaDurationMs:5001});
+      assert.deepEqual((await h.diary(owner)).visits,[]);
+    }
     else assert.deepEqual(result.body,{requestedMs:5000,videoTracks:1,audioTracks:1});
     assert.equal((await h.post(route,owner,offer)).status,409);
     await h.event();
@@ -706,7 +723,7 @@ test('owner-only hostname diagnostic consumes one attempt without reading media 
         return Response.json({data:[{type:'history-events',id:'fixture-motion',attributes:{
           event_type:'motion',start:eight-5000,end:eight+30000},relationships:{source:{data:{type:'devices',id:'food'}}}}]});
       const saved=homeState(key,h.env.blob).household[0];
-      assert.deepEqual(key.open(Buffer.from(saved.body,'base64'),context),{...home,hostnameCheckUsed:true,recordingCheckVersion:4});
+      assert.deepEqual(key.open(Buffer.from(saved.body,'base64'),context),{...home,hostnameCheckUsed:true,recordingCheckVersion:5});
       assert.equal(url,'https://api.amazonvision.com/v1/devices/food/media/video/download');
       assert.equal(opts.redirect,'manual');
       assert.deepEqual(JSON.parse(opts.body),{timestamp:eight,duration:1000,audio_options:{audio_enabled:false}});

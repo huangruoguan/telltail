@@ -14,6 +14,14 @@ function statusMessage(status) {
   return 'Ring’s media endpoint returned HTTP '+status+'.';
 }
 
+// Only expose bounded, decimal milliseconds. Never reflect header text,
+// including duplicate fields combined into a comma-separated value.
+function reportedMs(value) {
+  if(value===null) return null;
+  if(!/^\d{1,6}(?:\.\d{1,6})?$/.test(value) || Number(value)>900000) return 'invalid';
+  return Number(value);
+}
+
 // This exception is the exact TLS-verified hostname returned by Ring.
 // Do not expand it to other regions or to a suffix match on amazon.dev.
 const verifiedDownloadHost='download-us-east-1.prod.phoenix.devices.amazon.dev';
@@ -97,6 +105,15 @@ export async function withRingClip({ringToken,hardwareID,request,clock=Date.now,
       check(response.status<300 || response.status>=400,'Ring returned a second redirect. Download stopped.');
     }
     check(response.status===200,statusMessage(response.status));
+    if(diagnostic==='duration') {
+      // Reproduce the same request, but stop here even if the timing matches.
+      // This path cannot approve a clip or hand its bytes to a consumer.
+      await response.body?.cancel();
+      check(stillSelected(),'Camera access changed during the check.');
+      return {requestedMs:durationMs,
+        mediaLengthMs:reportedMs(response.headers.get('x-media-length')),
+        mediaDurationMs:reportedMs(response.headers.get('x-media-duration'))};
+    }
     start=Number(response.headers.get('x-media-timestamp'));
     for(const header of ['x-media-length','x-media-duration']) {
       const length=response.headers.get(header);
