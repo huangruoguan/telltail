@@ -15,16 +15,16 @@ Each sign-in attempt requests a five-minute AWS identity token. The AWS request 
 ## Owner controls
 
 1. Check remaining API credit and project limits. An authentication test establishes identity only.
-2. Confirm the selected camera is uniquely named **Tuanz Cam**. Review the saved meal plan, time zone, monitoring and grace settings. Extended windows can increase spending. Only the owner can switch **Meal watch** on under **Settings**. This authorizes sending video and sound, including possible conversations, for new eligible motion. Household members can see cat visits and edit the shared meal plan. Only the owner can manage Ring and view usage.
+2. Confirm the selected camera is uniquely named **Tuanz Cam**. Review the saved meal plan, time zone, monitoring and grace settings. Extended windows can increase spending. Only the owner can change these settings, manage Ring or switch **Meal watch** on. Turning it on authorizes sending video and sound, including possible conversations, for new eligible motion.
 3. To stop, switch **Meal watch** off. Queued checks are marked skipped. A request already sent may complete and cost money. Wait for settlement before reverting code or changing the trigger. Preserve the ledger and original encryption key. Never redrive failures to repeat a paid analysis. Check provider usage and files after an uncertain outcome. Resuming never replays old recordings.
 
 ## AI settings
 
-Under **Settings → AI settings**, the owner sees GPT-6.3 Astra and a table of attempts and estimated cost. Today follows Pacific time. The last 7 days and 30 days are rolling windows calculated from the same encrypted ledger. Changing the date in Overview changes the displayed check history. The usage table always shows current usage.
+Under **Settings → AI settings**, both accounts see GPT-6.3 Astra, usage limits and a table of attempts and estimated cost. Only the owner can edit limits and review individual checks. Today follows Pacific time. The last 7 days and 30 days are rolling windows calculated from the same encrypted ledger. Changing the date in Overview changes the owner’s displayed check history. The usage table always shows current usage.
 
 **Edit limits** defaults to 15 attempts per Pacific day and an $80 rolling 30-day cutoff. The owner can set 1–60 attempts per day and a cutoff of $2–$80. The two spending warnings default to $12 over 7 days and $50 over 30 days. Each warning accepts a whole dollar amount from $1 up to $1 below the cutoff.
 
-Warnings appear in the owner's current-day Overview and AI settings when estimated spending reaches either amount. Each clears when its rolling total falls below the threshold. Warnings leave Meal watch running. The daily attempt cap and 30-day cutoff can block new requests. The cutoff message takes priority over both warnings.
+Warnings appear in AI settings for both accounts and in the owner’s current-day Overview when estimated spending reaches either amount. Each clears when its rolling total falls below the threshold. Warnings leave Meal watch running. The daily attempt cap and 30-day cutoff can block new requests. The cutoff message takes priority over both warnings.
 
 Overview shows a limit notice only while that limit blocks new requests. **Skipped checks** keeps the selected day's checks blocked by a local limit or pause, even after the limit changes. **Failed checks** keeps technical errors, including provider rate limits. Checks outside the current meal plan remain in this history. Raising a limit never replays a recording or fills in missing evidence.
 
@@ -32,7 +32,7 @@ Saving preserves the charge history, meal plan, camera selection and switch posi
 
 ## Private events in the diary
 
-The owner sees **Cat visits** and **Other events**. Everyone in the household sees the same saved cat descriptions, including older mixed scenes. The server excludes the separate private event list from member responses, including schedule edits. The model is instructed to omit people and background activity from shared descriptions, but incidental details are possible.
+The owner sees **Cat visits** and **Other events**. Everyone in the household sees the same saved cat descriptions, including older mixed scenes. The server excludes the separate private event list and the last check result from member responses. The model is instructed to omit people and background activity from shared descriptions, but incidental details are possible.
 
 One analysis covers all activity in an eligible recording. Cat visits go through the existing meal checks. When there is other activity, GPT provides one short description classified by its main subject (**Human**, **Object** or **Other**). A recording with no visible activity belongs under **Other**. A cat-only recording adds no private entry. The prompt prohibits identifying people or transcribing speech. The owner's last result shows the cat visit count and, when present, the private event category. The description stays in the daily diary. Older results without a category still show the original count.
 

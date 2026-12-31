@@ -156,7 +156,10 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         return send(200,result);
       }
       requireThat(user,401,'Sign in to view your diary.');
-      requireThat(!member || path==='/api/v1/diary',403,'Only the owner can do that.');
+      // Members can read this household and end their own session above.
+      // Reject writes before parsing them, including the former schedule API.
+      requireThat(!member || (get && (path==='/api/v1/diary' || path==='/api/v1/household')),
+        403,'Only the owner can change settings.');
       if(jobs && post && path==='/api/v1/analysis') {
         const command=await payload(req);
         requireThat(principal(sid)==='owner',403);
@@ -184,14 +187,12 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       const body = post ? await payload(req,diaryWriteBytes) : undefined;
       const {diary,revision} = home ? home.read() : diaries.read(user);
       const now = clock();
-      const savingPlan=post && ['preferences','schedule'].includes(body?.command?.action);
+      const savingPlan=post && body?.command?.action==='preferences';
       const previous=jobs && savingPlan && {timeZone:diary.timeZone,schedule:diary.schedule,at:now};
       if (post) {
         requireThat(principal(sid)===user,401);
-        const cmd=body?.command;
-        if(member) requireThat(cmd?.action==='schedule',403,'Only the owner can do that.');
         requireThat(body?.revision===revision,409,'The diary changed. Refresh before saving.');
-        change(diary,member ? {action:'preferences',name:diary.name,timeZone:diary.timeZone,schedule:cmd.schedule} : cmd,now);
+        change(diary,body?.command,now);
       }
       // A plan save evaluates only today in the newly saved home time zone.
       // Historical pages are fetched separately on explicit diary reads.
@@ -214,16 +215,18 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       const view = snapshot(display,revision+(post?1:0),requestedDay,now,demo);
       if(analysisView) {
         view.monitoring=analysisView.monitoring;
-        if(user==='owner') {
-          view.analysis=analysisView.analysis;
-          view.otherEvents=analysisView.otherEvents;
-        }
+        view.analysis=analysisView.analysis;
+        if(user==='owner') view.otherEvents=analysisView.otherEvents;
       }
       if(ring) {
         view.access=user;
         if(member) {
-          view.cameras=[];
-          view.selectedCamera=null;
+          // Display options use local keys only. The Ring identifiers and
+          // the last motion time stay on the owner side of this boundary.
+          const selected=view.cameras.findIndex(c=>c.id===view.selectedCamera);
+          view.cameras=view.cameras.map(({name},i)=>({id:'option-'+i,name}));
+          view.selectedCamera=view.cameras[selected]?.id??null;
+          view.ringTest={linked:ring.status(diary).linked};
         } else view.ringTest=ring.status(diary);
       }
       if (post) {

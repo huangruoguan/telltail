@@ -9,12 +9,12 @@ The household uses one linked Ring account. A Telltail Google sign-in and the Ri
 3. The status shows the latest accepted motion from the selected camera during a meal window, using receipts from the last 24 hours. This is evidence of event delivery only. With analysis off, a motion receipt creates no diary entry and causes no media request.
 4. To analyze recordings, the owner separately chooses a [meal analysis mode](Analysis-Staging.md#separate-recording-approval). The current worker requires the selected camera to be uniquely named **Tuanz Cam**. If the camera or its authorization changes, check the saved selection and mode before you expect new results.
 
-The icon beside the camera setting is a shortcut to Ring. On phones it requests `ring://`. Desktop browsers use the Ring website. **Manage access in Ring** inside the picker opens the account integrations page. Neither link carries a camera ID or a timestamp.
+Both accounts can use the icon beside **Ring camera** to open Ring. On phones it requests `ring://`. Desktop browsers use the Ring website. Only the owner can use **Manage access in Ring** inside the picker to open the account integrations page. Neither link carries a camera ID or a timestamp.
 
 ## Share the household diary
 
 - Sign in as the configured owner. In **Settings → Household**, enter the other person’s exact primary Gmail address, choose **Review access**, check the address and choose **Share diary**. This enables access immediately. No invitation is sent.
-- The other person signs in through Google on their own phone. Both accounts see the same cat visits. Either person can add, rename, retime and remove meals and change the shared monitoring and grace periods. Only the owner can see **Other events**, control analysis, set the time zone, see Ring details, manage cameras or change sharing.
+- The other person signs in through Google on their own phone. Both accounts see the same cat visits and Settings sections. The member can view the meal plan, Ring camera names and selection, Meal watch status, AI usage and limits, and their sharing address. Editing controls are grayed out. Members can still open Ring and sign out. Only the owner can change settings or see **Other events** and individual check results.
 - **Stop sharing → Remove access** invalidates the member’s sessions on their next request. An open screen can show previously loaded data until refresh. Sharing again requires a fresh login.
 - The server checks the signed, verified email and binds the member to a keyed identifier for that Google account. Membership stays encrypted with the household. The Ring account holder and the Telltail owner may be different people.
 

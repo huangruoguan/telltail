@@ -183,7 +183,7 @@ function mealNotices() {
   if(a?.blocked) warnings.push(a.blocked==='daily'?'Daily limit reached':'Spending limit reached');
   const spending=spendingWarnings(a);
   warnings.push(...spending);
-  // The server deliberately omits the camera selection for members.
+  // Only the owner can act on a missing camera.
   const missingCamera=today && state.access!=='member' && !state.selectedCamera;
   if(missingCamera && !a?.reason) warnings.push('No Ring camera selected');
   let warning='';
@@ -214,32 +214,68 @@ function mealNotices() {
     '</small></span>'+icon('chevron-right',17),'notice missed')).join('');
 }
 const MAX_VISIT_ROWS=4;
-function dayVisits() {
-  const formatter=homeFormatter();
+const visitPriority={other:0,water:1,food:2};
+function dayVisits(formatter) {
   // Only known cat activities belong on the chart. A private event with
   // type OTHER is separate from a cat visit with activity OTHER.
   const visits=state.visits.filter(v=>Object.hasOwn(activityLabels,v?.activity));
-  // Use the household clock even on 23- and 25-hour days. Both occurrences
-  // of a repeated time share an x coordinate, with the later visit in front.
+  // Keep the list in real time order, even when the household clock goes back.
   return visits.map(({start,activity})=>({
-    ...homeTime(start,formatter),start,group:visitGroup(activity)
+    ...homeTime(start,formatter),start:Date.parse(start),group:visitGroup(activity)
   })).filter(v=>v.day===state.day)
-    .sort((a,b)=>a.second-b.second || Date.parse(a.start)-Date.parse(b.start));
+    .sort((a,b)=>a.start-b.start);
 }
-function visitTimeline(visits) {
+function monitoringRanges(meal,formatter) {
+  // Plot the evaluated interval, including any cutoff at the next serving.
+  // Look at its last included second so midnight lands at 24:00.
+  const start=Date.parse(meal.opens),end=Date.parse(meal.monitoringEnds);
+  if(!(start<end)) return [];
+  const first=homeTime(start,formatter),last=homeTime(end-1,formatter);
+  if(first.day!==state.day) return [];
+  if(last.day===first.day && last.second+1-first.second===(end-start)/1000)
+    return [[first.second,last.second+1]];
+
+  // Only windows spanning a clock change need to project each real minute.
+  // Skip nonexistent hours and shade a repeated minute only once.
+  const seconds=[];
+  for(let t=start;t<end;t+=60000) {
+    const local=homeTime(t,formatter);
+    if(local.day===state.day) seconds.push(local.second);
+  }
+  const ranges=[];
+  for(const second of seconds.sort((a,b)=>a-b)) {
+    const prior=ranges.at(-1);
+    if(prior && prior[1]>=second) prior[1]=second+60;
+    else ranges.push([second,second+60]);
+  }
+  return ranges;
+}
+function monitoringBands(formatter) {
+  const bands=state.meals.map(meal=>{
+    const ranges=monitoringRanges(meal,formatter);
+    if(!ranges.length) return '';
+    return '<g><title>'+safe(meal.name+' · '+windowLabel(meal))+'</title>'+
+      ranges.map(([start,end])=>'<rect x="'+start+'" width="'+(end-start)+'" height="1"/>').join('')+'</g>';
+  }).join('');
+  return '<svg class="visit-windows" viewBox="0 0 86400 1" preserveAspectRatio="none" aria-label="Meal monitoring windows">'+bands+'</svg>';
+}
+function visitTimeline(visits,formatter) {
   if(!visits.length) return list([]);
   const counts={food:0,water:0,other:0};
   const points=visits.map(({group,second})=>{
     counts[group]++;
-    return '<li data-second="'+second+'" aria-label="'+wallClock(Math.floor(second/60))+' · '+filters[group]+'">'+
+    return '<li data-group="'+group+'" data-second="'+second+'" aria-label="'+wallClock(Math.floor(second/60))+' · '+filters[group]+'">'+
       '<span class="visit-disc">'+shape(group)+'</span></li>';
   });
-  const hours=['12 AM','6 AM','12 PM','6 PM','12 AM'];
-  const ticks=Array.from({length:25},(_,h)=>'<span>'+(h%6===0?'<b>'+hours[h/6]+'</b>':'')+'</span>');
+  const ticks=Array.from({length:25},(_,h)=>{
+    const label=h%6===0?'<b>'+(h%12||12)+' <small>'+(h%24<12?'AM':'PM')+'</small></b>':'';
+    return '<span>'+label+'</span>';
+  });
   const totals=Object.entries(counts).map(([group,n])=>
     '<span>'+shape(group)+filters[group]+' <b>'+n+'</b></span>');
   return '<div class="panel visit-chart">'+
-    '<ol id="visit-track" role="list" aria-label="Cat visits by time of day">'+points.join('')+'</ol>'+
+    '<div class="visit-plot">'+monitoringBands(formatter)+
+    '<ol id="visit-track" role="list" aria-label="Cat visits by time of day">'+points.join('')+'</ol></div>'+
     '<div class="visit-axis" aria-hidden="true">'+ticks.join('')+'</div>'+
     '<div class="visit-totals">'+totals.join('')+'</div></div>';
 }
@@ -248,21 +284,27 @@ function layoutVisits() {
   if(!track) return;
   // Measure once. Use the same diameter for the illustration and collisions.
   const width=track.getBoundingClientRect().width;
-  const size=Math.min(29,width*.09);
+  const size=Math.min(29,width*.095);
   const step=size+5, stem=16;
   const rows=[];
-  let order=0;
-  for(const point of track.children) {
-    const fraction=Number(point.dataset.second)/86400;
+  // Give each category its own range of layers, newest on top within it.
+  // Pack left to right by wall time, which can repeat on a fall-back day.
+  const points=Array.from(track.children,(point,i)=>{
+    const priority=visitPriority[point.dataset.group];
+    return {point,priority,layer:priority*track.children.length+i+1,fraction:Number(point.dataset.second)/86400};
+  });
+  for(const {point,priority,layer,fraction} of points.sort((a,b)=>a.fraction-b.fraction)) {
     const x=fraction*width;
-    // Always take the lowest clear row. If all are busy, cover the oldest
-    // marker without moving either visit away from its actual time.
-    let row=0;
+    // Take the lowest clear row, otherwise overlap the least important disc.
+    // Keep the last disc of each kind so a paw can't mask a bowl underneath.
+    let row=0, weakest=Infinity;
     for(let r=0;r<MAX_VISIT_ROWS;r++) {
-      if(!rows[r] || x>=rows[r].right) {row=r;break}
-      if(rows[r].order<rows[row].order) row=r;
+      const top=rows[r]?.findLast(disc=>disc?.right>x);
+      if(!top) {row=r;break}
+      if(top.layer<weakest) {row=r;weakest=top.layer}
     }
-    rows[row]={right:x+size+1.25,order:order++};
+    (rows[row]??=[])[priority]={right:x+size+1.25,layer};
+    point.firstElementChild.style.zIndex=String(layer);
     point.style.left=fraction*100+'%';
     point.style.height=stem+row*step+'px';
   }
@@ -271,14 +313,14 @@ function layoutVisits() {
 }
 window.addEventListener('resize',layoutVisits);
 function overview() {
-  const visits=dayVisits();
+  const formatter=homeFormatter(),visits=dayVisits(formatter);
   const count = state.meals.filter(m=>m.ate).length;
   return datePicker()+mealNotices()+
     '<div class="summary"><section class="banner">'+art+'<div class="score"><h2>Meals observed</h2>'+
     '<div class="score-number"><strong>'+count+'</strong> of '+state.meals.length+'</div></div></section>'+
     '<section class="panel schedule"><h2>Meal plan</h2>'+
     state.meals.map(mealRow).join('')+'</section></div>'+
-    '<section><div class="section-heading"><h2>Visits <span class="count">'+visits.length+'</span></h2></div>'+visitTimeline(visits)+'</section>';
+    '<section><div class="section-heading"><h2>Visits <span class="count">'+visits.length+'</span></h2></div>'+visitTimeline(visits,formatter)+'</section>';
 }
 function row(v) {
   const label=activityLabels[v.activity]||activityLabels.OTHER;
@@ -332,6 +374,11 @@ function journal() {
 function setting(action,symbol,title,desc) {
   return button(action,icon(symbol,23)+'<span><b>'+title+'</b><small>'+safe(desc)+'</small></span>'+icon('chevron-right',17),'setting');
 }
+const isMember=()=>state?.access==='member';
+const inHousehold=()=>state?.access==='owner' || isMember();
+// Keep the same forms for both roles. Navigation, disclosure controls and
+// sign-out live outside these fieldsets and remain usable.
+const settingsFields=html=>isMember()?'<fieldset class="view-only" disabled>'+html+'</fieldset>':html;
 function ringShortcut() {
   // Window width changes the layout, never the destination. A phone may
   // report a desktop user agent, so default to the website when unsure.
@@ -342,17 +389,17 @@ function ringShortcut() {
     '<img src="/assets/ring.jpg" width="36" height="36" alt=""></a>';
 }
 function cameraSetting() {
-  if(state.access==='member') return '';
   const selected=state.cameras.find(c=>c.id===state.selectedCamera);
   const picker=setting('camera','video','Ring camera',(state.demo?'Sample · ':'')+(selected?.name || 'None selected'));
-  if(state.access!=='owner') return picker;
+  if(!inHousehold()) return picker;
   return '<div class="camera-row">'+picker+ringShortcut()+'</div>';
 }
 function ringStatus() {
   const ring=state.ringTest;
-  if(!ring.linked) return 'Open Telltail in the Ring Appstore to connect your account.';
+  if(!ring.linked) return isMember()?'No Ring account is connected.':'Open Telltail in the Ring Appstore to connect your account.';
   if(!state.cameras.length) return 'No compatible camera is shared.';
-  if(!state.selectedCamera) return 'Select your Ring camera.';
+  if(!state.selectedCamera) return isMember()?'No camera selected.':'Select your Ring camera.';
+  if(isMember()) return 'Ring connected.';
   if(!ring.lastMotion) return 'Waiting for motion during a meal window.';
   return 'Last motion during a meal window · '+(dateOf(ring.lastMotion)===state.today?'Today':'Yesterday')+
     ' at '+clock(ring.lastMotion)+'.';
@@ -366,6 +413,7 @@ function linkReview(link) {
     button('confirmRing:'+link.challenge,'Connect Ring','primary wide')+button('cancelRing','Cancel','secondary wide'));
 }
 async function ringAction(action,challenge) {
+  if(state?.access!=='owner') return;
   pending=true;
   const id=turn;
   try {
@@ -385,18 +433,19 @@ async function ringAction(action,challenge) {
   } finally {pending=false}
 }
 function cameraPicker() {
-  if(state.access==='member') return;
   const ring=state.ringTest;
-  const manage=ring?.linked?'<p><a class="text-btn" href="https://account.ring.com/account/integrations" target="_blank" rel="noopener noreferrer">Manage access in Ring '+icon('arrow-up-right',16)+'</a></p>'+
-    button('refreshRing','Refresh shared cameras','secondary wide'):'';
+  const manageLabel='Manage access in Ring '+icon('arrow-up-right',16);
+  const manage=ring?.linked?'<p>'+(isMember()?'<button type="button" class="text-btn" disabled>'+manageLabel+'</button>':
+    '<a class="text-btn" href="https://account.ring.com/account/integrations" target="_blank" rel="noopener noreferrer">'+manageLabel+'</a>')+'</p>'+
+    button('refreshRing','Refresh shared cameras','secondary wide',isMember()?'disabled':''):'';
   if(ring && !state.cameras.length) return modal('Ring camera','<p>'+safe(ringStatus())+'</p>'+manage);
   if (!state.cameras.length) return modal('Ring camera','<p>No Ring account is linked to this diary.</p>');
   const options = state.cameras.map(c=>'<label class="camera"><input type="radio" name="device" value="'+safe(c.id)+'" '+
     (c.id===state.selectedCamera?'checked':'')+'>'+icon('video')+safe(c.name)+'</label>').join('');
-  modal('Ring camera','<p>'+(ring?safe(ringStatus())+' '+analysisLabel()+'.':
+  modal('Ring camera','<p>'+(ring?safe(ringStatus())+' '+analysisLabel()+'.':isMember()?'Shared camera selection.':
     'These are sample cameras. Choose one camera for meal monitoring. Events from other cameras are ignored.')+'</p>'+
-    '<form data-form="camera">'+options+'<label class="camera"><input type="radio" name="device" value="" '+
-    (state.selectedCamera?'':'checked')+'>'+icon('cloud-off')+'None</label>'+submit('Save selection')+'</form>'+manage);
+    '<form data-form="camera">'+settingsFields(options+'<label class="camera"><input type="radio" name="device" value="" '+
+    (state.selectedCamera?'':'checked')+'>'+icon('cloud-off')+'None</label>'+submit('Save selection'))+'</form>'+manage);
 }
 const usd=amount=>'$'+(amount/1e6).toFixed(2);
 function spendingWarnings(a) {
@@ -407,8 +456,8 @@ function spendingWarnings(a) {
   return messages;
 }
 function analysisLabel() {
-  const a=state.access==='owner' && state.analysis;
-  if(a?.reason) return 'Meal watch paused for review';
+  const a=state.analysis;
+  if(a?.reason || a?.needsReview) return 'Meal watch paused for review';
   if(a?.blocked) return 'Meal watch limit reached';
   if(a?.paused) return 'Meal watch paused';
   return (a?.mode??state.monitoring)==='auto'?'Meal watch on':'Meal watch off';
@@ -416,14 +465,14 @@ function analysisLabel() {
 const canStart=a=>a.mode==='off' && a.ready && !a.busy && !a.blocked;
 function watchSettings() {
   const a=state.analysis;
-  if(state.access!=='owner' || !a) return '';
+  if(!inHousehold() || !a) return '';
   const on=a.mode==='auto';
-  const hint=!a.ready?'Choose Tuanz Cam first':a.blocked?'Limit reached · See AI settings':
-    !on && a.busy?'Finishing the current check':a.reason?'Paused · Review AI settings':
+  const hint=!a.ready?(isMember()?'Waiting for a camera':'Choose Tuanz Cam first'):a.blocked?'Limit reached · See AI settings':
+    !on && a.busy?'Finishing the current check':a.reason || a.needsReview?'Paused · Review AI settings':
     'Sends video and audio to OpenAI';
   const toggle=button(on?'mode:off':'mode:auto','<span aria-hidden="true"></span>','watch-switch',
     'role="switch" aria-label="Meal watch" aria-describedby="watch-hint" aria-checked="'+on+'" '+
-    (!on && !canStart(a)?'disabled':''));
+    (isMember() || (!on && !canStart(a))?'disabled':''));
   const spending=spendingWarnings(a);
   const usage=a.blocked==='budget'?'30-day cutoff reached':spending.length>1?'7-day and 30-day spending warnings':
     spending[0]??'Astra · Usage and limits';
@@ -446,16 +495,18 @@ function limitEditor(limits) {
   const field=(name,title,min,max)=>'<label class="limit-field"><span>'+title+'</span>'+
     '<input name="'+name+'" type="number" inputmode="numeric" min="'+min+'" max="'+max+
     '" step="1" required value="'+safe(limits[name])+'"'+(name==='daily'?'':' aria-describedby="limit-error"')+'></label>';
-  return '<form data-form="limits" aria-labelledby="limits-title"><h3 id="limits-title">Edit limits</h3>'+
+  return '<form data-form="limits" aria-labelledby="limits-title">'+settingsFields(
+    '<h3 id="limits-title">'+(isMember()?'Usage limits':'Edit limits')+'</h3>'+
     field('daily','Attempts per day',1,60)+field('weekWarnUSD','7-day warning ($)',1,79)+
     field('warnUSD','30-day warning ($)',1,79)+field('cutoffUSD','30-day cutoff ($)',2,80)+
     '<small role="alert" id="limit-error"></small>'+
-    '<small>Warnings don’t pause Meal watch. Set 1–60 attempts per Pacific day and a rolling 30-day cutoff of $2–$80. Changes keep past usage.</small>'+
-    submit('Save limits')+'</form>';
+    '<small>Warnings don’t pause Meal watch. '+(isMember()?'Only the owner can change these limits.':
+      'Set 1–60 attempts per Pacific day and a rolling 30-day cutoff of $2–$80. Changes keep past usage.')+'</small>'+
+    submit('Save limits'))+'</form>';
 }
 function analysisPanel() {
   const a=state.analysis;
-  if(state.access!=='owner' || !a) return;
+  if(!inHousehold() || !a) return;
   const rule=state.headDownRule;
   const reasons={
     camera:'Check Ring access and the selected camera.',
@@ -472,7 +523,7 @@ function analysisPanel() {
     interrupted:'Meal watch was interrupted. Review Ring and API usage before trying again.',
     diaryFull:'The daily diary reached its storage limit. Saved entries are intact. Resume Meal watch on a new day.'
   };
-  const last=a.last;
+  const last=state.access==='owner' && a.last;
   const checks=checkRecords();
   const failed=last?.status==='failed' || last?.complete===false;
   const event=Object.hasOwn(eventLabels,last?.eventType)?eventLabels[last.eventType]:null;
@@ -482,12 +533,12 @@ function analysisPanel() {
         safe(last.count)+(last.count===1?' cat visit':' cat visits')+(event?' · '+event:''))+
       ' · '+(last.cost===null?'Cost unknown':usd(last.cost))+
       (last.retryHold?' · Includes a $1 hold for the first request':'')+'</small>':'';
-  const attention=[reasons[a.reason],a.blocked==='daily'?'The daily limit resets at midnight Pacific.':
+  const attention=[isMember()?(a.needsReview?'The owner can review the pause.':''):reasons[a.reason],a.blocked==='daily'?'The daily limit resets at midnight Pacific.':
     a.blocked?'Less than $1 remains in the rolling 30-day budget.':''].filter(Boolean).join(' ');
   modal('AI settings',usageSummary(a)+
     spendingWarnings(a).map(message=>'<p role="alert">'+safe(message)+'</p>').join('')+
     (attention?'<p role="alert">'+attention+'</p>':'')+
-    (!a.ready?'<p>Choose Tuanz Cam under Settings → Ring camera first.</p>':'')+
+    (!a.ready && !isMember()?'<p>Choose Tuanz Cam under Settings → Ring camera first.</p>':'')+
     (a.busy?'<p>A recording is in progress. Pausing stops new requests. A request already sent may still be charged.</p>':'')+
     limitEditor(a.limits)+
     result+
@@ -505,7 +556,8 @@ function analysisPanel() {
     (state.meals.length?new Intl.ListFormat('en-US').format(state.meals.map(windowLabel)):'No monitoring windows on this date')+
     '<small>'+safe(state.timeZone)+'</small></p>'+
     '<p>Only new motion during monitoring can send up to 150 seconds of video and audio to OpenAI. Longer recordings fail before upload. Audio can include conversations. Telltail requests deletion and keeps a text diary.</p>'+
-    '<p>Household members see full descriptions of cat visits and can edit the meal plan. Only you see Other events.</p></details>');
+    '<p>Everyone in the household can read cat visits and view settings. Only the owner can change settings.'+
+    (isMember()?'':' Only you see Other events.')+'</p></details>');
 }
 async function changeAnalysis({mode,limits}) {
   const a=state?.analysis;
@@ -553,12 +605,12 @@ async function checkBuild() {
   finally { checkingBuild=false; }
 }
 function settings() {
-  return '<section class="panel settings">'+
+  return '<section class="panel settings"'+(isMember()?' data-readonly':'')+'>'+
     setting('preferences','sliders-horizontal','Meal plan',
       'Monitor\u00a0'+shortPeriod(state.schedule.monitoring)+' · Grace\u00a0'+shortPeriod(state.schedule.grace))+
     cameraSetting()+
     watchSettings()+
-    (state.access==='owner'?setting('household','user-round','Household','Share this diary with one person'):'')+
+    (inHousehold()?setting('household','user-round','Household',isMember()?'Shared with you · View only':'Share this diary with one person'):'')+
     setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section>'+
     (localOnly?'':'<p class="build-info" id="build-info"></p>');
 }
@@ -571,7 +623,7 @@ function draw(interactive=true) {
 }
 function modal(title,body) {
   resetPull();
-  sheet.innerHTML='<div class="sheet-inner"><div class="sheet-head"><h2 id="sheetTitle">'+safe(title)+'</h2>'+
+  sheet.innerHTML='<div class="sheet-inner"'+(isMember()?' data-readonly':'')+'><div class="sheet-head"><h2 id="sheetTitle">'+safe(title)+'</h2>'+
     square('close','x','Close')+'</div>'+body+'<p id="error" role="alert"></p></div>';
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop=0;
@@ -581,17 +633,19 @@ const input = (title,name,type,value,attrs='') => '<label>'+title+'<input name="
 const dayInput = day => input('Date','day','date',day,'min="2000-01-01" max="'+state.today+'"');
 const submit = text => '<button type="submit" class="primary wide">'+text+'</button>';
 async function household(command) {
-  if(state.access!=='owner' || pending) return;
+  if(!inHousehold() || (isMember() && command!==undefined) || pending) return;
   const id=turn;
   pending=true;
   try {
     const {member}=await api.household(command);
     if(id!==turn || (command && !sheet.open)) return;
-    const details='<p>One other person can read full cat visit descriptions and edit meal times, monitoring and grace periods. Other events stay private. Only you can manage Ring, AI settings and sharing.</p>';
+    const details=isMember()?'<p>You can read cat visits and view the household settings. Only the owner can change settings or manage sharing.</p>':
+      '<p>One other person can read full cat visit descriptions and view settings, including camera names, AI usage and limits. Other events stay private. Only you can change settings or manage sharing.</p>';
     const prompt=member?
       '<p class="shared-address">Shared with <b>'+safe(member.email)+'</b></p>'+
-      button('stopSharing:'+member.id,'Stop sharing','secondary wide'):
-      '<form data-form="share">'+input('Their Gmail address','email','email','',
+      (isMember()?'<button type="button" class="secondary wide" disabled>Stop sharing</button>':
+        button('stopSharing:'+member.id,'Stop sharing','secondary wide')):
+      isMember()?'':'<form data-form="share">'+input('Their Gmail address','email','email','',
         'maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"')+
       '<small>Use their primary Gmail address exactly as it appears at sign-in. No invitation email is sent.</small>'+
       submit('Review access')+'</form>';
@@ -599,9 +653,10 @@ async function household(command) {
   } finally {pending=false}
 }
 function reviewSharing({email,id}) {
+  if(state?.access!=='owner') return;
   modal(id?'Stop sharing?':'Share this diary?',
     '<p><b>'+safe(email)+'</b> '+(id?'will lose access on all devices. The diary and Ring connection will stay in place.':
-      'will be able to read full cat visit descriptions and change the meal plan. Other events stay private. You can remove access here anytime.')+'</p>'+
+      'will be able to read cat visits and view settings, including camera names, AI usage and limits. Other events stay private. You can remove access here anytime.')+'</p>'+
     '<form data-form="household"><input type="hidden" name="'+(id?'id':'email')+'" value="'+safe(id||email)+'">'+
     submit(id?'Remove access':'Share diary')+'</form>'+button('household','Cancel','secondary wide'));
 }
@@ -634,6 +689,7 @@ function scheduleFrom(form) {
   return {meals,monitoring:Number(data.get('monitoring')),grace:Number(data.get('grace'))};
 }
 function editMeals(removeIndex) {
+  if(isMember()) return;
   const form=sheet.querySelector('form');
   const {meals}=scheduleFrom(form);
   const adding=removeIndex===undefined;
@@ -658,14 +714,13 @@ function planProblem({meals,monitoring,grace}) {
       return meals[i-1].name+' and '+meal.name+' overlap. Space meals farther apart or shorten monitoring.';
   }
 }
-function schedulePreview(form) {
+function schedulePreview(form,schedule=scheduleFrom(form)) {
   const p=form.querySelector('.schedule-preview');
-  const schedule=scheduleFrom(form);
   const {meals,monitoring:monitor,grace}=schedule;
   // Keep the focused row still while typing. Preview and save in time order.
   meals.sort((a,b)=>a.start-b.start);
   const problem=planProblem(schedule);
-  form.querySelector('button[type="submit"]').disabled=Boolean(problem);
+  form.querySelector('button[type="submit"]').disabled=isMember() || Boolean(problem);
   if(problem) {
     p.innerHTML='<p class="plan-problem">'+safe(problem)+'</p>';
     return;
@@ -681,22 +736,23 @@ function schedulePreview(form) {
 }
 function preferences() {
   const s=state.schedule;
-  const member=state.access==='member';
+  const member=isMember();
   const plan=state.meals.concat(state.skippedMeals??[]).map(({id,name})=>({id,name,start:s[id]})).sort((a,b)=>a.start-b.start);
-  const zones=[...new Set([state.timeZone,Intl.DateTimeFormat().resolvedOptions().timeZone,'UTC',...Intl.supportedValuesOf('timeZone')])];
-  modal('Meal plan','<form data-form="preferences">'+
-    (member?'<p>Times use '+safe(state.timeZone)+'.</p>':
-      '<label>Home time zone<select name="timeZone">'+zones.map(z=>'<option>'+safe(z)+'</option>').join('')+'</select></label>')+
-    '<div class="plan-editor"><div class="plan-head"><b>Meals</b><span>Sorted by time when saved</span></div>'+
+  const zones=member?[state.timeZone]:[...new Set([state.timeZone,Intl.DateTimeFormat().resolvedOptions().timeZone,'UTC',...Intl.supportedValuesOf('timeZone')])];
+  modal('Meal plan','<form data-form="preferences">'+settingsFields(
+    '<label>Home time zone<select name="timeZone">'+zones.map(z=>'<option>'+safe(z)+'</option>').join('')+'</select></label>'+
+    '<div class="plan-editor"><div class="plan-head"><b>Meals</b><span>'+(member?'View only':'Sorted by time when saved')+'</span></div>'+
     '<ol class="meal-times">'+mealInputs(plan)+'</ol>'+
     button('addMeal',icon('plus',18)+'Add meal','add-meal')+'</div>'+
     '<div class="periods">'+
     periodField('monitoring','Monitoring period','How long to watch for motion after dispensing.',s.monitoring)+
     periodField('grace','Grace period','How long to wait after dispensing before flagging a missed meal.',s.grace)+'</div>'+
     '<div class="schedule-preview" aria-live="polite"></div>'+
-    '<small class="schedule-note">Saving updates today’s meals using visits already in the diary. More meals or longer monitoring can increase GPT costs.</small>'+
-    submit('Save changes')+'</form>');
+    '<small class="schedule-note">'+(member?'Only the owner can edit the meal plan.':'Saving updates today’s meals using visits already in the diary. More meals or longer monitoring can increase GPT costs.')+'</small>'+
+    submit('Save changes'))+'</form>');
   const form=sheet.querySelector('form');
+  // Disabled controls are not included in FormData. Preview the saved values.
+  if(member) return schedulePreview(form,{meals:plan,monitoring:s.monitoring,grace:s.grace});
   form.addEventListener('input',()=>schedulePreview(form));
   schedulePreview(form);
 }
@@ -838,7 +894,7 @@ async function read(day,destination=section) {
   draw();
 }
 async function update(command) {
-  if (pending) return;
+  if (pending || isMember()) return;
   pending=true;
   const id=turn;
   try {
@@ -878,7 +934,9 @@ async function act(action) {
     case 'analysis':return analysisPanel();
     case 'mode':return changeAnalysis({mode:arg});
     case 'household':return household();
-    case 'stopSharing':return reviewSharing({id:arg,email:sheet.querySelector('.shared-address b').textContent});
+    case 'stopSharing':
+      if(state.access!=='owner') return;
+      return reviewSharing({id:arg,email:sheet.querySelector('.shared-address b').textContent});
     case 'preferences': return preferences();
     case 'addMeal': return editMeals();
     case 'removeMeal': return editMeals(Number(arg));
@@ -886,7 +944,7 @@ async function act(action) {
     case 'camera':return cameraPicker();
     case 'account':return modal('Account & privacy',state.demo?
       '<p>This sample diary is temporary and separate from Google accounts. Use sample information only. Leaving starts a fresh diary next time.</p>'+button('logout','Leave sample diary','primary wide'):
-      (state.access==='member'?'<p>You can read this shared diary and edit its meal plan. The owner manages Ring and sharing.</p>':
+      (isMember()?'<p>You can read cat visits and view household settings. Only the owner can change settings or manage sharing.</p>':
         '<p>Signed in with Google. Telltail stores your encrypted diary and account settings. Videos are never kept in the diary.</p>')+
       button('logout',icon('log-out',18)+'Sign out','primary wide'));
     case 'logout':
@@ -897,7 +955,7 @@ async function act(action) {
 }
 document.addEventListener('click',e=>{
   const button=e.target.closest('[data-action]');
-  if (button && !pending) {
+  if (button && !button.matches(':disabled') && !pending) {
     lockLater();
     act(button.dataset.action).catch(failure);
   }
@@ -919,6 +977,7 @@ sheet.addEventListener('submit',e=>{
   e.preventDefault();
   if(pending) return;
   const form=e.target, action=form.dataset.form;
+  if(isMember() && action!=='calendar') return;
   const data=Object.fromEntries(new FormData(form));
   let command;
   switch(action) {
@@ -946,7 +1005,7 @@ sheet.addEventListener('submit',e=>{
       const schedule=schedulePreview(form);
       if(!schedule) return;
       // The existing owner preferences API still requires the stored name.
-      command=state.access==='member'?{action:'schedule',schedule}:{action,name:state.name,timeZone:data.timeZone,schedule};
+      command={action,name:state.name,timeZone:data.timeZone,schedule};
       break;
     }
   }

@@ -115,7 +115,12 @@ export function householdAccess({store,crypto,ownerEmail,clock}) {
     if(home.member?.subject && store.members.get(sid,clock())===home.member.id) return 'member';
   }
   function sharing(sid,command) {
-    requireThat(role(sid)==='owner',403);
+    const user=role(sid);
+    if(user==='member' && command===undefined) {
+      // Only the address this person signed in with, never the grant ID.
+      return {member:{email:store.loadHome().member.email}};
+    }
+    requireThat(user==='owner',403);
     const home=store.loadHome();
     if(command!==undefined) {
       if(command?.action==='share') {

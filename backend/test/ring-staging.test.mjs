@@ -390,9 +390,12 @@ test('ambiguous or mismatched legacy state stays untouched',async t=>{
   assert.equal(h.calls.length,0);
 });
 
-test('the second Google login can edit only the shared meal schedule, including the webhook window',async t=>{
+test('members see camera names and plan but cannot move the webhook window, even with a cached schedule editor',async t=>{
   const secret=randomBytes(32).toString('base64'),key=vault(secret);
-  const h=harness(t,{secret},true),owner=await h.link();
+  const h=harness(t,{secret},true);
+  h.env.devices=structuredClone(devices);
+  for(const [i,c] of h.env.devices.data.entries()) c.attributes.name='Device '+i;
+  const owner=await h.link();
   await h.choose(owner);
   const before=await h.diary(owner);
   const id=homeState(key,h.env.blob).household[0].id;
@@ -403,14 +406,21 @@ test('the second Google login can edit only the shared meal schedule, including 
   const shared=await h.diary(member);
   assert.equal(shared.access,'member');
   assert.deepEqual(shared.meals,before.meals);
-  assert.equal(shared.selectedCamera,null);
-  assert.deepEqual(shared.cameras,[]);
-  assert.doesNotMatch(JSON.stringify(shared),/example.org|gmail.com|ava1.ring|yard|lastMotion/);
+  assert.deepEqual(shared.cameras.map(c=>c.name),before.cameras.map(c=>c.name));
+  assert.deepEqual(shared.cameras.map(c=>c.id===shared.selectedCamera),[true,false,false]);
+  assert.deepEqual(shared.ringTest,{linked:true});
+  assert.doesNotMatch(JSON.stringify(shared),/example.org|gmail.com|ava1.ring|"food"\s*[,}]|"yard"|"front"|lastMotion/);
   const edit={revision:shared.revision,command:{action:'schedule',schedule,name:'Different',timeZone:'UTC',device:'yard'}};
-  assert.equal((await h.post('diary',member,edit)).status,200);
-  assert.equal((await h.post('diary',member,edit)).status,409);
+  assert.equal((await h.post('diary',member,edit)).status,403);
+  assert.equal((await h.post('diary',member,{revision:shared.revision,command:{
+    action:'preferences',name:shared.name,timeZone:shared.timeZone,schedule}})).status,403);
+  assert.equal((await h.choose(member,'yard')).status,403);
+  assert.deepEqual(await h.diary(owner),before);
+  assert.equal((await h.post('diary',owner,{revision:before.revision,command:{
+    action:'preferences',name:before.name,timeZone:before.timeZone,schedule}})).status,200);
   const updated=await h.diary(owner);
   assert.deepEqual(updated.schedule,schedule);
+  assert.deepEqual((await h.diary(member)).schedule,updated.schedule);
   assert.equal(updated.name,before.name);
   assert.equal(updated.timeZone,before.timeZone);
   assert.equal(updated.selectedCamera,'food');
@@ -439,9 +449,12 @@ test('members cannot change cameras, profile or sharing, or inspect or approve a
   h.env.claims=second;
   const member=await h.login();
   assert.ok(member);
-  assert.equal((await h.send('/api/v1/household',{cookie:member})).status,403);
+  const sharing=await h.send('/api/v1/household',{cookie:member});
+  assert.equal(sharing.status,200);
+  assert.deepEqual(sharing.body,{member:{email:second.email}});
   assert.equal((await h.post('household',member,{action:'remove',id:result.body.member.id})).status,403);
-  for(const action of ['preferences','camera','log'])
+  assert.equal((await h.post('household',member,share)).status,403);
+  for(const action of ['preferences','schedule','camera','log'])
     assert.equal((await h.post('diary',member,{revision:0,command:{action}})).status,403);
   await h.exchange();
   assert.equal((await h.send(address(h.env.now),{cookie:member})).status,403);
@@ -618,7 +631,10 @@ test('only an owner with a current version can edit AI limits without changing w
   h.e.claims=second;
   const member=await h.login();
   assert.equal(await send({version:edited.analysis.version},member),403);
-  assert.equal((await h.diary(member)).analysis,undefined);
+  const shared=await h.diary(member);
+  assert.deepEqual(shared.analysis.limits,limits);
+  assert.equal(shared.analysis.version,undefined);
+  assert.deepEqual(await h.view(),edited);
   assert.doesNotMatch(h.rows.get('ANALYSIS#STATE').toString(),/weekWarnUSD|warnUSD|cutoffUSD/);
   assert.deepEqual(h.queue,[]);
 });
@@ -795,7 +811,10 @@ test('default off, owner-only versioned controls, no browser job route or replay
   assert.equal((await h.post('household',h.cookie,{action:'share',email:'other@gmail.com'})).status,200);
   h.e.claims={email:'other@gmail.com',email_verified:true,sub:'member'};
   const member=await h.login();
-  assert.equal((await h.diary(member)).analysis,undefined);
+  const shared=await h.diary(member);
+  assert.equal(shared.analysis.mode,'auto');
+  assert.equal(shared.analysis.ready,true);
+  assert.equal(shared.analysis.version,undefined);
   assert.equal((await h.post('analysis',member,{mode:'off'})).status,403);
   assert.equal((await h.view()).analysis.mode,'auto');
 });
@@ -877,7 +896,7 @@ test('private events use the same paid request and encrypted day, with no cat vi
   assert.deepEqual(yesterday.body.otherEvents,[]);
 });
 
-test('mixed scenes share full cat descriptions while other events stay owner-only, including on schedule edits',async t=>{
+test('mixed scenes share cat descriptions and aggregate usage but never private results or motion times',async t=>{
   const h=await pilot(t);
   await h.start();
   h.e.otherEvent={type:'HUMAN',summary:'A person crossed the kitchen.'};
@@ -897,14 +916,16 @@ test('mixed scenes share full cat descriptions while other events stay owner-onl
   const member=await h.diary(cookie);
   const forged=await h.send('/api/v1/diary?day=2026-12-30&access=owner&otherEvents=true',{cookie});
   const edit=await h.post('diary',cookie,{revision:member.revision,command:{action:'schedule',schedule}});
-  assert.equal(edit.status,200);
+  assert.equal(edit.status,403);
   assert.equal(forged.status,200);
-  for(const view of [member,forged.body,edit.body]) {
+  for(const view of [member,forged.body]) {
     assert.equal(view.access,'member');
     assert.equal(view.visits[0].activity,'DRINKING');
     assert.deepEqual(view.visits,owner.visits);
-    assert.equal(view.analysis,undefined);
-    assert.doesNotMatch(JSON.stringify(view),/otherEvent|eventType|mixed|HUMAN|person|kitchen/);
+    for(const field of ['attempts','todayUsed','weekAttempts','weekUsed','monthAttempts','used','limits'])
+      assert.deepEqual(view.analysis[field],owner.analysis[field]);
+    assert.equal(view.analysis.last,undefined);
+    assert.doesNotMatch(JSON.stringify(view),/otherEvent|eventType|mixed|HUMAN|person|kitchen|lastMotion|failedChecks/);
   }
   assert.deepEqual((await h.view()).otherEvents,owner.otherEvents);
   assert.equal((await h.send('/api/v1/diary')).status,401);
@@ -1047,8 +1068,7 @@ test('readiness polls reuse the same interval and a complete HTTP 200 can omit l
 const planOf=view=>view.meals.map(({id,name})=>({id,name,start:view.schedule[id]}));
 async function savePlan(h,meals,cookie=h.cookie,changes={}) {
   const {revision,name,timeZone,schedule:{monitoring,grace}}=await h.diary(cookie);
-  const action=cookie===h.cookie?'preferences':'schedule';
-  const result=await h.post('diary',cookie,{revision,command:{action,name,timeZone,schedule:{meals,monitoring,grace,...changes}}});
+  const result=await h.post('diary',cookie,{revision,command:{action:'preferences',name,timeZone,schedule:{meals,monitoring,grace,...changes}}});
   assert.equal(result.status,200);
   return result.body;
 }
@@ -1156,6 +1176,12 @@ test('a plan save reads one local day even for many meals or a historical URL an
       {action:'preferences',name:view.name,timeZone:view.timeZone,schedule};
     h.reads.length=0;
     const r=await h.post('diary?day=2026-12-29',cookie,{revision:view.revision,command});
+    if(cookie===member) {
+      assert.equal(r.status,403);
+      assert.deepEqual(h.reads,[]);
+      assert.equal(h.rows.get(today),original);
+      continue;
+    }
     assert.equal(r.status,200);
     assert.equal(r.body.day,'2026-12-30');
     assert.equal(r.body.meals.length,96);
@@ -1178,9 +1204,8 @@ test('a custom serving gates signed motion, recording bounds, the dry meal resul
   h.e.claims=second;
   const member=await h.login();
   const base=planOf(await h.view());
-  const edit=await savePlan(h,[...base,{name:'Snack',start:555}],member,{grace:90});
-  assert.equal(edit.analysis,undefined);
-  assert.equal(edit.selectedCamera,null);
+  const edit=await savePlan(h,[...base,{name:'Snack',start:555}],h.cookie,{grace:90});
+  assert.deepEqual((await h.diary(member)).meals,edit.meals);
   assert.deepEqual(edit.meals.map(m=>m.name),['Breakfast','Snack','Lunch']);
   const snack=edit.meals[1];
   assert.equal(edit.schedule[snack.id],555);
@@ -1354,8 +1379,8 @@ test('failures stay on the selected day through a successful non-meal, the deadl
   const member=await h.diary(await h.login());
   assert.equal(member.meals[0].gap,true);
   assert.equal(member.meals[0].checkFailed,true);
-  assert.equal(member.analysis,undefined);
-  assert.doesNotMatch(JSON.stringify(member),/failedChecks|incomplete|duration|30-day|weekWarning/);
+  assert.equal(member.analysis.attempts,later.analysis.attempts);
+  assert.doesNotMatch(JSON.stringify(member),/failedChecks|incomplete|duration|lastMotion|"last"/);
   h.e.now=eight+60*minute;
   const due=await h.view();
   assert.equal(due.meals[0].alert,false);
@@ -1446,8 +1471,10 @@ test('raising 15 to 25 clears the block for both views without replaying a skip 
   h.e.claims=second;
   const member=await h.diary(await h.login());
   assert.deepEqual(member.meals,after.meals);
-  assert.equal(member.analysis,undefined);
-  assert.doesNotMatch(JSON.stringify(member),/failedChecks|daily|budget|cutoffUSD/);
+  assert.equal(member.analysis.limits.daily,25);
+  assert.equal(member.analysis.attempts,15);
+  assert.equal(member.analysis.blocked,null);
+  assert.doesNotMatch(JSON.stringify(member),/failedChecks|"code"|"last"/);
   assert.equal(h.queue.length,15);
   assert.deepEqual(h.count,counts);
 });

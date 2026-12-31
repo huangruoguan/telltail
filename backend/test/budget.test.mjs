@@ -64,7 +64,12 @@ test('older mixed visits retain full descriptions for members without sharing th
   assert.equal(member.page.visits[0].summary,visit.summary);
   assert.deepEqual(owner.otherEvents,page.otherEvents);
   assert.equal(member.otherEvents,undefined);
-  assert.equal(member.analysis,undefined);
+  assert.deepEqual(member.analysis.limits,defaultLimits);
+  assert.equal(member.analysis.used,0);
+  assert.deepEqual(Object.keys(member.analysis).sort(),[
+    'mode','ready','paused','busy','needsReview','limits','attempts','weekAttempts','monthAttempts',
+    'todayUsed','weekUsed','used','warning','weekWarning','blocked'
+  ].sort());
 });
 test('rolling limit holds the last dollar, includes pending spend and does not reset on a renewal date',()=>{
   const state={charges:[{at:now,cost:warning-1}]};

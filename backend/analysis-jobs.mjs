@@ -153,12 +153,16 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       save();
     }
   }
-  function status(diary) {
+  function status(diary,owner,usage=allowance()) {
     const available=camera(diary,home.getGrant());
     const {mode,version,reason,last,active}=state;
-    return {mode,version,reason,last,busy:Boolean(active),ready:Boolean(available),
+    // Settings are shared. Keep edit tokens and individual recording details
+    // (including the last private event category) out of member responses.
+    const {daily,weekWarnUSD,warnUSD,cutoffUSD}=state.limits??defaultLimits;
+    const shared={mode,busy:Boolean(active),ready:Boolean(available),
       paused:Boolean(mode==='off' && available && available===state.camera),
-      limits:state.limits??defaultLimits,...allowance()};
+      limits:{daily,weekWarnUSD,warnUSD,cutoffUSD},...usage};
+    return owner?{...shared,version,reason,last}:{...shared,needsReview:Boolean(reason)};
   }
   async function control(command) {
     const {diary,revision}=home.read();
@@ -175,7 +179,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     requireThat(action===undefined && command?.limits===undefined && ['off','auto'].includes(mode),422);
     if(mode==='off') await pause(state.reason);
     else {
-      const s=status(diary);
+      const s=status(diary,true);
       requireThat(s.ready && !s.busy && !s.blocked && s.mode==='off' && s.version===version &&
         revision===expected,
       409,'Refresh and review the camera, schedule and analysis limits.');
@@ -188,7 +192,8 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
   async function display(diary,day,owner,previous) {
     await load(diary);
     const page=await getDay(day);
-    const automatic=state.mode==='auto' && !allowance().blocked;
+    const usage=allowance();
+    const automatic=state.mode==='auto' && !usage.blocked;
     const since=()=>stamp(Math.max(Date.parse(diary.trackingSince),state.since));
     if(previous && state.mode!=='off') {
       // Keep coverage and queued work for unchanged meals. A shared timing
@@ -214,7 +219,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     }
     // Both roles share the same cat descriptions, including older mixed visits.
     // snapshot() projects only the public visit fields. Other events stay separate.
-    const analysis=owner?status(diary):undefined;
+    const analysis=status(diary,owner,usage);
     if(owner) {
       const now=clock();
       const failed=page.gaps.filter(g=>!(g.pendingUntil>now)).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));

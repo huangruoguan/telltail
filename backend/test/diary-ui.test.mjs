@@ -152,7 +152,11 @@ test('Overview plots only the selected household day and leaves descriptions in 
     assert.match(html,/Visits <span class="count">4<.*id="visit-track"/);
     assert.deepEqual([...html.matchAll(/data-second="(\d+)" aria-label="[^"]* · (\w+)"/g)]
       .map(([,time,group])=>[Number(time),group]),[[0,'Other'],[28860,'Food'],[47283,'Water'],[86399,'Other']]);
-    assert.match(html,/visit-axis.*12 AM.*6 AM.*12 PM.*6 PM.*12 AM/);
+    const axis=html.match(/class="visit-axis"[^>]*>(.*?)<\/div>/)[1];
+    const ticks=[...axis.matchAll(/<span>(.*?)<\/span>/g)].map(([,label])=>label.replace(/<[^>]*>/g,''));
+    assert.equal(ticks.length,25);
+    assert.deepEqual(ticks.flatMap((label,i)=>label?[[i,label]]:[]),
+      [[0,'12 AM'],[6,'6 AM'],[12,'12 PM'],[18,'6 PM'],[24,'12 AM']]);
     assert.match(html,/visit-totals.*Food <b>1<.*Water <b>1<.*Other <b>2</);
     assert.doesNotMatch(html,/Diary detail|Private|visit-row|close-up|Max rows/i);
     assert.match(await click('previous'),/Visits <span class="count">1<.*data-second="86399".*Food <b>1</);
@@ -187,22 +191,94 @@ test('only cat visits contribute to chart markers, the heading and the paw total
   }
 });
 
-test('the repeated fall-back hour keeps both visits at local time, newer on top',async()=>{
-  const {click,data}=diary('owner');
+const bands=html=>Array.from(html.matchAll(/<rect x="(\d+)" width="(\d+)" height="1"\/>/g),
+  ([,x,width])=>[Number(x),Number(width)]);
+
+test('each meal shades its actual monitoring interval behind visits, independent of grace and the final visit',async()=>{
+  for(const role of ['owner','member']) {
+    const {click,data}=diary(role);
+    data.schedule.monitoring=300;
+    data.meals[0].monitoringEnds=data.meals[1].opens;
+    data.meals.push({...data.meals[0],id:'late',name:'Snack <&>',opens:'2027-01-01T07:35:00Z',
+      monitoringEnds:'2027-01-01T08:00:00Z'});
+    const html=await click('tab:overview');
+    assert.match(html,/class="visit-plot"><svg class="visit-windows" viewBox="0 0 86400 1" preserveAspectRatio="none".*<\/svg><ol id="visit-track"/);
+    assert.deepEqual(bands(html),[[28800,18000],[46800,3600],[84900,1500]]);
+    assert.match(html,/Snack &lt;&amp;&gt; · 11:35 PM–12 AM/);
+    assert.doesNotMatch(html,/<&>/);
+    assert.equal(html.match(/class="visit-disc"/g).length,1);
+    data.meals[0].deadline='2026-12-31T18:30:00Z';
+    assert.deepEqual(bands(await click('tab:overview')),bands(html));
+    data.meals[0].monitoringEnds='2026-12-31T16:01:00Z';
+    assert.deepEqual(bands(await click('tab:overview'))[0],[28800,60]);
+    data.visits=[];
+    assert.doesNotMatch(await click('tab:overview'),/visit-windows/);
+  }
+});
+
+test('the shaded intervals follow the household wall clock across skipped and repeated hours',async()=>{
+  const {click,data}=diary('member');
+  async function windowFor(day,opens,monitoringEnds) {
+    data.day=day;
+    data.visits[0].start=day+'T'+opens+'Z';
+    data.meals=[{...data.meals[0],opens:data.visits[0].start,monitoringEnds:day+'T'+monitoringEnds+'Z'}];
+    return bands(await click('tab:overview'));
+  }
+  assert.deepEqual(await windowFor('2026-03-08','09:30:00','10:30:00'),[[5400,1800],[10800,1800]]);
+  assert.deepEqual(await windowFor('2026-11-01','08:30:00','09:30:00'),[[3600,3600]]);
+  assert.deepEqual(await windowFor('2026-11-01','08:00:00','10:30:00'),[[3600,5400]]);
+});
+
+function chartPoint(second,group='other') {
+  return {dataset:{second:String(second),group},style:{},firstElementChild:{style:{}}};
+}
+function chartTrack(app,width=340) {
+  return app.track={width,style:{setProperty(name,value){this[name]=value}},
+    getBoundingClientRect(){return {width:this.width}},children:[]};
+}
+function plotOverview({app,handlers},html) {
+  const track=chartTrack(app);
+  track.children=Array.from(html.matchAll(/data-group="(\w+)" data-second="(\d+)"/g),
+    ([,group,second])=>chartPoint(second,group));
+  handlers.resize();
+  return track.children;
+}
+
+test('crowded visits keep food over water over paws, then favor newer visits of each kind',async()=>{
+  const ui=diary('owner');
+  const activities=['EATING_DRY','DRINKING','OTHER','PASSING_BY','DRINKING','EATING_WET',
+    'INVESTIGATING','DRINKING','EATING_DRY','EATING_DRY','OTHER'];
+  ui.data.visits=activities.map((activity,i)=>({activity,start:new Date(Date.UTC(2026,11,31,16,0,i)).toISOString()})).reverse();
+  const points=plotOverview(ui,await ui.click('tab:overview'));
+  // After the first four rows fill, water covers a paw and food covers the
+  // remaining paw. The next paw stays behind water, even though it's newer.
+  assert.deepEqual(points.map(p=>parseFloat(p.style.height)),[16,50,84,118,84,118,50,50,84,50,16]);
+  const layers=points.map(p=>Number(p.firstElementChild.style.zIndex));
+  assert.deepEqual(layers.map((_,i)=>i).sort((a,b)=>layers[b]-layers[a]),
+    [9,8,5,0,7,4,1,10,6,3,2]);
+  assert.ok(layers.every(layer=>layer>0));
+});
+
+test('the repeated fall-back hour uses local positions and real times within a category',async()=>{
+  const ui=diary('owner');
+  const {click,data}=ui;
   data.day='2026-11-01';
   data.visits=[{start:'2026-11-01T09:30:00Z',activity:'DRINKING'},
+    {start:'2026-11-01T08:45:00Z',activity:'DRINKING'},
     {start:'2026-11-01T08:30:00Z',activity:'EATING_DRY'}];
   const html=await click('tab:overview');
-  assert.match(html,/data-second="5400".*shape food.*data-second="5400".*shape water/);
+  const [food,early,late]=plotOverview(ui,html);
+  assert.equal(food.style.left,late.style.left);
+  assert.ok(parseFloat(early.style.left)>parseFloat(late.style.left));
+  assert.ok(Number(food.firstElementChild.style.zIndex)>Number(late.firstElementChild.style.zIndex));
+  assert.ok(Number(late.firstElementChild.style.zIndex)>Number(early.firstElementChild.style.zIndex));
   assert.equal(data.visits[0].activity,'DRINKING');
 });
 
 test('the chart stacks from the bottom, reuses four rows, and reflows without shifting times',async()=>{
   const {click,app,handlers}=diary('owner');
-  let width=340;
-  const track=app.track={style:{setProperty(name,value){this[name]=value}},
-    getBoundingClientRect:()=>({width}),children:[]};
-  const points=seconds=>track.children=seconds.map(second=>({dataset:{second:String(second)},style:{}}));
+  const track=chartTrack(app);
+  const points=seconds=>track.children=seconds.map(s=>chartPoint(s));
   const heights=()=>track.children.map(p=>parseFloat(p.style.height));
   points([...Array(12).fill(28800),43200]);
   await click('tab:overview');
@@ -216,7 +292,7 @@ test('the chart stacks from the bottom, reuses four rows, and reflows without sh
   handlers.resize();
   assert.deepEqual(heights(),[16,50,84,16]);
   const positions=track.children.map(p=>p.style.left);
-  width=500;
+  track.width=500;
   handlers.resize();
   assert.deepEqual(heights(),[16,50,16,50]);
   assert.deepEqual(track.children.map(p=>p.style.left),positions);
@@ -293,7 +369,7 @@ test('a paused owner can resume directly, with one action and separate failures 
   assert.deepEqual(sent,[['auto','v1',8]]);
 });
 
-test('the switch is hidden for members and cannot start while busy, unready or out of budget',async()=>{
+test('Meal watch is disabled for members in either state and owners cannot start while busy, unready or blocked',async()=>{
   const {click,data,api}=diary('owner');
   api.analysis=()=>assert.fail('disabled switch cannot start watching');
   for(const condition of [{ready:false},{busy:true},{blocked:'daily'},{blocked:'budget'}]) {
@@ -305,11 +381,14 @@ test('the switch is hidden for members and cannot start while busy, unready or o
   const member=diary('member');
   member.data.analysis={mode:'off',ready:true,paused:true};
   member.api.analysis=()=>assert.fail('a member cannot change Meal watch');
-  assert.doesNotMatch(await member.click('tab:settings'),/Meal watch|AI settings|role="switch"|data-action="analysis"/);
+  assert.match(await member.click('tab:settings'),/Meal watch.*role="switch".*aria-checked="false" disabled.*AI settings/);
   await member.click('mode:auto');
+  member.data.analysis.mode='auto';
+  assert.match(await member.click('tab:settings'),/role="switch".*aria-checked="true" disabled/);
+  await member.click('mode:off');
 });
 
-test('members see coverage and missed-meal warnings without the owner’s controls or spending information',async()=>{
+test('member Overview shows coverage and missed-meal warnings without the owner’s controls or spending information',async()=>{
   const {click,data}=diary('member');
   data.selectedCamera=null;
   data.analysis={warning:true,reason:'credentials',blocked:'daily'};
@@ -368,11 +447,15 @@ test('AI settings show real totals and save only versioned limits, independently
   member.api.limits=()=>assert.fail('members cannot configure usage');
   Object.assign(member.form,{fields:form.fields,dataset:form.dataset});
   await member.submit();
-  assert.doesNotMatch(await member.click('tab:settings'),/AI settings|Astra|limits|Meal watch/);
-  assert.doesNotMatch(await member.click('analysis'),/AI settings|Astra|limits|Meal watch/);
+  assert.match(await member.click('tab:settings'),/Meal watch.*AI settings.*Astra/);
+  const readOnly=await member.click('analysis');
+  assert.match(readOnly,/Today.*4 \/ 15.*\$0\.60.*Last 7 days.*28.*\$4\.54.*Last 30 days.*83.*\$10\.45 \/ \$80/);
+  assert.match(readOnly,/<fieldset class="view-only" disabled>.*name="daily".*name="weekWarnUSD".*name="warnUSD".*name="cutoffUSD".*Save limits.*<\/fieldset>/);
+  assert.match(readOnly,/Only the owner can change these limits.*What counts as eating.*Costs and privacy/);
+  assert.doesNotMatch(readOnly,/Other events|Last result|Failed checks|Skipped checks|undefined|NaN/);
 });
 
-test('the seven-day warning is visible only to the owner and opens AI settings from today',async()=>{
+test('both accounts see the seven-day warning in AI settings and only the owner gets an Overview notice',async()=>{
   const {click,data}=diary('owner');
   data.analysis={ready:true,mode:'auto',limits:{...defaultLimits,weekWarnUSD:4},
     attempts:2,weekUsed:4250000,used:6300000,weekWarning:true,warning:false};
@@ -387,6 +470,8 @@ test('the seven-day warning is visible only to the owner and opens AI settings f
   const member=diary('member');
   member.data.analysis=data.analysis;
   assert.doesNotMatch(await member.click('tab:overview'),/spending warning|data-action="analysis"/);
+  assert.match(await member.click('tab:settings'),/AI settings.*7-day spending warning · \$4/);
+  assert.match(await member.click('analysis'),/7-day spending warning · \$4.*Usage limits/);
 });
 
 test('owner notices show both warnings with a daily cap and prioritize the spending cutoff',async()=>{
@@ -536,28 +621,29 @@ test('only the owner gets failure reasons and untrusted reason codes render as n
   }
 });
 
-test('Ring shortcut keeps the same icon and uses the phone app or desktop website regardless of screen width',async()=>{
-  const {click,navigator,window}=diary('owner');
-  window.innerWidth=390;
-  navigator.userAgent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15';
-  const settings=await click('tab:settings');
-  assert.match(settings,/Monitor\s1h · Grace\s30m/);
-  assert.match(settings,/data-action="camera".*Ring camera.*Tuanz Cam.*<\/button><a class="ring-launch"/);
-  assert.match(settings,/href="https:\/\/ring\.com\/" target="_blank"[^>]*rel="noopener noreferrer"><img src="\/assets\/ring\.jpg"/);
-  assert.doesNotMatch(settings,/ring:\/\//);
-  window.innerWidth=844;
-  for(const device of [
-    {userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1'},
-    {userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148',standalone:true},
-    {userAgent:'Mozilla/5.0 (Linux; Android 14) Chrome/120 Mobile Safari/537.36'},
-    {userAgent:'',userAgentData:{mobile:true}}
-  ]) {
-    Object.assign(navigator,device);
-    const mobile=await click('tab:settings');
-    assert.match(mobile,/href="ring:\/\/" aria-label="Open Ring app"[^>]*><img src="\/assets\/ring\.jpg"[^>]*><\/a>/);
-    assert.doesNotMatch(mobile,/target="_blank"|href="https:\/\/ring\.com\//);
+test('both roles have the same Ring shortcut to the phone app or desktop site regardless of width',async()=>{
+  for(const role of ['owner','member']) {
+    const {click,navigator,window}=diary(role);
+    window.innerWidth=390;
+    navigator.userAgent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15';
+    const settings=await click('tab:settings');
+    assert.match(settings,/Monitor\s1h · Grace\s30m/);
+    assert.match(settings,/data-action="camera".*Ring camera.*Tuanz Cam.*<\/button><a class="ring-launch"/);
+    assert.match(settings,/href="https:\/\/ring\.com\/" target="_blank"[^>]*rel="noopener noreferrer"><img src="\/assets\/ring\.jpg"/);
+    assert.doesNotMatch(settings,/ring:\/\//);
+    window.innerWidth=844;
+    for(const device of [
+      {userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1'},
+      {userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148',standalone:true},
+      {userAgent:'Mozilla/5.0 (Linux; Android 14) Chrome/120 Mobile Safari/537.36'},
+      {userAgent:'',userAgentData:{mobile:true}}
+    ]) {
+      Object.assign(navigator,device);
+      const mobile=await click('tab:settings');
+      assert.match(mobile,/href="ring:\/\/" aria-label="Open Ring app"[^>]*><img src="\/assets\/ring\.jpg"[^>]*><\/a>/);
+      assert.doesNotMatch(mobile,/target="_blank"|href="https:\/\/ring\.com\//);
+    }
   }
-  assert.doesNotMatch(await diary('member').click('tab:settings'),/Ring camera|ring:\/\/|ring\.jpg|ring\.com/);
 });
 
 function pullGesture() {
@@ -690,9 +776,11 @@ test('Settings lists the relevant controls, with privacy still reachable from th
       const body=html.slice(html.indexOf('<main'));
       assert.equal(body.match(/<section class="panel/g).length,1);
       const rows=[...body.matchAll(/<b>([^<]+)<\/b>/g)].map(m=>m[1]);
-      assert.deepEqual(rows,role==='owner'
-        ? ['Meal plan','Ring camera','Meal watch','AI settings','Household','Sign out']
-        : ['Meal plan','Sign out']);
+      assert.deepEqual(rows,['Meal plan','Ring camera','Meal watch','AI settings','Household','Sign out']);
+      for(const destination of ['preferences','camera','analysis','household','logout']) {
+        const entry=body.match(new RegExp('<button[^>]*data-action="'+destination+'"[^>]*>'))[0];
+        assert.doesNotMatch(entry,/disabled/);
+      }
       assert.doesNotMatch(body,/Meal deadlines|data-action="connection"|What counts as eating/);
       assert.doesNotMatch(body,/Home Screen|data-action="install"|data-action="account"|Account and privacy|Profile|Meal diary|class="avatar"/);
       assert.match(html,/data-action="account".*aria-label="Account"/);
@@ -701,10 +789,46 @@ test('Settings lists the relevant controls, with privacy still reachable from th
     if(role==='owner') {
       api.household=async()=>({member:null});
       const household=await click('household');
-      assert.match(household,/read full cat visit descriptions and edit meal times.*Other events stay private/);
+      assert.match(household,/read full cat visit descriptions and view settings.*camera names, AI usage and limits.*Other events stay private/);
       assert.doesNotMatch(household,/Tuanz/);
+    } else {
+      api.household=async command=>{
+        assert.equal(command,undefined);
+        return {member:{email:'member@example.test'}};
+      };
+      assert.match(await click('household'),/Shared with.*member@example.test.*disabled>Stop sharing/);
+      assert.doesNotMatch(await click('account'),/edit its meal plan/);
     }
   }
+});
+
+test('members can inspect the selected Ring camera and sharing but cannot run a settings command',async()=>{
+  const {click,data,api,form,submit}=diary('member');
+  data.cameras.push({id:'option-2',name:'Example <Door>'});
+  data.ringTest={linked:true,lastMotion:data.visits[0].start};
+  data.analysis={ready:true,mode:'auto',attempts:0,used:0,limits:defaultLimits};
+  const calls=[];
+  for(const method of ['settings','confirmRing','cancelRing','refreshRing','limits','analysis','signOut'])
+    api[method]=async()=>calls.push(method);
+  api.household=async command=>{
+    calls.push(command?'change-sharing':'read-sharing');
+    return {member:{email:'member@example.test'}};
+  };
+  const camera=await click('camera');
+  assert.match(camera,/Ring connected.*Meal watch on.*<fieldset class="view-only" disabled>.*value="cam" checked.*Tuanz Cam.*Example &lt;Door&gt;.*None.*Save selection.*<\/fieldset>/);
+  assert.match(camera,/disabled>Manage access in Ring.*data-action="refreshRing"[^>]*disabled>Refresh shared cameras/);
+  assert.doesNotMatch(camera,/href="https:|Last motion|<Door>/);
+  assert.match(await click('household'),/member@example.test.*disabled>Stop sharing/);
+  for(const action of ['confirmRing:forged','cancelRing','refreshRing','mode:auto','mode:off','stopSharing:forged'])
+    await click(action);
+  for(const name of ['preferences','limits','camera','share','household']) {
+    form.dataset.form=name;
+    await submit();
+  }
+  assert.deepEqual(calls,['read-sharing']);
+  assert.match(await click('calendar'),/Choose a day.*View day/);
+  await click('logout');
+  assert.deepEqual(calls,['read-sharing','signOut']);
 });
 
 test('Meal plan preserves the existing name and the owner and member permission split',async()=>{
@@ -715,14 +839,15 @@ test('Meal plan preserves the existing name and the owner and member permission 
     assert.match(html,/>Meal plan<\/h2>.*Breakfast.*Lunch.*Monitoring period.*Grace period.*Save changes/);
     assert.equal(html.match(/>Meal plan</g).length,1);
     assert.doesNotMatch(html,/Saved profile|Cat’s name|name="name"|Profile/);
-    if(role==='owner') assert.match(html,/Home time zone/);
-    else assert.doesNotMatch(html,/Home time zone|name="timeZone"/);
+    assert.match(html,/Home time zone.*name="timeZone".*America\/Los_Angeles/);
+    if(role==='member') assert.match(html,/<fieldset class="view-only" disabled>.*Home time zone.*Add meal.*Save changes.*<\/fieldset>/);
+    else assert.doesNotMatch(html,/view-only/);
     let saved;
     api.settings=async(day,revision,command)=>{saved=structuredClone(command);return data};
     Object.assign(form.fields,{name:'Unwanted edit',timeZone:'UTC',mealTime:['08:00','14:15'],monitoring:'90',grace:'45'});
     submit();
     const schedule={meals:[{id:'breakfast',name:'Breakfast',start:480},{id:'lunch',name:'Lunch',start:855}],monitoring:90,grace:45};
-    if(role==='member') assert.deepEqual(saved,{action:'schedule',schedule});
+    if(role==='member') assert.equal(saved,undefined);
     else {
       assert.deepEqual(saved,{action:'preferences',name:data.name,timeZone:'UTC',schedule});
       const d={...blank(),name:data.name};
@@ -748,6 +873,14 @@ test('each serving has its own editable row and keeps monitoring separate from g
       assert.deepEqual([...choices.matchAll(/<option[^>]*>([^<]+)<\/option>/g)].map(m=>m[1]),['Breakfast','Lunch','Supper','Snack']);
     assert.match(html,/Meal type 1.*selected>Breakfast.*Meal time 1.*06:00.*Remove meal 1.*selected>Lunch.*13:00.*Add meal/);
     assert.match(preview.innerHTML,/Breakfast.*6–11 AM.*7:00 AM.*Lunch.*1–6 PM.*2:00 PM/);
+    if(role==='member') {
+      assert.equal(form.input,undefined);
+      assert.equal(form.save.disabled,true);
+      await click('addMeal');
+      await click('removeMeal:0');
+      assert.equal(form.rows.innerHTML,undefined);
+      continue;
+    }
     form.fields.mealTime[1]='10:59';
     form.input();
     assert.match(preview.innerHTML,/overlap/);
@@ -794,7 +927,8 @@ test('Overview uses dynamic names and single times, counts all meals and keeps o
     {...data.meals[1],id:'fourth',name:'Supper',ate:false,alert:true});
   const html=await click('tab:overview');
   assert.match(html,/Missed Supper.*<strong>3<\/strong> of 4.*Meal plan.*Breakfast.*>8 AM<.*>1 PM<.*Tea &amp; &lt;cake&gt;.*>3:15 PM<.*Supper.*visit-chart.*shape other/);
-  assert.doesNotMatch(html,/8–9 AM|<cake>|segments|food-source|Private|View diary|Cat passed/);
+  assert.doesNotMatch(html.split('class="panel visit-chart"')[0],/8–9 AM/);
+  assert.doesNotMatch(html,/<cake>|segments|food-source|Private|View diary|Cat passed/);
   assert.match(await click('meal:third'),/Tea &amp; &lt;cake&gt;.*Monitoring/);
   Object.assign(data.meals[2],{gap:true,ate:false});
   assert.match(await click('tab:overview'),/Tea &amp; &lt;cake&gt; check failed/);
@@ -871,7 +1005,7 @@ test('last result labels only a validated event type, handles previous records a
   const member=diary('member');
   member.data.analysis=data.analysis;
   for(const action of ['tab:settings','analysis','camera']) {
-    assert.doesNotMatch(await member.click(action),/Last result|Ring camera|Usage and limits|project permissions|What counts as eating/);
+    assert.doesNotMatch(await member.click(action),/Last result|Human|Other events|project permissions|Failed checks/);
   }
 });
 

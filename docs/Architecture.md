@@ -1,6 +1,6 @@
 # Telltail household architecture
 
-One household uses a single Ring account, one selected camera and two scheduled dry meals. The [PWA](../web/app.js) displays a shared cat diary and a separate owner-only event list. The AWS installation runs in Ohio (`us-east-2`).
+One household uses a single Ring account, one selected camera and a configurable dry meal plan. The [PWA](../web/app.js) displays a shared cat diary and a separate owner-only event list. The AWS installation runs in Ohio (`us-east-2`).
 
 ```mermaid
 flowchart TD
@@ -25,7 +25,7 @@ flowchart TD
 | Identity | Access |
 | --- | --- |
 | Telltail owner | Google sign-in, both diary views, meal plan, household sharing, camera selection, Meal watch and AI settings. |
-| Invited Gmail member | Full cat visit descriptions, including visits in mixed scenes, and the meal schedule. The server omits camera details, spending and private events. |
+| Invited Gmail member | Full cat visit descriptions and read-only Settings, including the plan, camera names and selection, Meal watch state, aggregate usage, limits and their own sharing address. The server rejects settings changes and omits Ring device IDs, private events and individual check details. |
 | Ring account owner | Grants device access in Ring. This person can use a different email from the Telltail owner. |
 | Web Lambda | Reads app configuration, coordinates Ring and Google, updates encrypted records and sends job IDs to the queue. |
 | Analysis Lambda | Consumes jobs and calls the web Lambda privately. It uses the dedicated Telltail project mapping for OpenAI. It has no direct diary or Secrets Manager access. |
@@ -52,7 +52,7 @@ The foundation’s `State` table has one string partition key (`pk`) and no sort
 
 The shared plan in `staging-v1` stores a stable ID, display name and local serving minute per meal. New IDs come from the server. Renaming, retiming and sorting preserve IDs, and names can repeat. A save reads `ANALYSIS#STATE` and one `DIARY#YYYY-MM-DD` for today in the saved home time zone. The service evaluates all meals in memory and returns their status without writing verdicts to DynamoDB. Opening a past date reads that day on demand.
 
-The daily record retains failures and skips in the existing `gaps` list. The owner sees times and reasons in **AI settings** for the selected date. Household members receive the shared meal result without failure codes, motion timestamps or spending details. The meal’s `gap` flag protects against a false missed verdict when coverage is incomplete. The separate `checkFailed` flag identifies technical failures, including older gaps with no recorded reason.
+The daily record retains failures and skips in the existing `gaps` list. The owner sees times and reasons in **AI settings** for the selected date. Members receive the shared meal result and aggregate usage without individual failure codes or private motion timestamps. The meal’s `gap` flag protects against a false missed verdict when coverage is incomplete. The separate `checkFailed` flag identifies technical failures, including older gaps with no recorded reason.
 
 Overview shows the current usage block once, independently of historical checks. Raising a limit can remove this notice immediately. Checks skipped because of a local limit or pause, and checks outside the current plan, stay in history. A technical failure affecting a meal keeps its warning until eating is confirmed for that meal. Neither editing limits nor successfully checking another recording without eating clears it.
 
