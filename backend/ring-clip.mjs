@@ -1,9 +1,8 @@
 import {RequestError} from './auth.mjs';
 
 export const maxSize=128*1024*1024;
-// Ring reported 5,050 ms for a 5,000 ms request. Only the owner-confirmed
-// track check can accept this much padding, shared across both ends.
-const maxTrackPaddingMs=50;
+// Ring may round the start and duration independently.
+export const timingToleranceMs=1000;
 // Only errors constructed here may reach the owner. Upstream exceptions can
 // contain signed URLs, authorization headers, or parts of a response body.
 class ClipFailure extends RequestError {}
@@ -136,15 +135,11 @@ export async function withRingClip({ringToken,hardwareID,request,clock=Date.now,
     check(/^\d+$/.test(timestamp) && Number.isSafeInteger(start) && start>0,'Ring did not supply a valid clip start time.');
     reported=clipDuration(response.headers);
     const actualMs=reported??durationMs;
-    const padding=actualMs-durationMs;
-    check(padding>=0 && padding<=(trackCheck?maxTrackPaddingMs:0),'Ring returned a different clip duration.');
+    check(Math.abs(actualMs-durationMs)<=timingToleranceMs,'Ring returned a different clip duration.');
     const offset=start-at;
-    check(Math.abs(offset)<=1000,'The returned recording started over one second outside the requested start time.');
-    // Require full coverage. A longer clip may include leading padding, but
-    // cannot lose either end of the request or cross a hard boundary.
-    const coversRequest=offset<=0 && offset>=-padding;
-    const withinBounds=!window || (start>=window.opens && start+actualMs<=window.monitoringEnds);
-    check((!trackCheck || coversRequest) && withinBounds,
+    check(Math.abs(offset)<=timingToleranceMs,'The returned recording started over one second outside the requested start time.');
+    // Check the returned interval against the actual boundaries, without padding them.
+    check(!window || (start>=window.opens && start+actualMs<=window.monitoringEnds),
       'The recording was outside the approved time range.'+
       (offset?' It started '+Math.abs(offset)+' ms '+(offset<0?'early.':'late.'):''));
     bytes=await readMP4(response,limit);

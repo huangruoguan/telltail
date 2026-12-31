@@ -1,6 +1,7 @@
 import {hash,requireThat} from './auth.mjs';
 import {activeWindows,motionNotices,rules} from './monitoring.mjs';
 import {motionFor} from './ring.mjs';
+import {timingToleranceMs} from './ring-clip.mjs';
 import {observations} from './analysis.mjs';
 import {videoReader} from './video.mjs';
 
@@ -48,14 +49,14 @@ export async function processMotion(diary,delivery,durationMs,readRecording,read
 
   // A concurrent camera change, removal or shorter window must revoke access
   // before any further transfer. Grace edits never expand or cancel a read.
-  const remaining=(current,mediaStart)=>{
+  const remaining=(current,mediaStart,mediaLength=lengthMs)=>{
     if(current.link?.account!==account) return [];
     const available=activeWindows(current,deviceID,at);
     return active.filter(w=>available.some(a=>a.id===w.id && a.since===w.since &&
       a.opens===w.opens && a.activity===w.activity && mediaStart>=Math.max(a.opens,a.since) &&
-      mediaStart+Math.min(lengthMs,w.monitoringEnds-at)<=a.monitoringEnds));
+      Math.min(mediaStart+mediaLength,w.monitoringEnds)<=a.monitoringEnds));
   };
-  const selected=(mediaStart=at)=>remaining(read().diary,mediaStart).length===active.length;
+  const selected=(mediaStart=at,mediaLength=lengthMs)=>remaining(read().diary,mediaStart,mediaLength).length===active.length;
   const scope={source:window.source,watchers:active.map(w=>w.id)};
   const range={id,start:timestamp(at),end:timestamp(at+lengthMs),...scope};
   const pendingUntil=now+leaseMs;
@@ -67,11 +68,12 @@ export async function processMotion(diary,delivery,durationMs,readRecording,read
   let result;
   try {
     const {output,start,durationMs:length}=await readRecording(event,lengthMs,selected,window);
-    requireThat(Number.isSafeInteger(start) && Math.abs(start-at)<=1000 && length===lengthMs &&
+    requireThat(Number.isSafeInteger(start) && Math.abs(start-at)<=timingToleranceMs &&
+      Number.isSafeInteger(length) && Math.abs(length-lengthMs)<=timingToleranceMs &&
       start>=window.opens && start+length<=window.monitoringEnds);
     const visits=observations(output,start,length,visitID);
     const missing=firstMissingSample(output.inspected,length);
-    result={start,visits,missing};
+    result={start,length,visits,missing};
   } catch {
     // No raw provider errors, media identifiers or URLs leave the worker.
   }
@@ -80,7 +82,7 @@ export async function processMotion(diary,delivery,durationMs,readRecording,read
   const d=current.diary;
   if(!d.gaps.some(g=>g.id===id && g.pendingUntil===pendingUntil)) return {result:'duplicate'};
   d.gaps=d.gaps.filter(g=>g.id!==id);
-  if(remaining(d,result?.start??at).length!==active.length) {
+  if(remaining(d,result?.start??at,result?.length).length!==active.length) {
     // A cancelled shared job still leaves a gap for any surviving watcher.
     const surviving=remaining(d,at).map(w=>w.id);
     if(surviving.length) d.gaps.push({...range,watchers:surviving});
@@ -92,8 +94,8 @@ export async function processMotion(diary,delivery,durationMs,readRecording,read
     save(current);
     return {result:'interrupted'};
   }
-  const {start,visits,missing}=result;
-  if(missing!==null) d.gaps.push({...range,start:timestamp(start+missing),end:timestamp(start+lengthMs)});
+  const {start,length,visits,missing}=result;
+  if(missing!==null) d.gaps.push({...range,start:timestamp(start+missing),end:timestamp(start+length)});
   d.visits.push(...visits.map(v=>({...v,source:scope.source,
     watchers:active.filter(w=>Date.parse(v.start)<w.monitoringEnds).map(w=>w.id)})));
   if(!visits.length && missing===null) {

@@ -111,8 +111,9 @@ export async function analyzeClip(bytes,{apiKey,request=fetch,stillSelected=()=>
 export function videoReader({ringToken,hardwareID,apiKey,request=fetch}) {
   check(ringToken && hardwareID && apiKey);
   return (event,durationMs,stillSelected,window)=>
-    withRingClip({ringToken,hardwareID,request},event,durationMs,stillSelected,window,async(bytes,start)=>{
-      const {output}=await analyzeClip(bytes,{apiKey,request,stillSelected:()=>stillSelected(start),includeAudio:true});
-      return {start,durationMs,output};
+    withRingClip({ringToken,hardwareID,request},event,durationMs,stillSelected,window,async(bytes,start,reportedMs)=>{
+      const actualMs=reportedMs??durationMs;
+      const {output}=await analyzeClip(bytes,{apiKey,request,stillSelected:()=>stillSelected(start,actualMs),includeAudio:true});
+      return {start,durationMs:actualMs,output};
     });
 }

@@ -90,7 +90,7 @@ test('follow-up rejects a different or ambiguous camera and cannot be rearmed by
     assert.equal(diagnostic.offer(),undefined);
     home[marker]=true;
   }
-  home.recordingCheckVersion=5;
+  home.recordingCheckVersion=6;
   const tracks=diagnostic.offer();
   assert.ok(tracks.challenge);
   assert.equal(tracks.durationOnly,undefined);
@@ -104,7 +104,7 @@ test('follow-up rejects a different or ambiguous camera and cannot be rearmed by
   cameras[0].name='Other';
   assert.equal(diagnostic.offer(),undefined);
   cameras[0].name='Tuanz Cam';
-  home.recordingCheckVersion=6;
+  home.recordingCheckVersion=7;
   await assert.rejects(diagnostic.run(tracks,()=>true),{status:409});
   assert.equal(diagnostic.offer(),undefined);
   assert.equal(diagnostic.offer(true),undefined);
@@ -147,26 +147,26 @@ test('one exact receipt selects at most five seconds, cut off at monitoring end,
   assert.equal((await f.run()).requestedMs,5000);
 });
 
-test('track check keeps the request at five seconds and accepts up to 50 ms of total padding',async()=>{
-  for(const [offset,extra] of [[0,0],[0,1],[0,50],[-25,50],[-50,50]]) {
+test('track check accepts a second of variation in either direction for start and duration',async()=>{
+  for(const [offset,extra] of [[0,0],[13,50],[-32,0],[0,-1],[1000,1000],[-1000,-1000],[1000,-1000]]) {
     const f=fixture();
     f.state.diary.schedule.monitoring=90;
     f.headers={'x-media-duration':String(5000+extra),'x-media-timestamp':String(at+offset)};
-    f.event.attributes.end=at+offset+5000+extra;
+    f.event.attributes.end=at+Math.max(5000,offset+5000+extra);
     assert.deepEqual(await f.run(),{requestedMs:5000,reportedMs:5000+extra,videoTracks:1,audioTracks:1});
     assert.deepEqual(f.body,{timestamp:at,duration:5000,audio_options:{audio_enabled:true}});
     assert.deepEqual(f.calls,['GET','POST']);
   }
 });
 
-test('padded track checks enforce both history edges, tracking authorization and the meal cutoff',async()=>{
+test('track checks enforce both history edges, tracking authorization and the meal cutoff',async()=>{
   for(const [offset,patch] of [
     [0,f=>f.event.attributes.end=at+5049],
     [-50,f=>f.event.attributes.start=at-49],
     [-50,f=>f.state.diary.trackingSince=new Date(at-49).toISOString()],
     [-50,f=>f.grant.linkedAt=at-49],
     [0,f=>f.state.diary.schedule.monitoring=60], // 3,000 ms remaining
-    [-51,()=>{}],[1,()=>{}]
+    [13,f=>f.event.attributes.end=at+5062]
   ]) {
     const f=fixture();
     f.state.diary.schedule.monitoring=90;
@@ -183,14 +183,16 @@ test('no timing tolerance moves a window boundary or passes an invalid duration 
   for(const [diagnostic,offset,startOffset,endOffset,headers] of [
     ['tracks',-1,0,5100,{'x-media-duration':'5050'}],
     ['tracks',0,0,5049,{'x-media-duration':'5050'}],
-    ['tracks',0,0,6000,{'x-media-duration':'5051'}],
-    ['tracks',0,0,6000,{'x-media-duration':'4999'}],
+    ['tracks',0,0,7000,{'x-media-duration':'6001'}],
+    ['tracks',0,0,6000,{'x-media-duration':'3999'}],
+    ['tracks',1001,0,7000,{}],
+    ['tracks',-1001,-2000,6000,{}],
     ['tracks',0,0,6000,{'x-media-duration':'5050','x-media-length':'5000'}],
     ['tracks',0,0,6000,{'x-media-duration':'5000, 5050'}],
     ['tracks',0,0,6000,{'x-media-length':'5e3'}],
     ['tracks',0,0,6000,{'x-media-duration':'5050.001'}],
     ['tracks',0,0,6000,{'x-media-timestamp':'invalid'}],
-    [false,0,0,6000,{'x-media-duration':'5050'}]
+    [false,0,0,5049,{'x-media-duration':'5050'}]
   ]) {
     let canceled=false,read=false;
     const request=async()=>({status:200,headers:new Headers({'x-media-timestamp':String(at+offset),...headers}),
@@ -254,9 +256,8 @@ test('owner diagnostics expose only safe media failure categories and block unsu
     [{status:206},/only part/],
     [{headers:{'x-media-timestamp':''}},/valid clip start/],
     [{headers:{'x-media-timestamp':String(at+1)}},/approved time range.*1 ms late/],
-    [{headers:{'x-media-timestamp':String(at-32)}},/approved time range.*32 ms early/],
     [{headers:{'x-media-timestamp':String(at-2000)}},/over one second/],
-    [{headers:{'x-media-length':'2999'}},/clip duration/],
+    [{headers:{'x-media-length':'1999'}},/clip duration/],
     [{headers:{'content-type':'text/plain'}},/MP4 video stream/],
     [{media:Buffer.from('secret-data-from-upstream')},/MP4 header/],
     [{failure:new Error('https://private.invalid/credentials')},/before a response/],
@@ -387,7 +388,7 @@ test('second hop rejects redirect chains, unsafe time ranges and partial media w
     [()=>new Response(null,{status:206}),/only part/],
     [()=>new Response(null,{status:403}),/HTTP 403/],
     [()=>new Response(container(),{headers:{'x-media-timestamp':String(at-5)}}),/5 ms early/],
-    [()=>new Response(container(),{headers:{'x-media-timestamp':String(at),'x-media-duration':'5001'}}),/duration/],
+    [()=>new Response(container(),{headers:{'x-media-timestamp':String(at),'x-media-duration':'5001'}}),/approved time range/],
     [()=>{throw Error(signed)},/did not respond/]
   ]) {
     const f=redirected(signed,{follow});

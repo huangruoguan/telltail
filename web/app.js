@@ -223,7 +223,7 @@ function reviewRecording() {
     button('runCheck','Check duration once','primary wide')+button('camera','Cancel','secondary wide'));
   modal('Check recording once?',
     '<p><b>'+safe(camera.name)+'</b><br>'+safe(when)+'</p>'+
-    '<p>Telltail will request up to 5 seconds of video with audio. Ring may include up to 50 ms extra within the same event and monitoring window.</p>'+
+    '<p>Telltail will request up to 5 seconds of video with audio. The start and duration can each vary by up to a second within the same event and monitoring window.</p>'+
     '<p>Telltail will count the tracks in memory and discard the clip.</p>'+
     '<p>No playback, saved footage, GPT request or diary entry. Ring may mark this event as accessed.</p>'+
     button('runCheck','Run once','primary wide')+button('camera','Cancel','secondary wide'));

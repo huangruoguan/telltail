@@ -91,6 +91,31 @@ test('an edit mid-download only cancels a clip if it loses monitoring coverage',
   }
 });
 
+test('the worker accepts normal Ring timing variations and uses the reported interval for coverage',async()=>{
+  for(const extra of [-1000,50,1000,1001]) {
+    const d=diary(),{request,calls}=stub();
+    const reader=videoReader({apiKey:'openai',ringToken:'ring',hardwareID:'test',request:async(url,opts)=>{
+      const response=await request(url,opts);
+      if(url.endsWith('/download')) {
+        response.headers.set('x-media-timestamp',String(at+13));
+        response.headers.set('x-media-duration',String(length+extra));
+      }
+      return response;
+    }});
+    const result=await processMotion(d,deliver(),length,reader);
+    if(extra>1000) {
+      assert.equal(result.result,'interrupted');
+      assert.deepEqual(calls,['POST download']);
+    } else {
+      assert.equal(result.result,'visits');
+      assert.equal(Date.parse(d.visits[0].start),at+13+eating.from*1000);
+      // The synthetic model inspects the first 30 seconds.
+      if(extra>0) assert.equal(Date.parse(d.gaps[0].end),at+13+length+extra);
+      else assert.deepEqual(d.gaps,[]);
+    }
+  }
+});
+
 test('the worker shortens the download and rejects time drift or a schedule change before upload',async()=>{
   const end=Date.parse('2025-12-30T22:00:00Z'), timestamp=end-12000;
   for(const mode of ['ok','drift','rescheduled']) {

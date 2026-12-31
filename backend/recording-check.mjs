@@ -4,7 +4,7 @@ import {activeWindows,meals} from './monitoring.mjs';
 import {withRingClip} from './ring-clip.mjs';
 
 const check=ok=>requireThat(ok,422,'Cannot verify this recording.');
-const checkVersion=6;
+const checkVersion=7;
 
 // Only offer the latest signed motion for the selected camera. The browser
 // cannot choose a device, timestamp, recording length or arbitrary URL.
@@ -20,9 +20,9 @@ function latest(store,clock,hostnameOnly=false) {
   if(hostnameOnly) {
     if(version!==3 || !spent || home.hostnameCheckUsed!==undefined) return;
   } else if(version!==undefined || home.hostnameCheckUsed!==undefined) {
-    // Version 5 has spent its duration-only check. A fresh owner confirmation
-    // can now authorize one track check. Version 6 is terminal for every path.
-    if(!verified || ![3,4,5].includes(version)) return;
+    // Version 6 spent its attempt under the old timing rules. A new owner
+    // confirmation can authorize one more check. Version 7 is terminal.
+    if(!verified || ![3,4,5,6].includes(version)) return;
   }
   // Preserve the old markers on rollback. A spent diagnostic can only be
   // followed up on the unique, selected feeding camera approved for this test.
