@@ -2,12 +2,13 @@ import {execFileSync} from 'node:child_process';
 import {chmodSync,copyFileSync,readFileSync,writeFileSync,lstatSync,mkdirSync,mkdtempSync,renameSync,realpathSync,rmSync,utimesSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {createRequire} from 'node:module';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const webFiles=[
-  'aws/index.mjs','aws/staging.mjs',
-  ...['analysis','analysis-jobs','auth','budget','diary','feeding','household','monitoring','recording','ring','ring-download','ring-staging',
-    'sample','server','time','watchers']
+  'aws/index.mjs','aws/staging.mjs','aws/push-vendor.cjs',
+  ...['analysis','analysis-jobs','auth','budget','diary','feeding','household','meal-clock','monitoring','notifications',
+    'recording','ring','ring-coverage','ring-download','ring-staging','sample','server','time','watchers','web-push']
     .map(name=>'backend/'+name+'.mjs'),
   ...['index.html','app.js','client.js','styles.css','manifest.webmanifest','sw.js','assets/icons.svg',
     'assets/portrait.webp','assets/wordmark.webp','assets/paper.webp','assets/mealtime.webp','assets/journal.webp',
@@ -23,6 +24,16 @@ export function packageAnalysis() {
     'backend/auth.mjs','backend/feeding.mjs','backend/ring-download.mjs','backend/ring-clip.mjs','backend/video.mjs']);
 }
 
+// Bundle just the pinned Web Push dependency. No install scripts, source
+// maps, browser credentials or unrelated build dependencies in the ZIP.
+function pushBundle() {
+  const require=createRequire(new URL('../infra/package.json',import.meta.url));
+  const {outputFiles}=require('esbuild').buildSync({absWorkingDir:root,entryPoints:[require.resolve('web-push')],
+    platform:'node',format:'cjs',target:'node24',bundle:true,write:false,minify:true,legalComments:'inline'});
+  if(outputFiles.length!==1) throw Error('Invalid Web Push bundle.');
+  return outputFiles[0].contents;
+}
+
 // Use the same explicit inputs from the standalone build and CDK synthesis.
 function buildPackage(name,files) {
   const build=resolve(root,'.build');
@@ -33,10 +44,13 @@ function buildPackage(name,files) {
   try {
     for(const file of files) {
       const source=resolve(root,file);
-      if(!lstatSync(source).isFile() || realpathSync(source)!==source) throw Error('Invalid package input.');
       const copy=resolve(work,file);
       mkdirSync(dirname(copy),{recursive:true});
-      copyFileSync(source,copy);
+      if(file==='aws/push-vendor.cjs') writeFileSync(copy,pushBundle());
+      else {
+        if(!lstatSync(source).isFile() || realpathSync(source)!==source) throw Error('Invalid package input.');
+        copyFileSync(source,copy);
+      }
       const sha=process.env.TELLTAIL_REVISION;
       if(sha && ['web/app.js','web/sw.js','aws/staging.mjs'].includes(file)) {
         if(!/^[0-9a-f]{40}$/.test(sha)) throw Error('Invalid revision.');

@@ -4,6 +4,8 @@ import {createApp,diaryWriteBytes,isPublicAsset} from '../backend/server.mjs';
 import {vault} from '../backend/auth.mjs';
 import {verifiedNotification} from '../backend/ring.mjs';
 import {analysisJobs} from '../backend/analysis-jobs.mjs';
+import {clockKey} from '../backend/meal-clock.mjs';
+import {mealNotifications,runMealClock} from '../backend/notifications.mjs';
 
 // Rehydrate one household's encrypted state and synchronous repositories
 // per invocation, including short-lived login continuations. No Lambda disk.
@@ -15,6 +17,7 @@ const tables={
   ring_staging:['realm','owner','body']
 };
 const dynamic=new Set(['POST /api/v1/analysis','GET /auth/google','GET /auth/callback','GET /ring/link','POST /auth/logout',
+  'GET /api/v1/notifications','POST /api/v1/notifications',
   'POST /ring/token','POST /ring/webhook','GET /api/v1/session','POST /api/v1/ring/confirm',
   'GET /api/v1/household','POST /api/v1/household',
   'POST /api/v1/ring/cancel','POST /api/v1/ring/refresh','GET /api/v1/diary','POST /api/v1/diary']);
@@ -74,15 +77,29 @@ async function dispatch(app,method,url,headers,raw) {
   return out;
 }
 
-export function stagingHandler({origin,configuration,store,enqueue,clock=Date.now}) {
+export function stagingHandler({origin,configuration,store,enqueue,clock=Date.now,push,report=()=>{}}) {
   const host=new URL(origin).host;
   return async function handle(event) {
+    // API Gateway never passes the request body as a top-level envelope.
+    // A disabled or idle timer costs only one strongly consistent tiny read.
+    if(event?.mealClock==='v1' && Object.keys(event).length===1 && enqueue && push) {
+      try {
+        const bytes=await store.read(clockKey);
+        const at=bytes && Number(Buffer.from(bytes).toString('ascii'));
+        if(Number.isSafeInteger(at) && at>0 && at<=clock())
+          await runMealClock(task=>transaction({},task),push,origin,report);
+        return {statusCode:204};
+      } catch {report('clock-unavailable');return error(503)}
+    }
+    return transaction(event);
+  };
+  async function transaction(event,task) {
     let app,db,lock;
     try {
       const {rawPath:path,rawQueryString:query='',headers:incoming={},requestContext:rc}=event;
       // Only a direct InvokeFunction can supply this top-level envelope.
       // Never route a browser body, query string or header to the broker.
-      const internal=enqueue && event.analysisJob && Object.keys(event).length===1;
+      const internal=task || (enqueue && event.analysisJob && Object.keys(event).length===1);
       const method=rc?.http?.method;
       if(!internal && (event.version!=='2.0' || rc?.domainName!==host || incoming.host!==host)) return error(403);
       // Public release metadata uses no secrets, sessions, storage or camera calls.
@@ -108,8 +125,12 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
         app=createApp({db,origin,clientID:cfg.clientID,clientSecret:cfg.clientSecret,secret:cfg.secret});
         return await dispatch(app,method,url,headers,raw);
       }
+      let changesCamera=false;
       if(path==='/ring/webhook') {
-        try {verifiedNotification(raw,incoming['x-signature'],cfg.ringConfig.hmacKey)}
+        try {
+          const event=verifiedNotification(raw,incoming['x-signature'],cfg.ringConfig.hmacKey);
+          changesCamera=['app_integration_removed','device_removed'].includes(event.data.type);
+        }
         catch(e) {return error(e.status??400)}
       }
       const crypto=vault(cfg.secret);
@@ -120,29 +141,40 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
       const continuation=Object.fromEntries(maps.map(k=>[k,new Map((prior?.[k]??[]).filter(([,v])=>v.expires>clock()))]));
       continuation.restore=()=>restore(db,prior);
       const changes=new Map();
-      let jobs,context;
+      let jobs,context,notifications;
       const analysis=enqueue && ((home,ring)=>{
         context=key=>'telltail:analysis:v1:'+host+':'+home.id+':'+key;
-        jobs=analysisJobs({home,ring,clock,enqueue,request:cfg.ringConfig.request,
+        const options={home,ring,clock,enqueue,request:cfg.ringConfig.request,
           async read(key) {
             if(changes.has(key)) return changes.get(key);
             const bytes=await store.read(key);
             if(bytes) return crypto.open(bytes,context(key));
           },
           write(key,value){changes.set(key,value)}
-        });
-        return jobs;
+        };
+        jobs=analysisJobs(options);
+        if(push) notifications=mealNotifications({...options,jobs,push});
+        return {...jobs,notifications};
       });
       app=createApp({...cfg,db,origin,clock,continuation,analysis});
-      const result=internal?await jobs.broker(event.analysisJob):await dispatch(app,method,url,headers,raw);
+      const result=task?await task(notifications):internal?await jobs.broker(event.analysisJob):
+        await dispatch(app,method,url,headers,raw);
       // A storage error during admission must roll back the receipt too.
       // An explicit enqueue 503 preserves its pending job for Ring's retry.
       if(path==='/ring/webhook' && result.statusCode===500) return error(503);
+      // Recording admissions, reservations and successful analysis results
+      // don't change the wake-up time. A safety pause from any path does.
+      const schedulingEdit=result?.statusCode===200 && method==='POST' && (changesCamera ||
+        ['/api/v1/diary','/api/v1/analysis','/api/v1/ring/confirm','/api/v1/ring/refresh'].includes(path));
+      if(!task && notifications && (schedulingEdit || changes.get('ANALYSIS#STATE')?.mode==='off'))
+        await notifications.reschedule(diaryWrite && schedulingEdit);
       const next=snapshot(db,continuation,clock());
       const sealed=Buffer.concat([format,crypto.seal(next,'telltail:home:v1:'+host)]);
       if(sealed.length>370000) throw Error('Household capacity reached.');
       const updates=[...changes].map(([key,value])=>{
-        const bytes=crypto.seal(value,context(key));
+        // The idle hint contains only epoch milliseconds. Enrollment, keys
+        // and delivery records stay inside the authenticated household vault.
+        const bytes=key===clockKey?Buffer.from(String(value)):crypto.seal(value,context(key));
         if(bytes.length>370000) throw Error();
         return [key,bytes];
       });
@@ -158,5 +190,5 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
       app?.emit('close');
       db?.close();
     }
-  };
+  }
 }

@@ -6,9 +6,10 @@ Telltail is a private, single-household PWA for Tuanz’s dry meals. The AWS app
 
 - Open **Settings → Ring camera** to see the cameras shared through Ring. The owner selects **Tuanz Cam** and can use **Refresh shared cameras** after changing device access in Ring.
 - The owner uses the **Meal watch** switch in **Settings** to start, pause or resume monitoring. It starts off for a new household. Only new eligible motion can start a check.
+- **Settings → Notifications → Missed meals** is off by default. On iPhone, open Telltail from the Home Screen and turn on the switch to request permission. Enable Meal watch before the next serving. Only the owner can subscribe. Turn the switch off or sign out to remove this device.
 - **Settings → AI settings** shows the active model, estimated spending, attempt counts, limits, privacy details and **What counts as eating?**. Only the owner can edit limits and see individual check results. [Analysis controls and limits](docs/Analysis-Staging.md)
 - **Diary** shows both household members the same full cat visit descriptions. Only the owner sees **Other events**, including people, moving objects and other activity. The owner can share the cat diary and read-only access to Settings with one Gmail account. [Ring setup and sharing](docs/Ring-Staging.md)
-- Check meal status in Overview. Warnings appear below the date selector. Open **Settings → Meal plan** to see monitoring windows and missed-meal deadlines. Background push delivery is not implemented. There is no manual logging, correction or video playback. For both accounts, the icon beside **Ring camera** attempts to open the Ring app on phones and links to the website on desktop.
+- Check meal status in Overview. Warnings appear below the date selector. Open **Settings → Meal plan** to see monitoring windows and missed-meal deadlines. There is no manual logging, correction or video playback. For both accounts, the icon beside **Ring camera** attempts to open the Ring app on phones and links to the website on desktop.
 - [How it works](docs/Architecture.md) · [AWS deployment](docs/AWS-Staging.md) · [GPT prompt and schema](docs/GPT-Prompt.md)
 
 ## Try the local preview
@@ -36,7 +37,7 @@ Telltail checks only dry food at the far PETKIT tray. New diaries start with Bre
 | Setting | Default | Effect |
 | --- | --- | --- |
 | Monitoring period | 60 minutes | Motion at or after dispensing and before monitoring ends can trigger a Ring download and GPT analysis. Only evidence in this interval counts. |
-| Grace period | 60 minutes | This determines the in-app deadline for a missed meal. Changing grace alone has no effect on GPT usage. |
+| Grace period | 60 minutes | This sets the deadline for a missed meal. Changing grace alone has no effect on GPT usage. |
 
 For an 8 AM serving with 30 minutes of monitoring and 60 minutes of grace, analysis stops at 8:30 AM and the deadline is 9 AM. If grace ends first, a later meal during monitoring can still count. Settings show a live preview. Enter positive whole minutes. Monitoring windows must stay separate and both periods must end by midnight.
 
@@ -49,6 +50,12 @@ The starting rule accepts two distinct seconds of visible intake, or 20 seconds 
 GPT uses dry kibble clicks at the PETKIT to help interpret the images. Sound alone never counts as a meal. Water lapping can resemble chewing. These checks depend on the accuracy of the model’s observations and still need validation on fresh recordings.
 
 No verdict appears before a window opens or for unmonitored meals without a positive observation. At the deadline, an unfinished review holds the missed-meal decision. If a recording failed or the detector skipped part of the required interval, the diary shows **Monitoring interrupted** in place of a negative verdict and alert. Positive evidence still counts. Silence from a camera does not prove it was working. There is no background push delivery yet.
+
+## Testing a missed meal
+
+With alerts and Meal watch on, add a future Snack in a free part of the plan when no food will be dispensed. The monitoring and grace periods apply to all meals. Leave the app closed. No motion is required. If there is no eating evidence and Ring coverage checks pass, expect one notification after the deadline. Allow another 2–3 minutes when both periods end together, or longer for a pending check. Tap the notification to open Overview for that day. Remove the temporary meal afterward.
+
+The clock checks metadata only. The extra window can still admit new Ring motion to normal paid analysis. Missing or unverified coverage suppresses push delivery. A camera can miss activity and push delivery is best effort.
 
 ## Watcher backend
 

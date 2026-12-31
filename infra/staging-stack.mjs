@@ -137,8 +137,8 @@ class FoundationStack extends Stack {
       },
     });
 
-    addDelivery(this, api, role, analysis.role);
-    this.resources = {api, role, state, config, logGroup, analysis};
+    const clock=addDelivery(this, api, role, analysis.role);
+    this.resources = {api, role, state, config, logGroup, analysis, clock};
     new CfnOutput(this, 'ConfigArn', {value: config.ref});
   }
 }

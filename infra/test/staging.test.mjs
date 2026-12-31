@@ -1,5 +1,6 @@
 import {strict as assert} from 'node:assert';
 import {execFileSync} from 'node:child_process';
+import {randomBytes,createECDH} from 'node:crypto';
 import {mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -78,7 +79,7 @@ function grants(identity, expected) {
 }
 
 test('OIDC accepts only the immutable repository identity on main through the release workflow', () => {
-  template.resourceCountIs('AWS::IAM::Role', 7);
+  template.resourceCountIs('AWS::IAM::Role', 8);
   const provider = single('AWS::IAM::OIDCProvider');
   assert.equal(provider.Url, 'https://token.actions.githubusercontent.com');
   assert.deepEqual(provider.ClientIdList, ['sts.amazonaws.com']);
@@ -221,14 +222,14 @@ test('configuration stays out of the template and Lambda environment', () => {
   template.resourceCountIs('AWS::Events::Rule', 0);
 });
 
-test('web adds only transactional diary and budget access and send to the jobs queue', () => {
+test('web adds only transactional diary, budget and notification access and send to the jobs queue', () => {
   assert.deepEqual(web.Role, role.attr('Arn'));
   assert.equal(role.ManagedPolicyArns, undefined);
   template.resourceCountIs('AWS::IAM::Policy', 0);
   assert.equal(role.Policies.length, 1);
   const source = {ArnEquals: {'lambda:SourceFunctionArn': functionARN(web)}};
   const keys = {...source, Null: {'dynamodb:LeadingKeys': 'false'},
-    'ForAllValues:StringLike': {'dynamodb:LeadingKeys': ['ANALYSIS#STATE', 'DIARY#????-??-??']}};
+    'ForAllValues:StringLike': {'dynamodb:LeadingKeys': ['ANALYSIS#STATE', 'DIARY#????-??-??','NOTIFY#NEXT','NOTIFY#STATE']}};
   const webPolicy = linked.Resources.WebAccess.Properties;
   assert.deepEqual(webPolicy.RoleName, role.ref);
   assert.deepEqual(role.Policies[0].PolicyDocument.Statement, [
@@ -254,7 +255,7 @@ test('one mapping in infrastructure, no public worker or database and config per
   assert.deepEqual(linked.Resources[trigger.id].Properties, {BatchSize:1, Enabled:true, EventSourceArn:jobs.attr('Arn'),
     Tags:[{Key:'TelltailStack',Value:'telltail-infrastructure'}],
     FunctionName:functionARN(worker), ScalingConfig:{MaximumConcurrency:2}});
-  for (const type of ['AWS::Lambda::Url', 'AWS::Scheduler::Schedule',
+  for (const type of ['AWS::Lambda::Url',
     'AWS::SecretsManager::ResourcePolicy']) template.resourceCountIs(type, 0);
   assert.deepEqual(worker.Role, analysisRole.attr('Arn'));
   assert.deepEqual(worker.Environment.Variables, {
@@ -326,7 +327,10 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
     ['aws/analysis.mjs','aws/identity.mjs','aws/openai-error.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-download.mjs','backend/ring-clip.mjs','backend/video.mjs']);
   const archive = join(outdir, 'asset.' + web.Code.S3Key);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
-  assert.equal(new Set(entries).size, 36);
+  assert.equal(new Set(entries).size, 41);
+  for(const path of ['meal-clock','notifications','ring-coverage','web-push'])
+    assert.ok(entries.includes('backend/'+path+'.mjs'));
+  assert.ok(entries.includes('aws/push-vendor.cjs'));
   assert.ok(entries.includes('web/assets/ring.jpg'));
   assert.ok(entries.includes('backend/household.mjs'));
   assert.ok(entries.includes('backend/recording.mjs'));
@@ -338,6 +342,7 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
     assert.doesNotMatch(source, /api\.openai\.com|OPENAI_API_KEY|input_video_reference/);
   }
   for (const path of entries) {
+    if(path==='aws/push-vendor.cjs') continue;
     assert.match(path, /^(?:aws\/(?:index|staging)\.mjs|backend\/[a-z-]+\.mjs|web\/(?:assets\/)?[\w-]+\.(?:html|js|css|webmanifest|svg|png)|web\/assets\/(?:portrait|wordmark|paper|mealtime|journal)\.webp|web\/assets\/ring\.jpg|web\/assets\/LUCIDE-LICENSE)$/);
   }
   assert.ok(entries.includes('aws/index.mjs'));
@@ -407,6 +412,39 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
   assert.match(cache, /'\/assets\/meal-icons\.png'/);
 });
 
+test('the packaged Web Push sender signs and encrypts an alert for a synthetic subscription',async()=>{
+  const dir=join(outdir,'push');
+  execFileSync('/usr/bin/unzip',['-q',join(outdir,'asset.'+web.Code.S3Key),'-d',dir]);
+  const {default:library}=await import(pathToFileURL(join(dir,'aws/push-vendor.cjs')).href);
+  const {webPush}=await import(pathToFileURL(join(dir,'backend/web-push.mjs')).href);
+  const endpoint='https://web.push.apple.com/test';
+  const key=createECDH('prime256v1');
+  const device={endpoint,keys:{p256dh:key.generateKeys('base64url'),auth:randomBytes(16).toString('base64url')}};
+  const message={tag:'z'.repeat(32),day:'2027-01-02',meal:'Breakfast'};
+  let calls=0;
+  const sender=webPush(library,async (url,opts)=>{
+    calls++;
+    assert.equal(url,endpoint);
+    assert.equal(opts.redirect,'error');
+    assert.equal(opts.method,'POST');
+    assert.equal(opts.headers.TTL,300);
+    assert.equal(opts.headers.Topic,message.tag);
+    assert.equal(opts.headers['Content-Encoding'],'aes128gcm');
+    assert.match(opts.headers.Authorization,/^vapid t=.+, k=/);
+    assert.ok(opts.body.length>JSON.stringify(message).length);
+    assert.ok(!opts.body.includes('Breakfast'));
+    return new Response(null,{status:201});
+  });
+  const keys=sender.keys();
+  assert.equal(await sender.send('https://example.org',keys,device,message),201);
+  for(const url of ['http://web.push.apple.com/token','https://web.push.apple.com.evil.invalid/test',
+    'https://web.push.apple.com@127.0.0.1/','https://web.push.apple.com:8080/x','https://127.0.0.1/push',
+    'https://fcm.googleapis.com/unrelated','https://example.org/path','https://web.push.apple.com/x?redirect=1'])
+    await assert.rejects(sender.send('https://example.org',keys,{...device,endpoint:url},message),{status:422});
+  await assert.rejects(sender.send('https://example.org',keys,{endpoint,keys:{}},message),{status:422});
+  assert.equal(calls,1);
+});
+
 test('infrastructure workflow pins both stacks to separate service roles and CI previews', () => {
   const deployer=getRole('FoundationExecution');
   assert.equal(deployer.RoleName,'telltail-foundation-cloudformation');
@@ -466,7 +504,28 @@ test('only two runtime roles have boundaries, each exactly covering the baseline
   for(const identity of [github,execution,publisher,apply]) assert.equal(identity.PermissionsBoundary,undefined);
 });
 
-test('infrastructure execution is restricted to bounded role policies and worker mapping operations',()=>{
+const timerRole=getRole('MealClockRole');
+const schedulerArn=path=>({'Fn::Join':['',['arn:aws:scheduler:us-east-2:',{Ref:'AWS::AccountId'},':'+path]]});
+const groupArn=schedulerArn('schedule-group/telltail-staging-meals');
+test('one minute clock can only invoke web from the dedicated group and account',()=>{
+  const group=single('AWS::Scheduler::ScheduleGroup');
+  const timer=single('AWS::Scheduler::Schedule');
+  assert.equal(group.Name,'telltail-staging-meals');
+  assert.equal(timer.Name,'telltail-staging-meal-clock');
+  assert.equal(timer.ScheduleExpression,'rate(1 minute)');
+  assert.deepEqual(timer.GroupName,group.ref);
+  assert.deepEqual(timer.Target,{Arn:functionARN(web),RoleArn:timerRole.attr('Arn'),Input:'{"mealClock":"v1"}',
+    RetryPolicy:{MaximumRetryAttempts:0,MaximumEventAgeInSeconds:60}});
+  assert.equal(timerRole.RoleName,'telltail-foundation-task-meal-clock');
+  assert.deepEqual(timerRole.AssumeRolePolicyDocument.Statement,[{
+    Action:'sts:AssumeRole',Effect:'Allow',Principal:{Service:'scheduler.amazonaws.com'},
+    Condition:{StringEquals:{'aws:SourceAccount':{Ref:'AWS::AccountId'},'aws:SourceArn':groupArn}},
+  }]);
+  const allowed=grants(timerRole,['lambda:InvokeFunction']);
+  assert.deepEqual(allowed['lambda:InvokeFunction'].Resource,functionARN(web));
+});
+
+test('infrastructure execution is restricted to bounded role policies, the worker mapping and the meal clock',()=>{
   assert.equal(apply.RoleName,'telltail-infrastructure-cloudformation');
   const statements=apply.Policies[0].PolicyDocument.Statement;
   assert.equal(apply.Policies.length,1);
@@ -489,6 +548,12 @@ test('infrastructure execution is restricted to bounded role policies and worker
       'aws:cloudformation:stack-name','aws:cloudformation:logical-id']},
   };
   assert.deepEqual(statements,[
+    {Action:'iam:PassRole',Effect:'Allow',Resource:timerRole.attr('Arn'),
+      Condition:{StringEquals:{'iam:PassedToService':'scheduler.amazonaws.com'}}},
+    {Action:['scheduler:CreateScheduleGroup','scheduler:DeleteScheduleGroup','scheduler:GetScheduleGroup',
+      'scheduler:ListTagsForResource','scheduler:TagResource','scheduler:UntagResource'],Effect:'Allow',Resource:groupArn},
+    {Action:['scheduler:CreateSchedule','scheduler:DeleteSchedule','scheduler:GetSchedule','scheduler:UpdateSchedule'],
+      Effect:'Allow',Resource:schedulerArn('schedule/telltail-staging-meals/telltail-staging-meal-clock')},
     {Action:'iam:GetRolePolicy', Effect:'Allow',Resource:[analysisRole.attr('Arn'),role.attr('Arn')]},
     ...[role,analysisRole].map(identity=>({Action:['iam:DeleteRolePolicy','iam:PutRolePolicy'],Effect:'Allow',
       Resource:identity.attr('Arn'),Condition:{ArnEquals:{'iam:PermissionsBoundary':identity.PermissionsBoundary}}})),

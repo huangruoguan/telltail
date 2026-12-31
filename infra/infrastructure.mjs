@@ -1,12 +1,12 @@
-import {Stack, aws_iam as iam, aws_lambda as lambda} from 'aws-cdk-lib';
-import {analysisName, functionArn, functionName} from './delivery.mjs';
+import {Stack, aws_iam as iam, aws_lambda as lambda, aws_scheduler as scheduler} from 'aws-cdk-lib';
+import {analysisName, clockGroup, clockName, functionArn, functionName} from './delivery.mjs';
 
 // These are the most the infrastructure publisher can activate. Changing a
 // maximum is a bootstrap change. Active policies live in the separate stack.
 export function additionalGrants(stack, state, jobs) {
   const source = name => ({ArnEquals: {'lambda:SourceFunctionArn': functionArn(stack, name)}});
   const keys = {...source(functionName), Null: {'dynamodb:LeadingKeys': 'false'},
-    'ForAllValues:StringLike': {'dynamodb:LeadingKeys': ['ANALYSIS#STATE', 'DIARY#????-??-??']}};
+    'ForAllValues:StringLike': {'dynamodb:LeadingKeys': ['ANALYSIS#STATE', 'DIARY#????-??-??','NOTIFY#NEXT','NOTIFY#STATE']}};
   return {
     worker: [new iam.PolicyStatement({
       actions: ['lambda:InvokeFunction'], resources: [functionArn(stack, functionName)],
@@ -53,5 +53,13 @@ export class InfrastructureStack extends Stack {
     });
     mapping.addResourceDependency(web);
     mapping.addResourceDependency(worker);
+    const group = new scheduler.CfnScheduleGroup(this,'MealClockGroup',{name:clockGroup});
+    const timer = new scheduler.CfnSchedule(this,'MealClock',{
+      name:clockName, groupName:group.ref, state:'ENABLED',
+      scheduleExpression:'rate(1 minute)', flexibleTimeWindow:{mode:'OFF'},
+      target:{arn:functionArn(this,functionName),roleArn:foundation.resources.clock.roleArn,
+        input:JSON.stringify({mealClock:'v1'}),retryPolicy:{maximumRetryAttempts:0,maximumEventAgeInSeconds:60}},
+    });
+    timer.addResourceDependency(web);
   }
 }

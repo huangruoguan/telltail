@@ -4,6 +4,8 @@ import {DynamoDBClient,GetItemCommand,TransactWriteItemsCommand,UpdateItemComman
 import {SQSClient,SendMessageCommand} from '@aws-sdk/client-sqs';
 import {SecretsManagerClient,GetSecretValueCommand} from '@aws-sdk/client-secrets-manager';
 import {stagingHandler} from './staging.mjs';
+import {webPush} from '../backend/web-push.mjs';
+import pushLibrary from './push-vendor.cjs';
 
 const dynamo=new DynamoDBClient({maxAttempts:2});
 const secrets=new SecretsManagerClient({maxAttempts:2});
@@ -66,4 +68,6 @@ const store={
   }
 };
 
-export const handler=stagingHandler({origin:PILOT_ORIGIN,configuration,store,enqueue});
+// Fixed diagnostic codes only. Never log delivery URLs, message bodies or errors.
+export const handler=stagingHandler({origin:PILOT_ORIGIN,configuration,store,enqueue,push:webPush(pushLibrary),
+  report:code=>console.warn('Meal clock',code)});

@@ -9,7 +9,7 @@ Deployment preserves the [household’s analysis setting](Architecture.md#storag
 | CDK stack in Ohio | Owner | What changes here |
 | --- | --- | --- |
 | `telltail-foundation` | Infrastructure workflow after enrollment | GitHub OIDC trust, publishing roles, CloudFormation roles and the two runtime permission ceilings. Existing stateful resources keep their original logical IDs, exports and owners to avoid a migration. |
-| `telltail-infrastructure` | [Infrastructure workflow](../.github/workflows/infrastructure.yml) | Two supplementary runtime policies and the analysis queue trigger. |
+| `telltail-infrastructure` | [Infrastructure workflow](../.github/workflows/infrastructure.yml) | Two supplementary runtime policies, the analysis queue trigger and the one-minute meal clock with its schedule group. |
 | `telltail-staging` | [Application workflow](../.github/workflows/deploy.yml) | Two Lambda ZIPs and configurations, the HTTP integration, permission, route and stage. |
 
 A push to `main` tests and packages one revision. Pull requests receive no AWS credentials. The infrastructure job applies the tested foundation first, reusing all parameter values. The comparison uses original templates and does not detect physical drift. It compares the infrastructure template and skips a no-op. A change goes through [CloudFormation change sets](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html). The job checks the returned template, resource IDs and types, rejects removals, imports and possible replacements, executes the exact reviewed change set ID and verifies the resulting stack, role and template. Only then can the app deploy. On a fresh installation with neither stack present the app deploys first so the target Lambda exists. The same run then adds the infrastructure.
@@ -31,6 +31,12 @@ Both deployment scripts treat a stack as missing only when `DescribeStacks` retu
 ### Worker identity
 
 The current foundation requires two non-secret parameters, `OpenAIIdentityProviderId` and `OpenAIServiceAccountId`. Follow the [identity setup and verification](Analysis-Staging.md#worker-authentication) before releasing the worker. The old OpenAI secret and export remain in place for compatibility with the prior staging stack. Leave the secret empty. Neither runtime role can read it.
+
+### Meal clock
+
+The infrastructure stack creates one [EventBridge Scheduler schedule](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-scheduler-schedule.html) for all servings. Its target is the web function with the fixed payload `{"mealClock":"v1"}`. There is no HTTP route. The clock role trusts Scheduler only for the current account and [the dedicated group ARN](https://docs.aws.amazon.com/scheduler/latest/UserGuide/cross-service-confused-deputy-prevention.html) in Ohio. It can invoke only the web Lambda. The infrastructure execution role can manage only this group and schedule and pass the clock role only to Scheduler.
+
+Even without subscribers, expect 1,440 timer invocations and small strongly consistent reads per day. The timer skips secrets and household writes until a check is due. The [deadline design](Architecture.md#deadlines-and-current-limits) describes opt-in and delivery.
 
 ### Security limits
 
@@ -54,13 +60,13 @@ The [CDK app](../infra/app.mjs) synthesizes all three templates without AWS cred
 
 ## Permission boundaries
 
-The [delivery code](../infra/delivery.mjs) and [policy tests](../infra/test/staging.test.mjs) cover seven roles. The original four are listed below. The three infrastructure and foundation roles are described above. [GitHub OIDC](https://docs.github.com/en/actions/reference/security/oidc) binds the immutable owner and repository IDs to the main branch. [AWS trust conditions](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) also require the reusable deployment workflow and STS audience.
+The [delivery code](../infra/delivery.mjs) and [policy tests](../infra/test/staging.test.mjs) cover eight roles. The original four are listed below. The other four roles support infrastructure, foundation and the meal clock. [GitHub OIDC](https://docs.github.com/en/actions/reference/security/oidc) binds the immutable owner and repository IDs to the main branch. [AWS trust conditions](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) also require the reusable deployment workflow and STS audience.
 
 | Identity | Scope |
 | --- | --- |
 | GitHub publisher | Publish ZIPs with [conditional S3 writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html), describe/create/update only the staging stack with the same five allowed resource types, pass one role to CloudFormation. Read both Lambda configurations to verify their deployed code hashes. |
 | CloudFormation | Read release ZIPs. Manage function code, configuration, lifecycle and tags for `telltail-staging-web` and `telltail-staging-analysis`. Pass only their two runtime roles to Lambda. Invocation policy management stays limited to the web function. Existing API Gateway access stays unchanged. |
-| Web Lambda | Read `Config`, update `staging-v1`, read and update the encrypted ledger and daily records, send to the jobs queue and write its own log streams. |
+| Web Lambda | Read `Config`, update `staging-v1`, read and update the ledger, daily records, notification state and wake-up hint, send to the jobs queue and write its own log streams. |
 | Analysis Lambda | The [worker identity](Analysis-Staging.md#worker-authentication) uses regional STS with the exact source function, audience, signing algorithm, subject mode and time limit. The role can write its own logs, receive and delete jobs, get job queue attributes, and invoke the web Lambda. No direct access to Secrets Manager, the failure queue, DynamoDB or S3. |
 
 The foundation owns IAM, the API identity, the private release bucket, both secrets, queues, logs and the table. The separate infrastructure stack owns the supplementary inline policies and the queue mapping. Only the infrastructure workflow can submit foundation changes. The [pass-role condition](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) limits the destination service to Lambda. The template and tests pair each function with its role. Protect `main` and review workflow and runtime changes because a contributor who can deploy arbitrary code or change role assignments can indirectly use runtime permissions. Keep repository write access limited to trusted maintainers. To revoke deployment access at AWS, disable the publisher role's trust and revoke active role sessions.

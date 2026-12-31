@@ -46,7 +46,7 @@ store.save(owner, diary, revision);
 
 **On motion**, the [worker](../backend/motion.mjs) checks the signed account, authorized camera, event timestamp and eligible rules before requesting a clip. Overlapping rules using the current detector share one review up to the latest eligible cutoff. Each rule counts only evidence within its own window. Entries carry an opaque source binding and the eligible watcher IDs. Only meal entries appear in the PWA. New immediate candidates appear in the worker's optional `notices` array.
 
-**On a clock tick**, call `watcherNotices(diary, localDayString, nowMs)` with the latest owner diary, the occurrence's local date and current epoch milliseconds. For a deadline job, select the due watcher's `missing` or `interrupted` candidate. Calling it again returns current decisions with stable IDs. A push sender will need to claim delivery per owner, candidate ID and recipient. The evaluator neither sends nor marks anything delivered.
+**On a clock tick**, call `watcherNotices(diary, localDayString, nowMs)` with the latest owner diary, the occurrence's local date and current epoch milliseconds. For a deadline job, select the due watcher's `missing` or `interrupted` candidate. Calling it again returns current decisions with stable IDs. The household [notification coordinator](../backend/notifications.mjs) uses the same evaluator through the diary snapshot and claims each missed meal before contacting a push service.
 
 | Evidence at check time | Behavior |
 | --- | --- |
@@ -59,6 +59,6 @@ store.save(owner, diary, revision);
 
 The worker saves an expiring claim before the first asynchronous transfer. Seven minutes covers the current adapter timeouts. A stale claim becomes an interruption. A successful empty review keeps an opaque duplicate key for 24 hours, pruned on read and subsequent writes. Completed visits already have deterministic IDs. The encrypted store excludes raw events, credentials and media.
 
-**Limits before live use.** Local decisions use known gaps. To handle unreported failures, the planned scheduler must reconcile Ring history and account for disconnected cameras, skipped work and unavailable history before delivering a negative result. A camera can also miss movement completely. The [deployment plan](Architecture.md) covers the remaining services. There is no live connection or automatic delivery in this step.
+**Limits.** The [household scheduler](Architecture.md#deadlines-and-current-limits) checks Ring history and camera status for opted-in missed meals. A camera can still miss movement completely. Independent watcher examples stay local.
 
 Run `node --test backend/test/watchers.test.mjs` for the [synthetic scenarios](../backend/test/watchers.test.mjs) or `make web-check` for the complete offline suite and v2 diary contract.

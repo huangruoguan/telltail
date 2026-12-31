@@ -12,6 +12,14 @@ export function blank() {
   return {name:'My cat',timeZone:'America/Los_Angeles',schedule:{...defaultSchedule},watchers:[],visits:[],gaps:[]};
 }
 
+// The clock and the signed-in diary must see exactly the same evidence.
+export function monitoredDiary(diary,day,view) {
+  const onDay=row=>localDay(Date.parse(row.start),diary.timeZone)===day;
+  return {...diary,watchers:[],trackingSince:view.since,mealCoverage:view.priorCoverage,
+    visits:[...diary.visits.filter(onDay),...view.page.visits],
+    gaps:[...diary.gaps.filter(onDay),...view.page.gaps]};
+}
+
 // Compatibility adapter for the offline calibration tool and v2 diary.
 export function dryWindowAt(d,at) {
   return windows(d,localDay(at,d.timeZone)).find(w=>w.mealName && inWindow(w,at));

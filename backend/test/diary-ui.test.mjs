@@ -803,8 +803,8 @@ test('Settings lists the relevant controls, with privacy still reachable from th
       const body=html.slice(html.indexOf('<main'));
       assert.equal(body.match(/<section class="panel/g).length,1);
       const rows=[...body.matchAll(/<b>([^<]+)<\/b>/g)].map(m=>m[1]);
-      assert.deepEqual(rows,['Meal plan','Ring camera','Meal watch','AI settings','Household','Sign out']);
-      for(const destination of ['preferences','camera','analysis','household','logout']) {
+      assert.deepEqual(rows,['Meal plan','Notifications','Ring camera','Meal watch','AI settings','Household','Sign out']);
+      for(const destination of ['preferences','notifications','camera','analysis','household','logout']) {
         const entry=body.match(new RegExp('<button[^>]*data-action="'+destination+'"[^>]*>'))[0];
         assert.doesNotMatch(entry,/disabled/);
       }
@@ -826,6 +826,31 @@ test('Settings lists the relevant controls, with privacy still reachable from th
       assert.match(await click('household'),/Shared with.*member@example.test.*disabled>Stop sharing/);
       assert.doesNotMatch(await click('account'),/edit its meal plan/);
     }
+  }
+});
+
+test('notifications have a single opt-in switch and never request permission on open or for a member',async()=>{
+  for(const role of ['owner','member']) {
+    const {api,window,navigator,click,app}=diary(role);
+    let reads=0,asks=0;
+    api.notifications=async command=>{assert.equal(command,undefined);reads++;return {enabled:false}};
+    window.Notification={permission:'default',requestPermission:async()=>{
+      asks++;window.Notification.permission='denied';return 'denied';
+    }};
+    window.PushManager={};
+    navigator.serviceWorker={};
+    const body=await click('notifications');
+    assert.equal(body.match(/role="switch"/g)?.length,1);
+    assert.match(body,/aria-label="Missed meals".*aria-checked="false"/);
+    assert.equal(body.includes('disabled'),role==='member');
+    assert.equal(reads,role==='member'?0:1);
+    assert.equal(asks,0);
+    app.open=true;
+    app.querySelector=()=>null;
+    await click('missed:on');
+    assert.equal(asks,role==='member'?0:1);
+    if(role==='owner') assert.match(app.innerHTML,/Allow notifications.*aria-checked="false" disabled/);
+    assert.equal(reads,role==='member'?0:1);
   }
 });
 

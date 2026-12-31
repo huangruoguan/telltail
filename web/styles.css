@@ -433,3 +433,5 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
 [data-readonly] .watch-switch:disabled[aria-checked="true"] span{background:#86847f}
 @media(min-width:701px) and (max-width:840px){.account .sample{display:flex}.account{gap:8px}.sample{font-size:12px}}
 .build-info {text-align:center; font-size: .78rem; opacity: .75; margin: 1.4rem 0;}
+.sheet-inner .missed-row{grid-template-columns:minmax(0,1fr) auto;padding:4px 0 6px;gap:20px}
+.missed-row .watch-switch[aria-busy="true"]{opacity:.65;cursor:progress}

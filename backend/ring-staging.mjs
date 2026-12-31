@@ -39,7 +39,9 @@ export function ringStaging({store,clock,config,continuation}) {
     const record=current();
     if(!record) return;
     const receipts=record.receipts.filter(r=>r.at>clock()-receiptTTL);
-    if(receipts.length!==record.receipts.length) save({...record,receipts});
+    const offline=record.offline?.filter(r=>r.at>clock()-receiptTTL);
+    if(receipts.length!==record.receipts.length || offline?.length!==record.offline?.length)
+      save({...record,receipts,offline});
   }
   expireReceipts();
   const timer=setInterval(()=>{
@@ -178,7 +180,7 @@ export function ringStaging({store,clock,config,continuation}) {
     }
     store.save(diary,revision);
   }
-  async function refresh() {
+  async function refresh(tokenOnly=false) {
     const before=current();
     requireThat(before,403);
     requireThat(!linking && !refreshing,409);
@@ -196,6 +198,7 @@ export function ringStaging({store,clock,config,continuation}) {
       }
       const expiring=creds.expiresAt<=clock()+60000;
       if(expiring) await rotate();
+      if(tokenOnly) return;
       let resources;
       try {resources=await sharedDevices(creds,request)}
       catch(e) {
@@ -222,6 +225,18 @@ export function ringStaging({store,clock,config,continuation}) {
     if(!record || account!==record.account) return;
     const {diary,revision}=store.read();
     if(diary.link?.account!==account) return;
+    if(type==='device_offline') {
+      const device=diary.link.selected;
+      if(device && attributes?.source===device && Number.isSafeInteger(at) && at>=record.linkedAt &&
+        at>clock()-receiptTTL && at<=clock()+30000 && store.loadHome().hasNotifications &&
+        activeWindows(diary,device,at).length) {
+        const source=hash(device);
+        const offline=record.offline??[];
+        if(!offline.some(item=>item.at===at && item.source===source))
+          save({...record,offline:[...offline.slice(-99),{source,at}]});
+      }
+      return;
+    }
     if(type==='device_removed') {
       // Pause immediately. The owner can rediscover and reselect a device
       // still authorized under another scope. A webhook can never grant access.

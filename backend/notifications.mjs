@@ -1,0 +1,191 @@
+import {randomBytes} from 'node:crypto';
+import {hash,requireThat} from './auth.mjs';
+import {camera} from './analysis-jobs.mjs';
+import {monitoredDiary,snapshot} from './diary.mjs';
+import {clockKey,mealClock,notificationKey,pruneChecks,settleMs,skipPastDeadlines} from './meal-clock.mjs';
+import {coverageFailure,probeRing} from './ring-coverage.mjs';
+import {subscription} from './web-push.mjs';
+
+const minute=60000;
+const stamp=at=>new Date(at).toISOString();
+export const deviceLifetime=180*86400;
+
+// All methods run under the existing household lease. Private state and the
+// numeric wake-up hint commit together with plan edits and camera changes.
+export function mealNotifications({home,ring,clock,read,write,jobs,push,request}) {
+  let prefs;
+  async function load() {
+    prefs??=await read(notificationKey)??{devices:[],checks:{}};
+    prefs.devices=prefs.devices.filter(d=>d.until>clock());
+    return prefs;
+  }
+  async function current() {
+    const {diary}=home.read(),grant=home.getGrant();
+    const watch=await read('ANALYSIS#STATE');
+    const valid=watch?.camera && watch.camera===camera(diary,grant);
+    return {diary,grant,watch:valid?watch:undefined};
+  }
+  async function save(edited=false) {
+    const info=home.loadHome(),active=prefs.devices.length>0;
+    if(active!==Boolean(info.hasNotifications)) home.updateHome({...info,hasNotifications:active});
+    let nextCheckAt=0;
+    if(active) {
+      const {diary,watch}=await current();
+      pruneChecks(prefs,diary,clock());
+      if(edited) skipPastDeadlines(prefs,diary,clock());
+      nextCheckAt=mealClock(diary,watch,prefs,clock()).nextCheckAt;
+    } else {
+      pruneChecks(prefs,home.read().diary,clock());
+      for(const [key,row] of Object.entries(prefs.checks))
+        if(!row.sent) delete prefs.checks[key];
+    }
+    if(nextCheckAt!==prefs.nextCheckAt) write(clockKey,nextCheckAt);
+    prefs.nextCheckAt=nextCheckAt;
+    write(notificationKey,prefs);
+  }
+  async function reschedule(edited=false) {
+    if(!home.loadHome().hasNotifications) return;
+    await load();
+    await save(edited);
+  }
+  async function remove(ids) {
+    await load();
+    const before=prefs.devices.length;
+    prefs.devices=prefs.devices.filter(d=>!ids.includes(d.id));
+    if(before!==prefs.devices.length) await save();
+  }
+  async function revoke(cookie) {
+    if(cookie) await remove([hash(cookie)]);
+  }
+  async function settings(cookie,command) {
+    await load();
+    const device=cookie && prefs.devices.find(d=>d.id===hash(cookie));
+    if(command===undefined) return {body:{enabled:Boolean(device)}};
+    const {action}=command??{};
+    if(action==='disable') {
+      await revoke(cookie);
+      return {body:{enabled:false},cookie:''};
+    }
+    if(action==='prepare') {
+      if(!prefs.keys) {
+        prefs.keys=push.keys();
+        write(notificationKey,prefs);
+      }
+      return {body:{publicKey:prefs.keys.publicKey}};
+    }
+    requireThat(action==='enable' && prefs.keys && prefs.keys.publicKey===command.publicKey,422);
+    const sub=subscription(command.subscription);
+    const remaining=prefs.devices.filter(d=>d!==device && d.endpoint!==sub.endpoint);
+    requireThat(remaining.length<5,409,'Turn off notifications on another device first.');
+    const token=randomBytes(32).toString('base64url');
+    const since=device?.endpoint===sub.endpoint?device.since:clock();
+    prefs.devices=[...remaining,{...sub,id:hash(token),since,until:clock()+deviceLifetime*1000}];
+    await save();
+    return {body:{enabled:true},cookie:token};
+  }
+
+  async function due() {
+    await load();
+    const context=await current();
+    return {...context,tasks:mealClock(context.diary,context.watch,prefs,clock()).due};
+  }
+  async function prepare() {
+    const {diary,grant,tasks}=await due();
+    if(!tasks.length) {await save();return}
+    const tokens=tasks.map(t=>t.token);
+    const checks=tasks.filter(t=>t.step==='verify');
+    if(tasks.every(t=>t.step==='deliver')) return {tokens};
+    try {
+      if(grant.creds.expiresAt<=clock()+minute) await ring.refresh(true);
+      const {token,hardwareID,expiresAt}=home.getGrant().creds;
+      if(expiresAt<=clock()) return {tokens};
+      return {tokens,probe:{device:diary.link.selected,token,hardwareID,
+        from:checks.length?Math.min(...checks.map(t=>t.w.opens)):undefined},request};
+    } catch {return {tokens}}
+  }
+
+  async function gap(task,code) {
+    const {w,cutoff,day}=task;
+    const key='DIARY#'+day;
+    const page=await read(key)??{visits:[],gaps:[]};
+    if(page.gaps.length>=100 || Buffer.byteLength(JSON.stringify(page))>=330000) return;
+    page.gaps.push({id:hash(task.token),source:w.source,watchers:[w.id],code,
+      start:stamp(w.opens),end:stamp(cutoff)});
+    write(key,page);
+  }
+  async function settle(tokens,result) {
+    // Release the lease during Ring reads. Re-evaluate against the latest
+    // grant, receipts, consent, serving time, evidence and spending limits.
+    const {diary,grant,watch,tasks}=await due();
+    const deliveries=[];
+    const views=new Map();
+    for(const task of tasks) {
+      if(!tokens.includes(task.token)) continue;
+      const {day,key,w,record,cutoff,step}=task;
+      const now=clock();
+      if(step==='open') {
+        const late=now>w.opens+settleMs;
+        if(result.online===undefined && !late && now<w.opens+minute) continue;
+        prefs.checks[key]={...record,deadline:w.deadline,cutoff,online:late?null:result.online??null};
+        continue;
+      }
+      if(!views.has(day)) {
+        const view=await jobs.display(diary,day,false);
+        const d=monitoredDiary(diary,day,view);
+        views.set(day,snapshot(d,0,day,now,false).meals);
+      }
+      const meal=views.get(day).find(m=>m.id===w.id);
+      prefs.checks[key]={opens:w.opens,camera:watch.camera,done:w.deadline,end:cutoff};
+      if(!meal?.monitored || meal.ate || meal.gap) continue;
+      if(meal.pending) {
+        // The next minute sees the worker's settled result. No re-enqueue.
+        prefs.checks[key]={...record,retryFor:cutoff,retryAt:now+minute};
+        continue;
+      }
+      const code=coverageFailure(task,result,grant,watch);
+      if(code) {
+        if(code==='coverageUnknown' && record.online && !record.rechecked) {
+          prefs.checks[key]={...record,rechecked:true,retryFor:cutoff,retryAt:now+minute};
+        } else await gap(task,code);
+        continue;
+      }
+      if(now<w.deadline) {
+        prefs.checks[key]={...record,verified:cutoff};
+        continue;
+      }
+      if(!meal.alert) continue;
+      // Claim before any network transmission. Even an ambiguous timeout
+      // must not cause a duplicate notification or an analysis retry.
+      prefs.checks[key]={sent:true};
+      const tag=hash(home.id+'/'+key).slice(0,32);
+      const message={tag,day,meal:['Breakfast','Lunch','Supper','Snack'].includes(w.mealName)?w.mealName:'Meal'};
+      for(const device of prefs.devices)
+        if(device.since<=w.opens) deliveries.push({device,message,keys:prefs.keys});
+    }
+    await save();
+    return deliveries;
+  }
+  return {settings,revoke,remove,prepare,settle,reschedule};
+}
+
+// Only a private invocation can reach this path. Nothing from the lease,
+// the push service, or Ring is ever returned to the caller.
+export async function runMealClock(transaction,push,origin,report=()=>{}) {
+  const task=await transaction(n=>n.prepare());
+  if(!task) return;
+  if(!task.tokens) throw Error();
+  const result=task.probe?await probeRing(task.probe,task.request):{};
+  const deliveries=await transaction(n=>n.settle(task.tokens,result));
+  if(!Array.isArray(deliveries)) throw Error();
+  const expired=[];
+  await Promise.all(deliveries.map(async ({device,message,keys})=>{
+    try {
+      const status=await push.send(origin,keys,device,message);
+      if(status===404 || status===410) expired.push(device.id);
+      else if(status===401 || status===403) report('push-authorization');
+      else if(!(status>=200 && status<300)) report('push-rejected');
+    } catch {report('push-unconfirmed')}
+  }));
+  if(expired.length && (await transaction(n=>n.remove(expired)))?.statusCode===503)
+    report('push-cleanup');
+}

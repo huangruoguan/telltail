@@ -10,6 +10,8 @@ export const service = 'telltail-staging';
 export const infrastructureName = 'telltail-infrastructure';
 export const functionName = service + '-web';
 export const analysisName = service + '-analysis';
+export const clockGroup = service + '-meals';
+export const clockName = service + '-meal-clock';
 export const bucketPattern = 'telltail-1517973494-${AWS::AccountId}-${AWS::Region}';
 const subject = 'repo:huangruoguan@2547877/telltail@1517973494:ref:refs/heads/main';
 const workflow = 'huangruoguan/telltail/.github/workflows/deploy.yml@refs/heads/main';
@@ -96,12 +98,22 @@ export function addDelivery(stack, api, runtime, analysisRole) {
   });
   new CfnOutput(stack, 'GitHubRoleArn', {value: github.roleArn});
   new CfnOutput(stack, 'ReleaseBucket', {value: bucket.bucketName});
-  addInfrastructureDelivery(stack, providerArn, [runtime, analysisRole], api);
+  return addInfrastructureDelivery(stack, providerArn, [runtime, analysisRole], api);
 }
 
 // Bootstrap owns both sides of this delegation. The infrastructure stack
 // cannot update its publisher, its execution role or either boundary.
 function addInfrastructureDelivery(stack, providerArn, roles, api) {
+  const group = stack.formatArn({service:'scheduler',resource:'schedule-group',resourceName:clockGroup});
+  const timer = stack.formatArn({service:'scheduler',resource:'schedule',resourceName:clockGroup+'/'+clockName});
+  // Scheduler supplies the group (not the individual schedule) as SourceArn.
+  const clock = new iam.Role(stack, 'MealClockRole', {
+    roleName:'telltail-foundation-task-meal-clock',
+    assumedBy:new iam.ServicePrincipal('scheduler.amazonaws.com', {conditions:{
+      StringEquals:{'aws:SourceAccount':stack.account, 'aws:SourceArn':group},
+    }}),
+    inlinePolicies:{CheckMeals:policy([allow(['lambda:InvokeFunction'],[functionArn(stack,functionName)])])},
+  });
   const mapping = stack.formatArn({service: 'lambda', resource: 'event-source-mapping',
     resourceName: '*', arnFormat: ArnFormat.COLON_RESOURCE_NAME});
   const worker = {ArnEquals: {'lambda:FunctionArn': functionArn(stack, analysisName)}};
@@ -125,6 +137,10 @@ function addInfrastructureDelivery(stack, providerArn, roles, api) {
     description: 'Apply TellTail runtime grants and the analysis queue mapping in Ohio.',
     assumedBy: new iam.ServicePrincipal('cloudformation.amazonaws.com'),
     inlinePolicies: {ApplyInfrastructure: policy([
+      pass([clock], 'scheduler.amazonaws.com'),
+      allow(['scheduler:CreateScheduleGroup','scheduler:GetScheduleGroup','scheduler:DeleteScheduleGroup',
+        'scheduler:ListTagsForResource','scheduler:TagResource','scheduler:UntagResource'],[group]),
+      allow(['scheduler:CreateSchedule','scheduler:GetSchedule','scheduler:UpdateSchedule','scheduler:DeleteSchedule'],[timer]),
       allow(['iam:GetRolePolicy'], roles.map(r => r.roleArn)),
       ...roles.map(r => allow(['iam:PutRolePolicy', 'iam:DeleteRolePolicy'], [r.roleArn], {
         ArnEquals: {'iam:PermissionsBoundary': r.permissionsBoundary.managedPolicyArn},
@@ -175,4 +191,5 @@ function addInfrastructureDelivery(stack, providerArn, roles, api) {
       allow(['cloudformation:ExecuteChangeSet','cloudformation:DeleteChangeSet'], targets, {StringLike: ciChangeSets}),
     ])},
   });
+  return clock;
 }

@@ -13,6 +13,7 @@ BASE = 'telltail-foundation'
 INFRA = 'telltail-infrastructure'
 APP = 'telltail-staging'
 RESOURCES = {'WebAccess': 'AWS::IAM::RolePolicy', 'WorkerAccess': 'AWS::IAM::RolePolicy',
+             'MealClockGroup':'AWS::Scheduler::ScheduleGroup','MealClock':'AWS::Scheduler::Schedule',
              'AnalysisTrigger': 'AWS::Lambda::EventSourceMapping'}
 STABLE = {'CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'}
 
@@ -197,7 +198,7 @@ def validate_infra(body, foundation):
     require({k:v['Type'] for k,v in resources.items()}==RESOURCES, 'Unexpected infrastructure resources.')
     for name,resource in resources.items():
         require(set(resource)<= {'Type','Properties','Metadata','DependsOn'}, 'Unexpected resource options.')
-        if name!='AnalysisTrigger':
+        if resource['Type']=='AWS::IAM::RolePolicy':
             require(set(resource['Properties'])=={'PolicyDocument','PolicyName','RoleName'},
                     'Unexpected role policy properties.')
     exports = {o['Export']['Name']:o['Value'] for o in foundation['Outputs'].values() if 'Export' in o}
@@ -222,6 +223,16 @@ def validate_infra(body, foundation):
         require(statements and all(s in limit['Statement'] and s not in existing for s in statements),
                 'Unapproved runtime permissions.')
     trigger = resolve(resources['AnalysisTrigger']['Properties'])
+    group = APP+'-meals'
+    require(resources['MealClockGroup']['Properties']=={'Name':group}, 'Unexpected meal schedule group.')
+    require(resolve(resources['MealClock']['Properties'])=={
+        'FlexibleTimeWindow':{'Mode':'OFF'}, 'GroupName':{'Ref':'MealClockGroup'},
+        'Name':APP+'-meal-clock', 'ScheduleExpression':'rate(1 minute)', 'State':'ENABLED',
+        'Target':{'Arn':{'Fn::Join':['',['arn:aws:lambda:us-east-2:',{'Ref':'AWS::AccountId'},
+                                        ':function:telltail-staging-web']]},
+                  'Input':'{"mealClock":"v1"}', 'RoleArn':{'Fn::GetAtt':['MealClockRoleF3C22F02','Arn']},
+                  'RetryPolicy':{'MaximumEventAgeInSeconds':60,'MaximumRetryAttempts':0}}},
+        'Unexpected meal schedule, invocation role or payload.')
     require(isinstance(trigger.get('Enabled'),bool), 'Expected an explicit mapping state.')
     require(trigger=={
         'BatchSize':1, 'Enabled':trigger['Enabled'], 'ScalingConfig':{'MaximumConcurrency':2},

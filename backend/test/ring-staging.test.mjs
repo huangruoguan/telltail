@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createHmac,randomBytes,generateKeyPairSync,sign} from 'node:crypto';
+import {createECDH,createHmac,randomBytes,generateKeyPairSync,sign} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {Readable} from 'node:stream';
 import {createApp} from '../server.mjs';
@@ -70,7 +70,7 @@ function harness(t,override={},aws=false) {
       for(const [key,value] of updates) rows.set(key,value);
     }
   };
-  const run=event=>stagingHandler({origin,store,clock:()=>env.now,configuration:async()=>cfg,
+  const run=event=>stagingHandler({origin,store,clock:()=>env.now,configuration:async()=>cfg,push:env.push,report:env.report,
     enqueue:aws==='analysis'?async id=>{if(env.queueDown) throw Error();queue.push(id)}:undefined})(event);
   async function send(url,{cookie='',raw,type=json,headers={}}={}) {
     if(aws) {
@@ -129,7 +129,7 @@ function harness(t,override={},aws=false) {
     return send('/ring/webhook',{raw,headers:{'x-signature':sig(raw)}});
   };
   return {env,calls,db,send,login,exchange,redirect,post,session,diary,link,choose,event,queue,rows,reads,
-    broker:analysisJob=>run({analysisJob})};
+    tick:()=>run({mealClock:'v1'}),broker:analysisJob=>run({analysisJob})};
 }
 
 test('AWS pilot keeps Google, Ring and camera state across cold starts and never acknowledges a failed write',async t=>{
@@ -601,6 +601,240 @@ async function pilot(t) {
   }
   return {...h,e,cookie,view:diary,mode,start,limits,motion,run,count};
 }
+
+async function clockPilot(t) {
+  const h=await pilot(t),{e}=h;
+  const sent=[],probe=e.recording;
+  e.reports=[];
+  e.report=code=>e.reports.push(code);
+  e.push={
+    keys:()=>({publicKey:'public',privateKey:'never-expose'}),
+    async send(site,pair,device,message) {
+      sent.push({site,device,message});
+      if(e.lostPush) throw Error('lost reply');
+      return e.pushStatus??201;
+    },
+  };
+  e.noHistory=true;
+  e.recording=async (url,o)=>{
+    if(url.endsWith('/devices/food/status')) {
+      await e.duringStatus?.();
+      return Response.json({data:{type:'device-status',attributes:{online:e.online??true}}});
+    }
+    return probe(url,o);
+  };
+  const subscription={endpoint:'https://web.push.apple.com/private-test',
+    keys:{p256dh:createECDH('prime256v1').generateKeys('base64url'),auth:randomBytes(16).toString('base64url')}};
+  const subscribe=async (cookie=h.cookie,sub=subscription)=>{
+    const prepared=await h.post('notifications',cookie,{action:'prepare'});
+    assert.deepEqual(prepared.body,{publicKey:'public'});
+    const pref=await h.post('notifications',cookie,{action:'enable',subscription:sub,publicKey:prepared.body.publicKey});
+    assert.equal(pref.status,200);
+    assert.deepEqual(pref.body,{enabled:true});
+    assert.match(pref.headers['Set-Cookie'],/^__Host-telltail-push=.+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure/);
+    return cookie+'; '+pref.headers['Set-Cookie'].split(';')[0];
+  };
+  const status=async cookie=>(await h.send('/api/v1/notifications',{cookie})).body;
+  const hint=()=>Number(h.rows.get('NOTIFY#NEXT')?.toString()??0);
+  const tick=async m=>{
+    e.now=eight+minute*m;
+    assert.deepEqual(await h.tick(),{statusCode:204});
+  };
+  const savePlan=async (start,grace=60,monitoring=60)=>{
+    const {name,revision,timeZone}=await h.view();
+    const res=await h.post('diary',h.cookie,{revision,command:{action:'preferences',name,timeZone,
+      schedule:{monitoring,grace,meals:[{id:'breakfast',name:'Snack',start}]}}});
+    assert.equal(res.status,200);
+  };
+  return {...h,subscribe,subscription,sent,status,hint,tickAt:tick,savePlan};
+}
+
+test('missed meals are off by default, private to each device and restricted to the owner',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  assert.deepEqual(await h.status(h.cookie),{enabled:false});
+  assert.equal(h.hint(),0);
+  assert.equal(h.rows.has('NOTIFY#STATE'),false);
+  assert.equal((await h.post('notifications','',{action:'prepare'})).status,401);
+  assert.equal((await h.post('notifications',h.cookie,{action:'prepare'},'https://untrusted.invalid')).status,403);
+  await h.post('household',h.cookie,{action:'share',email:second.email});
+  h.e.claims=second;
+  const member=await h.login();
+  assert.equal((await h.send('/api/v1/notifications',{cookie:member})).status,403);
+  assert.equal((await h.post('notifications',member,{action:'prepare'})).status,403);
+  const device=await h.subscribe();
+  assert.deepEqual(await h.status(device),{enabled:true});
+  assert.deepEqual(await h.status(h.cookie),{enabled:false});
+  assert.equal(h.hint(),eight);
+  for(const blob of [h.e.blob,h.rows.get('NOTIFY#STATE'),JSON.stringify(await h.view())])
+    assert.doesNotMatch(blob.toString(),/never-expose|push.apple.com|private-test/);
+  assert.equal((await h.post('notifications',device,{action:'disable'})).status,200);
+  assert.equal(h.hint(),0);
+  assert.deepEqual(await h.status(device),{enabled:false});
+  const secondDevice=await h.subscribe();
+  const logout=await h.send('/auth/logout',{cookie:secondDevice,headers:{origin,'x-telltail':'1'},raw:'{}'});
+  assert.equal(logout.status,200);
+  assert.equal(h.hint(),0);
+});
+
+test('an opted-in snack without motion sends once after grace, without a Ring download or GPT request',async t=>{
+  const h=await clockPilot(t);
+  await h.subscribe();
+  assert.equal(h.hint(),0);
+  await h.start();
+  assert.equal(h.hint(),eight);
+  await h.savePlan(490,5,5);
+  assert.equal(h.hint(),eight+10*minute);
+  const before=h.calls.length;
+  await h.tickAt(0);
+  assert.equal(h.calls.length,before);
+  await h.tickAt(10);
+  assert.equal(h.hint(),eight+17*minute);
+  await h.tickAt(15);
+  assert.equal(h.sent.length,0);
+  await h.tickAt(17);
+  await h.tickAt(18);
+  assert.equal(h.sent.length,1);
+  assert.equal(h.sent[0].message.meal,'Snack');
+  assert.equal(h.sent[0].message.day,'2026-12-30');
+  assert.equal(h.sent[0].site,origin);
+  assert.equal(h.count.get+h.count.paid+h.queue.length,0);
+  assert.deepEqual(h.calls.slice(before).map(({url})=>new URL(url).pathname),[
+    '/v1/devices/food/status','/v1/devices/food/status','/v1/history/devices/food/events']);
+  await h.savePlan(510,5,5);
+  assert.equal(h.hint(),eight+1470*minute);
+});
+
+test('a disconnect, opt-out, retime, or pause during Ring verification cancels the pending delivery',async t=>{
+  for(const action of ['disconnect','disable','edit','pause']) {
+    const h=await clockPilot(t);
+    await h.start();
+    const device=await h.subscribe();
+    await h.tickAt(0);
+    h.e.duringStatus=async()=>{
+      if(action==='disconnect') await h.event({type:'app_integration_removed',source:account});
+      if(action==='disable') await h.post('notifications',device,{action:'disable'});
+      if(action==='edit') await h.savePlan(600);
+      if(action==='pause') await h.mode('off');
+    };
+    await h.tickAt(62);
+    assert.equal(h.sent.length,0,action);
+    assert.equal(h.hint(),action==='edit'?eight+120*minute:0,action);
+  }
+});
+
+test('unmatched Ring history, offline status and signed outages create a coverage issue instead of a push',async t=>{
+  for(const reason of ['unreceived','offline','signed','unknown']) {
+    const h=await clockPilot(t);
+    await h.start();
+    await h.subscribe();
+    await h.tickAt(0);
+    if(reason==='signed') {
+      h.e.now=eight+30*minute;
+      await h.event({type:'device_offline'});
+    } else if(reason==='offline') h.e.online=false;
+    else if(reason==='unknown') h.e.recording=async()=>{throw Error()};
+    else {h.e.noHistory=false;h.e.at=eight+minute}
+    await h.tickAt(62);
+    await h.tickAt(63);
+    const view=await h.view();
+    assert.equal(h.sent.length,0,reason);
+    assert.equal(view.meals[0].alert,false,reason);
+    assert.equal(view.meals[0].gap,true,reason);
+    assert.equal(view.analysis.failedChecks[0].code,reason==='unreceived'?'motionMissing':
+      reason==='unknown'?'coverageUnknown':'cameraOffline');
+    assert.equal(h.queue.length,0);
+  }
+});
+
+test('a pending recording holds a miss, then the same diary evidence cancels it when eating is confirmed',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.subscribe();
+  await h.tickAt(0);
+  h.e.noHistory=false;
+  const job=await h.motion(eight+59*minute);
+  h.e.processing=async()=>{
+    await h.tickAt(62);
+    assert.equal(h.sent.length,0);
+    assert.equal(h.hint(),eight+63*minute);
+  };
+  await h.run(job);
+  await h.tickAt(63);
+  assert.equal((await h.view()).meals[0].ate,true);
+  assert.equal(h.sent.length,0);
+  assert.equal(h.count.paid,1);
+});
+
+test('a claimed push is never replayed after a lost reply and a gone endpoint is retired',async t=>{
+  for(const status of [410,404,0,403,503]) {
+    const h=await clockPilot(t);
+    await h.start();
+    const device=await h.subscribe();
+    h.e.lostPush=!status;
+    h.e.pushStatus=status;
+    await h.tickAt(0);
+    await h.tickAt(62);
+    await h.tickAt(64);
+    assert.equal(h.sent.length,1);
+    const gone=status===410 || status===404;
+    assert.equal((await h.status(device)).enabled,!gone);
+    if(gone) assert.equal(h.hint(),0);
+    assert.deepEqual(h.e.reports,gone?[]:[status===0?'push-unconfirmed':status===403?'push-authorization':'push-rejected']);
+  }
+});
+
+test('a reviewed non-meal matches Ring history without exposing the private event in a push',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.subscribe();
+  await h.tickAt(0);
+  h.e.noHistory=false;
+  h.e.visits=[];
+  h.e.otherEvent={type:'HUMAN',summary:'A person crossed the kitchen.'};
+  const job=await h.motion(eight+3*minute);
+  await h.run(job);
+  await h.tickAt(62);
+  assert.equal(h.count.paid,1);
+  assert.equal(h.sent.length,1);
+  assert.deepEqual(Object.keys(h.sent[0].message),['tag','day','meal']);
+  assert.doesNotMatch(JSON.stringify(h.sent[0].message),/kitchen|HUMAN|Tuanz|Cam/);
+});
+
+test('delivery waits for a committed claim, and racing ticks see it before sending',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.subscribe();
+  await h.tickAt(0);
+  h.e.now=eight+62*minute;
+  h.e.duringStatus=async()=>{h.e.failed=true};
+  assert.equal((await h.tick()).statusCode,503);
+  assert.equal(h.sent.length,0);
+  h.e.failed=false;
+  h.e.duringStatus=async()=>{
+    delete h.e.duringStatus;
+    await h.tickAt(63);
+  };
+  await h.tickAt(63);
+  assert.equal(h.sent.length,1);
+});
+
+test('long grace waits without extending Ring history checks and honors a late offline webhook',async t=>{
+  for(const late of [false,true]) {
+    const h=await clockPilot(t);
+    await h.start();
+    await h.subscribe();
+    await h.savePlan(480,60,20);
+    await h.tickAt(0);
+    await h.tickAt(22);
+    assert.equal(h.sent.length,0);
+    assert.equal(h.hint(),eight+60*minute);
+    if(late) await h.event({type:'device_offline',at:eight+10*minute});
+    await h.tickAt(60);
+    assert.equal(h.count.history,1);
+    assert.equal(h.sent.length,late?0:1);
+  }
+});
 
 test('only an owner with a current version can edit AI limits without changing watch or camera settings',async t=>{
   const h=await pilot(t);

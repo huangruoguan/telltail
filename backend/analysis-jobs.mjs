@@ -23,7 +23,7 @@ const deviceBase='https://api.amazonvision.com/v1/devices/';
 // result (at most 15 KB of visits plus one event) and pending check updates.
 const diaryFull=page=>Buffer.byteLength(JSON.stringify(page))>=330000;
 
-function camera(diary,grant) {
+export function camera(diary,grant) {
   const link=diary.link;
   const targets=link?.cameras.filter(c=>c.name==='Tuanz Cam');
   if(!grant || grant.account!==link?.account || targets?.length!==1 || targets[0].id!==link.selected) return;

@@ -4,11 +4,12 @@ import {randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {sessions, googleLogin, vault, requireThat, RequestError} from './auth.mjs';
-import {accounts, change, snapshot} from './diary.mjs';
+import {accounts, change, monitoredDiary, snapshot} from './diary.mjs';
 import {example} from './sample.mjs';
 import {ringStaging,ringRealm} from './ring-staging.mjs';
 import {householdStore,householdAccess} from './household.mjs';
 import {localDay,checkDay} from './time.mjs';
+import {deviceLifetime} from './notifications.mjs';
 
 const assets = new Map([
   ['/','text/html'], ['/app.js','text/javascript'], ['/client.js','text/javascript'],
@@ -53,6 +54,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
   const cookieName = secure ? '__Host-telltail' : 'telltail';
   const flowName = cookieName + '-signin';
   const linkName = cookieName + '-ring';
+  const deviceName = cookieName + '-push';
   const cookie = (name,value,ttl) => name+'='+value+'; Path=/; Max-Age='+ttl+'; HttpOnly; SameSite=Lax'+(secure?'; Secure':'');
   const crypto = vault(secret);
   const home=ringConfig && householdStore({db,crypto,realm:ringRealm(ringConfig),restore:continuation?.restore});
@@ -117,16 +119,19 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         catch {return go('/?signin=failed')}
         // Switching accounts must never fall back to the previous owner's
         // session if the verified Google identity is denied access.
+        const changingAccount=identity.email!==ringConfig?.ownerEmail?.toLowerCase() && jar[deviceName] && jobs?.notifications;
+        if(changingAccount) await jobs.notifications.revoke(jar[deviceName]);
+        const clearDevice=changingAccount?[cookie(deviceName,'',0)]:[];
         logins.revoke(sid);
         let next;
         try {
           next=access ? access.signIn(identity) : logins.create(crypto.account(identity.sub),clock());
         } catch(e) {
           if(!(e instanceof RequestError) || e.status!==401) throw e;
-          res.setHeader('Set-Cookie',[clear,cookie(cookieName,'',0),cookie(linkName,'',0)]);
+          res.setHeader('Set-Cookie',[clear,cookie(cookieName,'',0),cookie(linkName,'',0),...clearDevice]);
           return go('/?signin=failed');
         }
-        res.setHeader('Set-Cookie',[clear,cookie(cookieName,next,604800)]);
+        res.setHeader('Set-Cookie',[clear,cookie(cookieName,next,604800),...clearDevice]);
         return go('/');
       }
       if (post && demo && path==='/auth/example') {
@@ -145,9 +150,11 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         return go('/');
       }
       if (post && path==='/auth/logout') {
+        if(jar[deviceName]) await jobs?.notifications?.revoke(jar[deviceName]);
         logins.revoke(sid);
         if(user==='owner') ring?.cancel(jar[linkName]);
-        res.setHeader('Set-Cookie',[cookie(cookieName,'',0),cookie(flowName,'',0),cookie(linkName,'',0)]);
+        res.setHeader('Set-Cookie',[cookie(cookieName,'',0),cookie(flowName,'',0),cookie(linkName,'',0),
+          ...(jar[deviceName]?[cookie(deviceName,'',0)]:[])]);
         return send(200,{ok:true});
       }
       if (get && path==='/api/v1/session') {
@@ -160,6 +167,14 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       // Reject writes before parsing them, including the former schedule API.
       requireThat(!member || (get && (path==='/api/v1/diary' || path==='/api/v1/household')),
         403,'Only the owner can change settings.');
+      if(jobs?.notifications && path==='/api/v1/notifications') {
+        const command=post?await payload(req):undefined;
+        requireThat(principal(sid)==='owner',403);
+        const result=await jobs.notifications.settings(jar[deviceName],command);
+        if(result.cookie!==undefined)
+          res.setHeader('Set-Cookie',cookie(deviceName,result.cookie,result.cookie?deviceLifetime:0));
+        return send(200,result.body);
+      }
       if(jobs && post && path==='/api/v1/analysis') {
         const command=await payload(req);
         requireThat(principal(sid)==='owner',403);
@@ -197,7 +212,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       // A plan save evaluates only today in the newly saved home time zone.
       // Historical pages are fetched separately on explicit diary reads.
       const requestedDay=savingPlan ? null : query.get('day');
-      const display=ring ? {...diary,trackingSince:null,watchers:[]} : diary;
+      let display=ring ? {...diary,trackingSince:null,watchers:[]} : diary;
       let analysisView;
       if(jobs) {
         const today=localDay(now,diary.timeZone);
@@ -205,12 +220,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         checkDay(day);
         requireThat(day<=today);
         analysisView=await jobs.display(diary,day,user==='owner',previous);
-        display.trackingSince=analysisView.since;
-        display.mealCoverage=analysisView.priorCoverage;
-        // Older household records can still have inline observations.
-        const onDay=row=>localDay(Date.parse(row.start),diary.timeZone)===day;
-        display.visits=[...diary.visits.filter(onDay),...analysisView.page.visits];
-        display.gaps=[...diary.gaps.filter(onDay),...analysisView.page.gaps];
+        display=monitoredDiary(diary,day,analysisView);
       }
       const view = snapshot(display,revision+(post?1:0),requestedDay,now,demo);
       if(analysisView) {

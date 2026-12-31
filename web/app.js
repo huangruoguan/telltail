@@ -76,6 +76,9 @@ const checkErrors={
   api:'OpenAI rejected the request.',
   unavailable:'Ring didn’t make the recording available in time.',
   camera:'Couldn’t verify the Ring recording.',
+  cameraOffline:'The Ring camera was offline during this meal.',
+  motionMissing:'Ring recorded motion that wasn’t checked.',
+  coverageUnknown:'Couldn’t verify Ring coverage for this meal.',
   privacy:'Couldn’t confirm camera privacy settings.',
   credentials:'OpenAI authorization failed.',
   download:'Couldn’t download the recording.',
@@ -625,11 +628,93 @@ function settings() {
   return '<section class="panel settings"'+(isMember()?' data-readonly':'')+'>'+
     setting('preferences','sliders-horizontal','Meal plan',
       'Monitor\u00a0'+shortPeriod(state.schedule.monitoring)+' · Grace\u00a0'+shortPeriod(state.schedule.grace))+
+    (inHousehold()?setting('notifications','bell','Notifications','Missed meals'):'')+
     cameraSetting()+
     watchSettings()+
     (inHousehold()?setting('household','user-round','Household',isMember()?'Shared with you · View only':'Share this diary with one person'):'')+
     setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section>'+
     (localOnly?'':'<p class="build-info" id="build-info"></p>');
+}
+function pushSupport() {
+  const ios=/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+  if(ios && !navigator.standalone && !window.matchMedia('(display-mode: standalone)').matches)
+    return 'Open Telltail from your Home Screen to enable notifications.';
+  if(!window.Notification || !window.PushManager || !navigator.serviceWorker)
+    return 'This browser doesn’t support notifications.';
+  if(window.Notification.permission==='denied')
+    return 'Allow notifications for Telltail in your device settings.';
+}
+function notificationPanel(on,unavailable) {
+  const hint=unavailable || (state.monitoring==='auto'?
+    'Alert me on this device if no eating is detected by the deadline.':
+    'Turn on Meal watch to receive alerts on this device.');
+  const toggle=button('missed:'+(on?'off':'on'),'<span aria-hidden="true"></span>','watch-switch',
+    'role="switch" aria-label="Missed meals" aria-describedby="missed-hint" aria-checked="'+on+'" '+
+    (isMember() || (unavailable && !on)?'disabled':''));
+  modal('Notifications','<div class="setting missed-row"><span><b>Missed meals</b>'+
+    '<small id="missed-hint">'+safe(hint)+'</small></span>'+toggle+'</div>');
+}
+async function openNotifications() {
+  if(!inHousehold() || pending) return;
+  if(isMember()) return notificationPanel(false,'Only the household owner can enable alerts.');
+  const id=turn;
+  pending=true;
+  try {
+    const {enabled}=await api.notifications();
+    if(id===turn) notificationPanel(enabled,pushSupport());
+  } finally {pending=false}
+}
+async function dropSubscription() {
+  try {
+    const reg=await navigator.serviceWorker?.getRegistration();
+    const sub=await reg?.pushManager?.getSubscription();
+    await sub?.unsubscribe();
+  } catch { /* The server already removed this device. */ }
+}
+async function changeNotifications(on) {
+  if(state?.access!=='owner' || pending || (on && pushSupport())) return;
+  const id=turn;
+  pending=true;
+  const toggle=sheet.querySelector('[role="switch"]');
+  toggle?.setAttribute('aria-busy','true');
+  try {
+    if(on) {
+      // Request permission in the user's tap handler, before any network I/O.
+      const allowed=await window.Notification.requestPermission();
+      if(id!==turn || !sheet.open) return;
+      if(allowed!=='granted') {
+        notificationPanel(false,pushSupport());
+        return;
+      }
+      const {publicKey}=await api.notifications({action:'prepare'});
+      const registration=await navigator.serviceWorker.getRegistration();
+      if(!registration?.active) throw Error();
+      const key=Uint8Array.from(atob(publicKey.replaceAll('-','+').replaceAll('_','/')+'='),c=>c.charCodeAt(0));
+      const manager=registration.pushManager;
+      let sub=await manager.getSubscription();
+      if(sub) {
+        const old=new Uint8Array(sub.options?.applicationServerKey??[]);
+        if(old.length!==key.length || old.some((b,i)=>b!==key[i])) {await sub.unsubscribe();sub=null}
+      }
+      sub??=await manager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+      if(id!==turn || !sheet.open) return;
+      await api.notifications({action:'enable',publicKey,subscription:sub.toJSON()});
+    } else {
+      await api.notifications({action:'disable'});
+      await dropSubscription();
+    }
+    if(id===turn && sheet.open) {
+      notificationPanel(on,pushSupport());
+      sheet.querySelector('[role="switch"]')?.focus();
+    }
+  } catch(e) {
+    if(id!==turn) return;
+    if(e.status===401) return boot();
+    const text=pushSupport() || (e.status?e.message:'Couldn’t update notifications. Reopen Notifications and try again.');
+    if(sheet.open) document.querySelector('#error').textContent=text;
+    else notify(text);
+  } finally {toggle?.removeAttribute('aria-busy');pending=false}
 }
 function draw(interactive=true) {
   resetPull();
@@ -880,7 +965,8 @@ async function boot() {
     const session=await api.session();
     if(id!==turn) return;
     const failed=location.search.includes('signin=failed');
-    const view=history.state?.refreshView;
+    const mealDay=location.hash?.match(/^#meal-(20\d\d-\d\d-\d\d)$/)?.[1];
+    const view=mealDay?{section:'overview',day:mealDay}:history.state?.refreshView;
     history.replaceState({},'','/');
     if (!session.signedIn) login(session.demo,failed,session.linking);
     else {
@@ -949,6 +1035,8 @@ async function act(action) {
     case 'calendar': return modal('Choose a day','<form data-form="calendar">'+dayInput(state.day)+submit('View day')+'</form>'+
       button('today','Go to today','text-btn'));
     case 'analysis':return analysisPanel();
+    case 'notifications':return openNotifications();
+    case 'missed':return changeNotifications(arg==='on');
     case 'mode':return changeAnalysis({mode:arg});
     case 'household':return household();
     case 'stopSharing':
@@ -966,6 +1054,7 @@ async function act(action) {
       button('logout',icon('log-out',18)+'Sign out','primary wide'));
     case 'logout':
       await api.signOut();
+      if(state?.access==='owner') await dropSubscription();
       broadcast?.postMessage('logout');
       return boot();
   }
@@ -1069,5 +1158,12 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('pageshow',()=>checkBuild());
 sheet.addEventListener('close',applyUpdate);
 setInterval(()=>{applyUpdate(); refresh()},30000);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>notify('Offline mode unavailable.'));
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(()=>notify('Offline mode unavailable.'));
+  navigator.serviceWorker.addEventListener('message',({data})=>{
+    if(data?.type!=='open-meal' || !/^20\d\d-\d\d-\d\d$/.test(data.day) || pending || sheet.open) return;
+    if(state) read(data.day,'overview').catch(failure);
+    else boot();
+  });
+}
 boot();

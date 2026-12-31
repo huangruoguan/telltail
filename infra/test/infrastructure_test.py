@@ -204,6 +204,15 @@ with patch('subprocess.run',side_effect=AssertionError('External commands forbid
     for test in ['create','deferred','first','describe-denied','pending-preview','unknown-status']:
         scenario(test)
     scenario('decline',True)
+    for prop,value in [('ScheduleExpression','rate(2 minutes)'),('GroupName','default'),
+                       ('Target',{'Input':'{}'}),('State','DISABLED')]:
+        wrong=deepcopy(workload)
+        wrong['Resources']['MealClock']['Properties'][prop]=value
+        try:
+            deploy.__globals__['validate_infra'](wrong,current_foundation)
+            raise AssertionError('Unapproved timer')
+        except deploy.__globals__['Stop']:
+            pass
     marker = {'Key':'TelltailStack', 'Value':infra}
     for prop,value in [
         ('BatchSize',2), ('FunctionName','different'), ('EventSourceArn','wrong'),
