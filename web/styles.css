@@ -68,7 +68,7 @@ header+.content{margin-top:var(--header-height)}
 .bar,.content{width:min(1080px,90%);margin:auto}
 .bar{height:var(--bar-height);display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
 .brand{justify-self:start}
-nav,.filters,.actions,.section-heading,.panel-heading,.account,.headline,.sheet-head,.date-control,.food-source,.duration,.pet{display:flex;align-items:center}
+nav,.filters,.section-heading,.account,.sheet-head,.date-control,.food-source,.duration{display:flex;align-items:center}
 nav,.filters{gap:5px}
 nav button,.filters button{padding:10px 17px;border-radius:24px;color:var(--muted);font-size:15px;font-weight:500}
 nav button{position:relative}
@@ -88,10 +88,8 @@ nav .selected:before{
 .account-btn:hover,.text-btn:hover{color:var(--accent-hover)}
 .sample{font-weight:600;font-size:13px;color:#655838;background:#efebdb;display:flex;align-items:center;gap:6px;border-radius:20px;min-height:36px;padding:6px 12px;white-space:nowrap}
 .content{padding:34px 0 72px}
-.headline,.panel-heading,.section-heading,.sheet-head{justify-content:space-between;gap:12px}
-.headline{margin-bottom:25px}
-.actions{gap:16px}
-.date-control{background:#fffefa;gap:4px;border:1px solid var(--line);border-radius:15px;padding:3px 4px;font-size:15px}
+.section-heading,.sheet-head{justify-content:space-between;gap:12px}
+.date-control{width:fit-content;margin:0 auto 22px;background:#fffefa;gap:4px;border:1px solid var(--line);border-radius:15px;padding:3px 4px;font-size:15px}
 .date-control .square{height:39px;width:36px;border:0;border-radius:12px}
 .date{padding:6px 7px;line-height:1.4}
 .summary,.settings{display:grid;grid-template-columns:1.04fr 1fr;gap:22px}
@@ -111,7 +109,7 @@ nav .selected:before{
 .food-source{font-weight:500;gap:6px;font-size:14px;color:var(--muted)}
 .food-source svg{color:var(--accent)}
 .schedule{padding:24px 25px 10px}
-.panel-heading{margin-bottom:10px}
+.schedule h2{margin-bottom:10px}
 .text-btn{color:var(--accent);font-size:15px;min-height:32px}
 .meal-row,.visit-row,.setting{display:grid;align-items:center;width:100%;text-align:left;gap:14px;font-weight:400}
 /* Reserve the status column even when a meal has no verdict yet. */
@@ -150,8 +148,6 @@ nav .selected:before{
 .event-row>svg{justify-self:center}
 .event-row .entry-copy small{color:var(--caution)}
 .settings{grid-template-columns:1fr 1fr;align-items:start}
-.pet{padding:25px;gap:16px;overflow-wrap:anywhere}
-.pet img{width:70px;height:70px}
 .setting{grid-template-columns:auto minmax(0,1fr) auto;padding:24px;overflow-wrap:anywhere}
 .camera-row{display:grid;grid-template-columns:minmax(0,1fr) 48px;align-items:center;gap:8px;padding-right:10px}
 .camera-row .setting{padding-right:10px;position:relative}
@@ -183,15 +179,20 @@ dialog::backdrop{background:#342e2466;backdrop-filter:blur(4px)}
 .analysis-info p{margin-top:8px;line-height:1.45}
 .analysis-info summary{cursor:pointer;color:var(--accent);font-weight:600;padding:9px 0}
 .last-result{margin:0;line-height:1.5}
-.notice{width:100%;border-radius:18px;display:grid;align-items:center;grid-template-columns:auto 1fr auto;gap:14px;padding:16px 22px;text-align:left;margin-top:16px}
-.notice{background:#f7ebd4;color:var(--caution)}
+.notice{width:100%;border-radius:18px;display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;gap:14px;padding:16px 22px;text-align:left;margin-bottom:16px}
 .notice.missed{background:var(--alert-wash);color:var(--alert);box-shadow:inset 0 0 0 1px #94493f26}
 .notice.gap{background:var(--accent-wash);color:var(--accent-hover)}
+.notice b{display:block;text-wrap:balance}
 .notice small{color:inherit;line-height:1.4}
 button.notice:hover{filter:brightness(.98)}
 form,label{display:grid;gap:16px;min-width:0}
 label{gap:6px;font-weight:600;font-size:14px}
-.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+/* Keep native time pickers in separate rows. Allow the field to wrap below
+   its label when the available width or a larger font requires it. */
+.meal-times{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:12px}
+.meal-times label{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
+.meal-times span{flex:1 0 6rem;overflow-wrap:anywhere}
+.meal-times input{flex:1 1 12rem;min-inline-size:0;max-width:100%}
 .periods{border-top:1px solid var(--line)}
 .period{grid-template-columns:1fr 106px;align-items:center;gap:16px;padding:12px 0}
 .period+.period{border-top:1px solid var(--line);padding-bottom:0}
@@ -253,9 +254,7 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
  nav .selected:before{inset:0 4px;margin:auto;max-width:108px}
  nav svg{width:22px;height:22px}
  .content{padding:22px 0 calc(100px + env(safe-area-inset-bottom))}
- .headline{flex-wrap:wrap;margin-bottom:18px}
- .actions,.date-control{width:100%}
- .date-control{justify-content:space-between;font-size:15px;white-space:nowrap;min-width:0;padding:2px;gap:0;border-radius:13px}
+ .date-control{width:100%;margin-bottom:18px;justify-content:space-between;font-size:15px;white-space:nowrap;min-width:0;padding:2px;gap:0;border-radius:13px}
  .date{flex:1;min-width:0;padding:5px;gap:5px}
  .primary{padding:11px 14px}
  .date-control .square{flex:none;width:40px;height:40px}
@@ -268,10 +267,10 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
  .text-btn{font-size:14px}
  .food-source{font-size:12px;gap:4px}
  .schedule{padding:14px 16px 5px}
- .notice{gap:10px;padding:13px 14px;margin-top:12px;font-size:15px}
+ .notice{gap:10px;padding:13px 14px;margin-bottom:14px;font-size:15px}
  .notice small{font-size:13px}
  .panel,.banner{border-radius:20px}
- .panel-heading{margin-bottom:2px}
+ .schedule h2{margin-bottom:6px}
  h2,.section-heading h2{font-size:21px}
  .section-heading{margin:20px 0 10px}
  .meal-row{grid-template-columns:40px minmax(0,1fr) 5.25rem 17px;gap:0 10px;min-height:69px}
@@ -314,7 +313,6 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
  .deadlines li>span:last-child{font-size:14px}
 }
 @media(max-width:359px){
- .pair{grid-template-columns:1fr}
  .camera-row{gap:4px;padding-right:6px}
  .camera-row .setting{padding-right:6px}
  .analysis-summary{padding:12px}

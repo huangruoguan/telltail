@@ -5,9 +5,9 @@ Telltail is a private, single-household PWA for Tuanz’s dry meals. The AWS app
 ## Use the household app
 
 - Open **Settings → Feeding camera** to see the cameras discovered through the linked Ring account. The owner selects **Tuanz Cam**. Use **Refresh shared cameras** after changing device access in Ring.
-- **Settings → Meal analysis** starts off for a new household. The owner can analyze one new recording, then enable automatic analysis after a complete result on the same camera. A deployment preserves the saved mode. [Analysis controls and limits](docs/Analysis-Staging.md)
+- **Settings → Meal watch** starts off for a new household. The owner can check one new recording, then turn on automatic meal watch after a complete result on the same camera. A deployment preserves the saved mode. [Analysis controls and limits](docs/Analysis-Staging.md)
 - **Diary** shows cat visits to both household members. Only the owner sees **Other events**, including people, moving objects and other activity. The owner can share cat visits and schedule editing with one Gmail account. [Ring setup and sharing](docs/Ring-Staging.md)
-- Check meal status in the app. Background push delivery is not implemented. There is no manual logging, correction or video playback. The Ring icon beside the owner’s camera setting attempts to open the Ring app on phones and links to the website on desktop.
+- Check meal status in Overview. Warnings appear below the date selector. Open **Settings → Meal deadlines** for the timing of each check. Background push delivery is not implemented. There is no manual logging, correction or video playback. The Ring icon beside the owner’s camera setting attempts to open the Ring app on phones and links to the website on desktop.
 - [How it works](docs/Architecture.md) · [AWS deployment](docs/AWS-Staging.md) · [GPT prompt and schema](docs/GPT-Prompt.md)
 
 ## Try the local preview
@@ -26,7 +26,7 @@ The sample camera names come from [sample data](backend/sample.mjs), independent
 | Not yet | Monitoring has started and no meal has been observed before the deadline. |
 | Missed | The deadline has passed without a qualifying observation during monitoring. The camera can miss a meal. |
 
-Telltail checks only dry food at the far PETKIT tray. The two dispensing times default to 8 AM and 1 PM Pacific. In **Settings → Profile and schedule**, each of the following periods applies to both meals and starts at dispensing.
+Telltail checks only dry food at the far PETKIT tray. The two dispensing times default to 8 AM and 1 PM Pacific. In **Settings → Schedule**, each of the following periods applies to both meals and starts at dispensing.
 
 | Setting | Default | Effect |
 | --- | --- | --- |

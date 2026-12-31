@@ -2,19 +2,24 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {blank,change} from '../diary.mjs';
 
 // Exercise the real renderer and navigation without a session or network.
 function diary(access,history={state:null,replaceState(value){this.state=value}}) {
   const source=readFileSync(new URL('../../web/app.js',import.meta.url),'utf8');
   const hint={textContent:''};
-  const app={close(){},showModal(){},addEventListener(){},querySelector:()=>hint,replaceChildren(){},removeAttribute(){}};
-  const handlers={};
+  const handlers={},sheetHandlers={};
+  const preview={innerHTML:'',replaceChildren(){this.innerHTML=''}};
+  const form={dataset:{form:'preferences'},addEventListener(type,fn){this[type]=fn},querySelector:()=>preview,
+    fields:{breakfast:'08:00',lunch:'13:00',monitoring:'60',grace:'30',timeZone:'America/Los_Angeles'}};
+  const app={close(){},showModal(){},addEventListener(name,fn){sheetHandlers[name]=fn},
+    querySelector:selector=>selector==='form'?form:hint,replaceChildren(){},removeAttribute(){}};
   const navigator={};
   const window={scrollY:0,addEventListener(){},scrollTo(){}};
   const location={search:'',reloads:0,reload(){this.reloads++}};
   const today='2026-12-31';
   const data={access,day:today,today,timeZone:'America/Los_Angeles',monitoring:'off',
-    name:'Tuanz',schedule:{monitoring:60,grace:30},cameras:[{id:'cam',name:'Tuanz Cam'}],selectedCamera:'cam',
+    name:'Tuanz',schedule:{breakfast:480,lunch:780,monitoring:60,grace:30},cameras:[{id:'cam',name:'Tuanz Cam'}],selectedCamera:'cam',
     meals:[{id:'breakfast',food:'EATING_DRY',opens:today+'T16:00:00Z',monitoringEnds:today+'T17:00:00Z',
       deadline:today+'T16:30:00Z',started:true,monitored:true,due:true}],
     visits:[{activity:'PASSING_BY',start:today+'T16:00:00Z',end:today+'T16:00:10Z',summary:'Cat passed.'}],
@@ -22,15 +27,31 @@ function diary(access,history={state:null,replaceState(value){this.state=value}}
       type,at:today+'T16:0'+i+':00Z',complete:true,summary:'Private '+type+' <tag>'
     }))};
   const api={session:async()=>({signedIn:true}),read:async(day=today)=>({...data,day,otherEvents:day===today?data.otherEvents:[]})};
-  const {act,boot}=runInNewContext(source.slice(source.indexOf('const app ='),source.lastIndexOf('boot();'))+
-    '\nstate=data; ({act,boot})',{
+  const {act,boot,mealFields}=runInNewContext(source.slice(source.indexOf('const app ='),source.lastIndexOf('boot();'))+
+    '\nstate=data; ({act,boot,mealFields})',{
     document:{querySelector:()=>app,getElementById:()=>null,addEventListener(name,fn){handlers[name]=fn}},window,
-    api,
+    api,FormData:class {constructor(target){return Object.entries(target.fields)}},
     history,location,data,navigator,clearTimeout(){},setTimeout(){},setInterval(){}
   });
   const click=async action=>{await act(action);return app.innerHTML};
-  return {click,boot,app,api,history,location,window,navigator,handlers,hint,data};
+  const submit=()=>sheetHandlers.submit({preventDefault(){},target:form});
+  return {click,boot,app,api,history,location,window,navigator,handlers,hint,data,form,submit,preview,mealFields};
 }
+
+test('each tab has an accessible page name without an extra visible heading or profile block',async()=>{
+  for(const role of ['owner','member']) {
+    const {click,data}=diary(role);
+    data.name='Profile name';
+    for(const [tab,title] of [['overview','Overview'],['diary','Diary'],['settings','Settings']]) {
+      const html=await click('tab:'+tab);
+      assert.match(html,new RegExp('data-action="tab:'+tab+'"[^>]*aria-current="page"'));
+      assert.match(html,new RegExp('<main class="content" aria-label="'+title+'">'));
+      assert.doesNotMatch(html,/<h1|headline|Profile name|class="pet"|Shared meal diary/);
+      assert.equal((html.match(/class="avatar"/g)??[]).length,1);
+      if(tab!=='settings') assert.match(html,/Previous day.*Today.*Next day/);
+    }
+  }
+});
 
 test('owner switches diaries, filters private events and stays in that view across dates',async()=>{
   const {click}=diary('owner');
@@ -55,7 +76,7 @@ test('the member UI never exposes private navigation, even with unexpected data'
   const {click}=diary('member');
   for(const action of ['tab:diary','journal:events','filter:other']) {
     const html=await click(action);
-    assert.match(html,/<h1>Diary<\/h1>.*All visits.*Food.*Water.*Other.*Cat passed/);
+    assert.match(html,/aria-label="Diary".*All visits.*Food.*Water.*Other.*Cat passed/);
     assert.doesNotMatch(html,/Private|Only you|journal:|Other events|All events|lock-keyhole|diary-note/);
   }
 });
@@ -73,7 +94,7 @@ test('logo reloads the page and restores navigation only after checking access',
   }});
   const member=diary('member',{...history});
   await member.boot();
-  assert.match(member.app.innerHTML,/<h1>Diary<\/h1>.*All visits.*Cat passed/);
+  assert.match(member.app.innerHTML,/aria-label="Diary".*All visits.*Cat passed/);
   assert.doesNotMatch(member.app.innerHTML,/Other events|Only you|Human/);
   const owner=diary('owner',history);
   await owner.boot();
@@ -92,21 +113,75 @@ test('an empty filter does not claim the entire diary is empty',async()=>{
   }
 });
 
-test('overview names interrupted meals and preserves warnings while usage stays in the dialog',async()=>{
+test('routine meal watch modes have no Overview card or duplicate deadline shortcut',async()=>{
+  for(const role of ['owner','member']) {
+    const {click,data}=diary(role);
+    for(const mode of ['auto','off','once']) {
+      data.monitoring=mode;
+      if(role==='owner') data.analysis={mode,ready:true,used:120000,attempts:1};
+      else data.selectedCamera=null;
+      const html=await click('tab:overview');
+      assert.match(html,/date-control.*Meals observed.*Meal windows.*Breakfast.*<h2>Visits /);
+      assert.doesNotMatch(html,/class="notice|data-action="analysis"|Meal watch|data-action="connection"|Deadlines|Shared diary/);
+    }
+  }
+});
+
+test('monitoring and spending warnings follow the date and precede the meals summary',async()=>{
   const {click,data}=diary('owner');
   data.meals[0].gap=true;
   data.analysis={used:51000000,attempts:3,mode:'off',tested:true,ready:true,warning:true};
   const overview=await click('tab:overview');
-  assert.match(overview,/Monitoring interrupted for breakfast.*\$50 spending warning.*<h2>Visits /);
+  assert.match(overview,/<\/header><main[^>]*><div class="date-control".*data-action="analysis".*Monitoring interrupted for breakfast.*\$50 spending warning.*Meals observed/);
+  assert.equal(overview.match(/class="notice/g).length,1);
   assert.doesNotMatch(overview,/\$51|31-day estimate/);
-  assert.match(await click('analysis'),/\$51\.00.*3 \/ 15.*OpenAI.*mode:once.*mode:auto.*Limits and privacy/);
+  assert.match(await click('analysis'),/Meal watch off.*\$51\.00.*3 \/ 15.*Tuanz Cam.*OpenAI.*mode:once.*Check one new recording.*mode:auto.*Turn on automatic meal watch.*Limits and privacy/);
+  data.meals[0].gap=false;
+  assert.match(await click('tab:overview'),/date-control.*\$50 spending warning.*Meals observed/);
+  data.analysis.warning=false;
   data.analysis.blocked='daily';
+  assert.match(await click('tab:overview'),/date-control.*Daily limit reached.*Meals observed/);
   assert.doesNotMatch(await click('analysis'),/mode:once|mode:auto/);
+  data.analysis.blocked='budget';
+  assert.match(await click('tab:overview'),/date-control.*Spending limit reached.*Meals observed/);
   data.analysis.blocked=null;
+  data.analysis.reason='privacy';
+  assert.match(await click('tab:overview'),/date-control.*Meal watch paused for review.*Meals observed/);
+  data.analysis.reason=null;
   data.analysis.mode=data.monitoring='once';
-  assert.match(await click('analysis'),/Waiting for next recording.*Pause analysis/);
+  assert.match(await click('analysis'),/Waiting for next recording.*Pause meal watch/);
   data.analysis.busy=true;
-  assert.match(await click('analysis'),/Analyzing one recording.*Pause analysis/);
+  assert.match(await click('analysis'),/Checking one recording.*Pause meal watch/);
+});
+
+test('members see coverage and missed-meal warnings without the owner’s controls or spending information',async()=>{
+  const {click,data}=diary('member');
+  data.selectedCamera=null;
+  data.analysis={warning:true,reason:'credentials',blocked:'daily'};
+  const meal=data.meals[0];
+  Object.assign(meal,{alert:true,gap:true});
+  const html=await click('tab:overview');
+  assert.match(html,/date-control.*data-action="meal:breakfast".*Monitoring interrupted for breakfast.*Meals observed/);
+  assert.doesNotMatch(html,/data-action="analysis"|camera|spending|limit reached|paused|Missed/i);
+  meal.gap=false;
+  assert.match(await click('tab:overview'),/date-control.*Missed breakfast.*Meals observed/);
+  meal.pending=true;
+  assert.doesNotMatch(await click('tab:overview'),/notice|Missed/);
+  meal.pending=false;
+  meal.ate=true;
+  assert.doesNotMatch(await click('tab:overview'),/notice|Missed/);
+});
+
+test('an owner warning opens the relevant meal, camera or watch controls',async()=>{
+  const {click,data}=diary('owner');
+  data.analysis={mode:'auto',ready:true};
+  data.meals[0].gap=true;
+  assert.match(await click('tab:overview'),/date-control.*data-action="meal:breakfast".*Monitoring interrupted.*Meals observed/);
+  data.meals[0].gap=false;
+  data.selectedCamera=null;
+  assert.match(await click('tab:overview'),/date-control.*data-action="camera".*No feeding camera selected.*Meals observed/);
+  data.analysis.reason='cleanup';
+  assert.match(await click('tab:overview'),/date-control.*data-action="analysis".*Meal watch paused for review.*Meals observed/);
 });
 
 test('meal details use the qualifying visit and keep one interruption message',async()=>{
@@ -195,17 +270,100 @@ test('owners see real Ring connection steps and never see recording checks from 
   }
 });
 
-test('home screen instructions appear in a browser and disappear in installed iOS and standalone PWAs',async()=>{
-  const {click,navigator,window}=diary('owner');
-  assert.match(await click('tab:settings'),/Add to Home Screen/);
-  navigator.standalone=true;
-  assert.doesNotMatch(await click('tab:settings'),/Add to Home Screen/);
-  assert.doesNotMatch(await click('install'),/Add to Home Screen/);
-  navigator.standalone=false;
-  window.matchMedia=query=>({matches:query==='(display-mode: standalone)'});
-  assert.doesNotMatch(await click('tab:settings'),/Add to Home Screen/);
-  window.matchMedia=()=>({matches:false});
-  assert.match(await click('tab:settings'),/Add to Home Screen/);
+test('Settings lists the relevant controls, with privacy still reachable from the account icon',async()=>{
+  for(const role of ['owner','member']) {
+    const {click,navigator,data,api}=diary(role);
+    data.analysis={mode:'auto',used:0,attempts:0,ready:true};
+    data.monitoring='auto';
+    for(const standalone of [false,true]) {
+      navigator.standalone=standalone;
+      const html=await click('tab:settings');
+      const body=html.slice(html.indexOf('<main'));
+      const rows=[...body.matchAll(/<b>([^<]+)<\/b>/g)].map(m=>m[1]);
+      assert.deepEqual(rows,role==='owner'
+        ? ['Schedule','Feeding camera','Meal watch on','Meal deadlines','Household','Sign out']
+        : ['Schedule','Meal deadlines','Sign out']);
+      assert.doesNotMatch(body,/Home Screen|data-action="install"|data-action="account"|Account and privacy|Profile|Meal diary|class="avatar"/);
+      assert.match(html,/data-action="account".*aria-label="Account"/);
+    }
+    assert.match(await click('account'),/Account &amp; privacy.*Sign out/);
+    if(role==='owner') {
+      api.household=async()=>({member:null});
+      const household=await click('household');
+      assert.match(household,/read cat visits and edit meal times.*Other events stay private/);
+      assert.doesNotMatch(household,/Tuanz/);
+    }
+  }
+});
+
+test('Schedule preserves the existing name and the owner and member permission split',async()=>{
+  for(const role of ['owner','member']) {
+    const {click,data,api,form,submit}=diary(role);
+    data.name='Saved profile';
+    const html=await click('preferences');
+    assert.match(html,/>Schedule<\/h2>.*Breakfast.*Lunch.*Monitoring period.*Grace period.*Save changes/);
+    assert.doesNotMatch(html,/Saved profile|Cat’s name|name="name"|Profile/);
+    if(role==='owner') assert.match(html,/Home time zone/);
+    else assert.doesNotMatch(html,/Home time zone|name="timeZone"/);
+    let saved;
+    api.settings=async(day,revision,command)=>{saved=structuredClone(command);return data};
+    Object.assign(form.fields,{name:'Unwanted edit',timeZone:'UTC',lunch:'14:15',monitoring:'90',grace:'45'});
+    submit();
+    const schedule={breakfast:480,lunch:855,monitoring:90,grace:45};
+    if(role==='member') assert.deepEqual(saved,{action:'schedule',schedule});
+    else {
+      assert.deepEqual(saved,{action:'preferences',name:data.name,timeZone:'UTC',schedule});
+      const d={...blank(),name:data.name};
+      change(d,saved);
+      assert.equal(d.name,data.name);
+      assert.deepEqual(d.schedule,schedule);
+    }
+  }
+});
+
+test('Schedule renders separate time controls and previews each meal with independent monitoring and grace',async()=>{
+  for(const role of ['owner','member']) {
+    const {data,form,click,preview}=diary(role);
+    Object.assign(data.schedule,{breakfast:360,monitoring:300,grace:60});
+    Object.assign(form.fields,{breakfast:'06:00',monitoring:'300',grace:'60'});
+    const html=await click('preferences');
+    const times=html.match(/<div class="meal-times">(.*?)<\/div>/)[1];
+    assert.deepEqual([...times.matchAll(/<label><span>(.*?)<\/span><input name="(\w+)" type="time" value="(.*?)"[^>]*><\/label>/g)]
+      .map(m=>m.slice(1)),[['Breakfast','breakfast','06:00'],['Lunch','lunch','13:00']]);
+    assert.match(preview.innerHTML,/Breakfast.*6–11 AM.*7:00 AM.*Lunch.*1–6 PM.*2:00 PM/);
+    form.fields.lunch='10:59';
+    form.input();
+    assert.equal(preview.innerHTML,'');
+    form.fields.lunch='11:00';
+    form.input();
+    assert.match(preview.innerHTML,/Lunch.*11 AM–4 PM/);
+    form.fields.breakfast='';
+    form.input();
+    assert.equal(preview.innerHTML,'');
+  }
+});
+
+test('an additional UI meal definition extends the form, overlap checks, preview and submitted times',async()=>{
+  const {data,form,click,preview,api,submit,mealFields}=diary('owner');
+  // Exercise a future third row in the isolated renderer only.
+  mealFields.push({id:'evening',label:'Evening'});
+  data.schedule.evening=1080;
+  form.fields.evening='18:00';
+  const html=await click('preferences');
+  assert.match(html,/Breakfast.*Lunch.*Evening.*name="evening" type="time" value="18:00"/);
+  assert.match(preview.innerHTML,/Evening.*6–7 PM.*6:30 PM/);
+  for(const time of ['13:59','23:01']) {
+    form.fields.evening=time;
+    form.input();
+    assert.equal(preview.innerHTML,'');
+  }
+  form.fields.evening='18:15';
+  form.input();
+  assert.match(preview.innerHTML,/Evening.*6:15–7:15 PM.*6:45 PM/);
+  let saved;
+  api.settings=async(day,revision,command)=>{saved=structuredClone(command);return data};
+  submit();
+  assert.deepEqual(saved.schedule,{...data.schedule,evening:1095});
 });
 
 test('one push availability note in Settings, with deadlines and interruption status still visible',async()=>{
@@ -216,11 +374,11 @@ test('one push availability note in Settings, with deadlines and interruption st
     assert.equal(settings.match(/push/ig).length,1);
     const deadlines=await click('connection');
     assert.match(deadlines,/Breakfast.*Due <time>8:30 AM.*Missed/);
-    assert.doesNotMatch(deadlines,/push|alert at/i);
+    assert.doesNotMatch(deadlines,/push|alert at|Edit schedule|data-action="preferences"/i);
     data.meals[0].pending=true;
     const overview=await click('tab:overview');
-    assert.match(overview,/recording is waiting for analysis/);
-    assert.doesNotMatch(overview,/push|Ring connection test|<small><\/small>/i);
+    assert.doesNotMatch(overview,/notice|Missed|push|Ring connection test|<small><\/small>/i);
+    assert.match(await click('meal:breakfast'),/recording is still being checked/);
   }
 });
 
@@ -251,12 +409,18 @@ test('last result labels only a validated event type, handles previous records a
 });
 
 test('the shipped icon sheet contains exactly the illustrations used by the PWA',async()=>{
-  const {click,data}=diary('owner');
+  const {click,data,api,boot,app}=diary('owner');
   data.ringTest={linked:true};
+  data.analysis={mode:'off',used:0,attempts:0};
   const pages=[];
   for(const action of ['tab:overview','tab:diary','journal:events','tab:settings','camera']) pages.push(await click(action));
   data.meals[0].ate=true;
   pages.push(await click('tab:overview'));
+  data.meals[0].gap=true;
+  pages.push(await click('tab:overview'));
+  api.session=async()=>({signedIn:false,demo:true});
+  await boot();
+  pages.push(app.innerHTML);
   const used=new Set(Array.from(pages.join('').matchAll(/icons\.svg#([\w-]+)/g),m=>m[1]));
   const svg=readFileSync(new URL('../../web/assets/icons.svg',import.meta.url),'utf8');
   const symbols=Array.from(svg.matchAll(/<symbol id="([\w-]+)"/g),m=>m[1]);

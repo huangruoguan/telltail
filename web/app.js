@@ -23,6 +23,8 @@ const visitGroup = activity => activity.startsWith('EATING_') ? 'food' : activit
 const meals = {
   breakfast:['Breakfast','sunrise'], lunch:['Lunch','sun']
 };
+// The form, its preview and the saved times follow the same meal order.
+const mealFields = Object.entries(meals).map(([id,[label]])=>({id,label}));
 const tabs = {overview:['Overview','house'],diary:['Diary','book-open'],settings:['Settings','settings']};
 const showVerdict = m => m.ate || (m.started && m.monitored && !m.gap && !m.pending);
 function verdict(m) {
@@ -116,25 +118,26 @@ function mealRow(m) {
 }
 function mealNotices() {
   const gaps=state.meals.filter(m=>m.gap);
-  const interruption=gaps.length?'Monitoring interrupted for '+gaps.map(m=>meals[m.id][0].toLowerCase()).join(' and ')+'.':'';
-  if(state.monitoring) {
-    const a=state.access==='owner' && state.analysis;
-    const note=interruption || (state.meals.some(m=>m.pending)?'A recording is waiting for analysis.':'');
-    const body=icon('notebook-pen',22)+'<span><b>'+analysisLabel()+'</b>'+
-      (note?'<small>'+note+'</small>':'')+
-      (a?.warning?'<small>$50 spending warning</small>':'')+'</span>';
-    const style=a?.warning || a?.reason || a?.blocked || interruption?'notice gap':'notice';
-    return a?button('analysis',body+icon('chevron-right',17),style):'<div class="'+style+'">'+body+'</div>';
+  const a=state.access==='owner' && state.analysis;
+  const warnings=[];
+  if(gaps.length) warnings.push('Monitoring interrupted for '+gaps.map(m=>meals[m.id][0].toLowerCase()).join(' and ')+'.');
+  if(a?.reason) warnings.push('Meal watch paused for review');
+  if(a?.blocked) warnings.push(a.blocked==='daily'?'Daily limit reached':'Spending limit reached');
+  if(a?.warning && a.blocked!=='budget') warnings.push('$50 spending warning');
+  // The server deliberately omits the camera selection for members.
+  const missingCamera=state.access!=='member' && !state.selectedCamera;
+  if(missingCamera && !a?.reason) warnings.push('No feeding camera selected');
+  let warning='';
+  if(warnings.length) {
+    const body=icon(gaps.length?'cloud-off':'circle-alert',22)+'<span><b>'+warnings[0]+'</b>'+
+      warnings.slice(1).map(message=>'<small>'+message+'</small>').join('')+'</span>';
+    let action;
+    if(a?.reason || a?.blocked || a?.warning) action='analysis';
+    else if(missingCamera) action='camera';
+    else if(gaps.length===1) action='meal:'+gaps[0].id;
+    warning=action?button(action,body+icon('chevron-right',17),'notice gap'):'<div class="notice gap">'+body+'</div>';
   }
-  if(state.access==='member') return '<div class="notice">'+icon('notebook-pen',22)+
-    '<span><b>Shared diary</b><small>You can edit meal times in Settings.</small></span></div>';
-  if(state.ringTest) return button('camera',icon('video',22)+
-    '<span><b>Feeding camera</b><small>'+safe(ringStatus())+'</small></span>'+icon('chevron-right',17),'notice');
-  const warning=interruption?'<div class="notice gap">'+icon('cloud-off',22)+
-    '<span><b>'+interruption+'</b><small>The diary may have missed a visit.</small></span></div>':'';
-  if(!state.selectedCamera) return '<div class="notice gap">'+icon('cloud-off',22)+
-    '<span><b>Monitoring off</b><small>No feeding camera is connected.</small></span></div>';
-  const alerts=state.meals.filter(m=>m.alert && !m.gap && !m.pending);
+  const alerts=state.meals.filter(m=>m.alert && !m.ate && !m.gap && !m.pending);
   return warning+alerts.map(m=>button('meal:'+m.id,icon('bell',21)+'<span><b>Missed '+meals[m.id][0].toLowerCase()+
     '</b><small>No eating detected at the PETKIT tray by '+clock(m.deadline)+'.'+
     (Date.parse(m.monitoringEnds)<Date.parse(m.deadline)?' Monitoring ended at '+clock(m.monitoringEnds)+'.':
@@ -145,13 +148,12 @@ function overview() {
   const visits = state.visits.filter(v=>dateOf(v.start)===state.day);
   const count = state.meals.filter(m=>m.ate).length;
   const segments = state.meals.map(m=>'<i class="'+(m.ate?'filled':'')+'"></i>').join('');
-  return '<div class="headline"><h1>'+safe(state.name)+'’s day</h1><div class="actions">'+datePicker()+'</div></div>'+
+  return datePicker()+mealNotices()+
     '<div class="summary"><section class="banner">'+art+'<div class="score"><h2>Meals observed</h2>'+
     '<div class="score-number"><strong>'+count+'</strong> of '+state.meals.length+'</div><div class="segments">'+segments+'</div>'+
     '<div class="food-source">'+icon('wheat',19)+'PETKIT · Dry food</div></div></section>'+
-    '<section class="panel schedule"><div class="panel-heading"><h2>Meal windows</h2>'+
-    button('connection',icon('clock-3',17)+'Deadlines','text-btn')+'</div>'+
-    state.meals.map(mealRow).join('')+'</section></div>'+mealNotices()+
+    '<section class="panel schedule"><h2>Meal windows</h2>'+
+    state.meals.map(mealRow).join('')+'</section></div>'+
     '<section><div class="section-heading"><h2>Visits <span class="count">'+visits.length+'</span></h2>'+
     button('tab:diary','View diary '+icon('arrow-right',17),'text-btn')+'</div>'+list(visits)+'</section>';
 }
@@ -171,7 +173,7 @@ function eventList() {
   const events=state.otherEvents.filter(e=>filter==='all'||filter===e.type)
     .sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
   if(!events.length) return '<div class="panel empty">'+icon('event-other',42)+
-    (filter==='all'?'<b>No other events recorded</b><p>Events appear here after analysis during meal windows.</p>':
+    (filter==='all'?'<b>No other events recorded</b><p>Events appear here after meal watch checks a recording.</p>':
       '<b>No matching events</b><p>Try another filter or day.</p>')+'</div>';
   return '<div class="panel list">'+events.map(e=>
     '<article class="visit-row event-row">'+icon('event-'+e.type.toLowerCase(),44)+
@@ -187,7 +189,7 @@ function journal() {
     button('journal:visits','Cat visits',events?'':'selected','aria-pressed="'+!events+'"')+
     button('journal:events',icon('lock-keyhole',15)+'Other events',events?'selected':'','aria-pressed="'+events+'"')+
     '</div>':'';
-  const header='<div class="headline"><h1>Diary</h1>'+(state.monitoring?datePicker():'')+'</div>'+selector+
+  const header=(state.monitoring?datePicker():'')+selector+
     '<div class="filters" role="group" aria-label="'+(events?'Event':'Visit')+' filters">'+Object.entries(options).map(([key,name])=>button('filter:'+key,name,
       key===filter?'selected':'','aria-pressed="'+(filter===key)+'"')).join('')+'</div>';
   if(events) return header+eventList();
@@ -237,7 +239,7 @@ function linkReview(link) {
     button('cancelRing','Dismiss','secondary wide'));
   modal('Connect Ring?','<p>Connect the Ring account <b>'+safe(link.ringEmail)+'</b> to the Telltail diary for <b>'+
     safe(link.googleEmail)+'</b>?</p><p>Only continue if you started this request.</p>'+
-    '<p>Choose a feeding camera after connecting. Telltail will track its motion during meal windows. Sending video and audio to OpenAI requires a separate step in Meal analysis.</p>'+
+    '<p>Choose a feeding camera after connecting. Telltail will track its motion during meal windows. Sending video and audio to OpenAI requires a separate step in Meal watch.</p>'+
     button('confirmRing:'+link.challenge,'Connect Ring','primary wide')+button('cancelRing','Cancel','secondary wide'));
 }
 async function ringAction(action,challenge) {
@@ -275,10 +277,11 @@ function cameraPicker() {
 }
 const usd=amount=>'$'+(amount/1e6).toFixed(2);
 function analysisLabel() {
-  if(state.analysis?.reason) return 'Analysis paused for review';
-  if(state.analysis?.blocked) return 'Analysis limit reached';
-  if(state.monitoring==='once') return state.analysis?.busy?'Analyzing one recording':'Waiting for next recording';
-  return state.monitoring==='auto'?'Meal analysis on':'Meal analysis off';
+  const a=state.access==='owner' && state.analysis;
+  if(a?.reason) return 'Meal watch paused for review';
+  if(a?.blocked) return 'Meal watch limit reached';
+  if(state.monitoring==='once') return a?.busy?'Checking one recording':'Waiting for next recording';
+  return state.monitoring==='auto'?'Meal watch on':'Meal watch off';
 }
 function analysisPanel() {
   const a=state.analysis;
@@ -291,7 +294,7 @@ function analysisPanel() {
     uncertain:'A request may have been charged. The $1 hold remains in the estimate. Check API usage.',
     cleanup:'Temporary file deletion is unconfirmed. Check OpenAI files and usage.',
     overspend:'The last request cost more than its $1 reservation. Review pricing and usage.',
-    interrupted:'Analysis was interrupted. Review Ring and API usage before trying again.'
+    interrupted:'Meal watch was interrupted. Review Ring and API usage before trying again.'
   };
   const last=a.last;
   const event=Object.hasOwn(eventLabels,last?.eventType)?eventLabels[last.eventType]:null;
@@ -299,18 +302,18 @@ function analysisPanel() {
   const attention=reasons[a.reason] || (a.blocked==='daily'?'The daily limit resets at midnight Pacific.':
     a.blocked?'There is less than $1 of budget left for another request.':'');
   const actions=!a.ready?'<p>Select Tuanz Cam in Feeding camera first.</p>':active || a.blocked || a.busy?'':
-    button('mode:once','Analyze one new recording','primary wide')+
-    (a.tested && !a.reason?button('mode:auto','Enable automatic analysis','secondary wide'):'');
-  modal('Meal analysis','<div class="analysis-summary"><b>'+analysisLabel()+'</b>'+
+    button('mode:once','Check one new recording','primary wide')+
+    (a.tested && !a.reason?button('mode:auto','Turn on automatic meal watch','secondary wide'):'');
+  modal('Meal watch','<div class="analysis-summary"><b>'+analysisLabel()+'</b>'+
     '<div class="usage"><span>31-day estimate<strong>'+usd(a.used)+' / $80</strong></span>'+
     '<span>Attempts today<strong>'+safe(a.attempts)+' / 15</strong></span></div></div>'+
     (a.warning?'<p role="alert">$50 spending warning</p>':'')+
     (attention?'<p role="alert">'+attention+'</p>':'')+
-    (active?button('mode:off','Pause analysis','primary wide'):'')+
+    (active?button('mode:off','Pause meal watch','primary wide'):'')+
     (a.busy?'<p>A recording is in progress. Pausing stops new requests. A request already sent may still be charged.</p>':'')+
     '<div class="analysis-info">'+(a.ready?'<b>Tuanz Cam</b> · ':'')+state.meals.map(windowLabel).join(' and ')+
     '<small>'+safe(state.timeZone)+'</small>'+
-    '<p>Each analysis sends up to 150 seconds of video and audio to OpenAI. Audio can include conversations. Telltail requests deletion and keeps a text diary.</p>'+
+    '<p>Each check sends up to 150 seconds of video and audio to OpenAI. Audio can include conversations. Telltail requests deletion and keeps a text diary.</p>'+
     '<p>The $80 cutoff is an estimate. Actual charges may differ.</p></div>'+
     actions+
     (last?'<small class="last-result">Last result · '+pretty(dateOf(last.at),'short')+' at '+clock(last.at)+
@@ -360,26 +363,19 @@ async function checkBuild() {
   } catch { /* An offline resume can continue using the current shell. */ }
   finally { checkingBuild=false; }
 }
-function installed() {
-  return navigator.standalone===true || window.matchMedia?.('(display-mode: standalone)').matches;
-}
 function settings() {
-  const member=state.access==='member';
-  return '<div class="headline"><h1>Settings</h1></div><div class="settings"><section class="panel"><div class="pet">'+photo+
-    '<div><h2>'+safe(state.name)+'</h2><small>'+(member?'Shared meal diary':'Meal diary')+'</small></div></div>'+
-    setting('preferences','sliders-horizontal',member?'Meal schedule':'Profile and schedule',
+  return '<div class="settings"><section class="panel">'+
+    setting('preferences','sliders-horizontal','Schedule',
       'Monitor\u00a0'+shortPeriod(state.schedule.monitoring)+' · Grace\u00a0'+shortPeriod(state.schedule.grace))+
     cameraSetting()+
     (state.access==='owner' && state.analysis?setting('analysis','notebook-pen',analysisLabel(),state.analysis.warning?'$50 spending warning':'Usage and limits'):'')+
     setting('connection','bell','Meal deadlines','In-app only · No push notifications')+'</section><section class="panel">'+
     (state.access==='owner'?setting('household','user-round','Household','Share this diary with one person'):'')+
-    setting('account','shield-check','Account and privacy',state.demo?'Temporary preview':'Signed in with Google')+
-    (installed()?'':setting('install','square-plus','Add to Home Screen',localOnly?'Preview on this computer only':'Quick access on your iPhone'))+
     setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section></div>'+
     (localOnly?'':'<p class="build-info" id="build-info"></p>');
 }
 function draw(interactive=true) {
-  app.innerHTML=top()+'<main class="content">'+({overview,diary:journal,settings}[section]())+'</main>';
+  app.innerHTML=top()+'<main class="content" aria-label="'+tabs[section][0]+'">'+({overview,diary:journal,settings}[section]())+'</main>';
   if(section==='settings') showBuild();
   if (interactive) lockLater();
 }
@@ -400,7 +396,7 @@ async function household(command) {
   try {
     const {member}=await api.household(command);
     if(id!==turn || (command && !sheet.open)) return;
-    const details='<p>One other person can read '+safe(state.name)+'’s cat visits and edit meal times, monitoring and grace periods. Other events stay private. Only you can manage Ring and sharing.</p>';
+    const details='<p>One other person can read cat visits and edit meal times, monitoring and grace periods. Other events stay private. Only you can manage Ring and sharing.</p>';
     const prompt=member?
       '<p class="shared-address">Shared with <b>'+safe(member.email)+'</b></p>'+
       button('stopSharing:'+member.id,'Stop sharing','secondary wide'):
@@ -423,39 +419,43 @@ const periodField=(name,title,hint,value)=>'<label class="period"><span>'+title+
   '<input type="number" name="'+name+'" aria-label="'+title+'" aria-describedby="'+name+'Hint" '+
   'min="1" max="1440" step="1" inputmode="numeric" required value="'+safe(value)+'"><span>min</span></span></label>';
 
+function scheduleFrom(data) {
+  const times=Object.fromEntries(mealFields.map(({id})=>[id,minutes(data[id]??'')]));
+  return {...times,monitoring:Number(data.monitoring),grace:Number(data.grace)};
+}
 function schedulePreview(form) {
   const p=form.querySelector('.schedule-preview');
-  const data=Object.fromEntries(new FormData(form));
-  const monitor=Number(data.monitoring), grace=Number(data.grace);
-  const times=[minutes(data.breakfast),minutes(data.lunch)];
-  if(![monitor,grace].every(n=>Number.isInteger(n) && n>0) || !times.every(Number.isFinite) ||
-      times[0]+monitor>times[1] || times[1]+Math.max(monitor,grace)>1440) {
+  const schedule=scheduleFrom(Object.fromEntries(new FormData(form)));
+  const {monitoring:monitor,grace}=schedule;
+  const times=mealFields.map(({id,label})=>({label,start:schedule[id]}));
+  if(![monitor,grace].every(n=>Number.isInteger(n) && n>0) ||
+      times.some(({start},i)=>!Number.isInteger(start) || start+monitor>(times[i+1]?.start??1440) || start+grace>1440)) {
     p.replaceChildren();
     return;
   }
   const wallClock=n=>new Date(n*60000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:'UTC'});
-  const rows=times.map((start,i)=>'<tr><th scope="row">'+(i?'Lunch':'Breakfast')+'</th>'+
+  const rows=times.map(({start,label})=>'<tr><th scope="row">'+label+'</th>'+
     '<td>'+rangeLabel(wallClock(start),wallClock(start+monitor))+'</td><td>'+wallClock(start+grace)+'</td></tr>');
   p.innerHTML='<table aria-label="Daily schedule preview"><thead><tr><th>Meal</th><th>Monitoring</th><th>Deadline</th></tr></thead>'+
     '<tbody>'+rows.join('')+'</tbody></table>'+
     (monitor===grace?'':'<small>'+(monitor>grace?
       'Monitoring continues after the deadline. A later visit can still count toward the meal.':
-      'Monitoring ends before the deadline. No extra video is analyzed while waiting.')+'</small>');
+      'Monitoring ends before the deadline. No extra video is checked while waiting.')+'</small>');
 }
 function preferences() {
   const s=state.schedule;
   const member=state.access==='member';
   const zones=[...new Set([state.timeZone,Intl.DateTimeFormat().resolvedOptions().timeZone,'UTC',...Intl.supportedValuesOf('timeZone')])];
-  modal(member?'Meal schedule':'Profile & schedule','<form data-form="preferences">'+
-    (member?'<p>Changes apply to both of you. Times use '+safe(state.timeZone)+'.</p>':
-      input('Cat’s name','name','text',state.name,'maxlength="36"')+
+  modal('Schedule','<form data-form="preferences">'+
+    (member?'<p>Times use '+safe(state.timeZone)+'.</p>':
       '<label>Home time zone<select name="timeZone">'+zones.map(z=>'<option>'+safe(z)+'</option>').join('')+'</select></label>')+
-    '<div class="pair">'+input('Breakfast','breakfast','time',inputTime(s.breakfast))+input('Lunch','lunch','time',inputTime(s.lunch))+'</div>'+
+    '<div class="meal-times">'+mealFields.map(({id,label})=>
+      input('<span>'+label+'</span>',id,'time',inputTime(s[id]))).join('')+'</div>'+
     '<div class="periods">'+
     periodField('monitoring','Monitoring period','How long to watch for motion after dispensing.',s.monitoring)+
     periodField('grace','Grace period','How long to wait after dispensing before flagging a missed meal.',s.grace)+'</div>'+
     '<div class="schedule-preview" aria-live="polite"></div>'+
-    '<small class="schedule-note">'+(state.access?'The whole household uses these windows. Longer monitoring can increase GPT costs when analysis is on.':
+    '<small class="schedule-note">'+(state.access?'This schedule applies to everyone. Longer monitoring can increase GPT costs.':
       'Longer monitoring can increase GPT costs. Changing the schedule recalculates past meals.')+'</small>'+
     submit('Save changes')+'</form>');
   const form=sheet.querySelector('form');
@@ -470,7 +470,7 @@ function mealDetail(id) {
     m.ate?(m.basis==='headDown'?'She met the head-down eating threshold at the PETKIT tray.':'She ate at the PETKIT tray.'):
     !m.started?'This meal window hasn’t started yet.':
     !m.monitored?'Monitoring was off when this meal window started.':
-    m.pending?'Monitoring is still in progress.':
+    m.pending?'A recording is still being checked.':
     'No eating detected during this window.';
   modal(meals[id][0],'<div class="meal-detail"><strong>'+activityLabels[m.food]+'</strong>'+verdict(m)+'</div>'+
     '<p>'+pretty(state.day,'short')+' · Monitoring '+windowLabel(m)+'<br>Missed-meal check at '+clock(m.deadline)+'</p>'+
@@ -489,8 +489,7 @@ function alertDetails() {
     (rule?' It also counts '+rule.seconds+' seconds with her head down in that bowl within '+rule.windowSeconds+
       ' seconds of one visit. She can look up between dips. Pauses and drinking don’t count.':'')+'</p>'+
     '<p>If no eating is detected, the status reads “Not yet” before the deadline and “Missed” afterward. The camera can miss a meal.</p>'+
-    (state.access?'<p>'+analysisLabel()+'.</p>':'')+
-    button('preferences','Edit schedule','secondary wide'));
+    (state.access?'<p>'+analysisLabel()+'.</p>':''));
 }
 function failure(e) {
   if (e.status===401 || e.status===409) {
@@ -622,9 +621,6 @@ async function act(action) {
     case 'stopSharing':return reviewSharing({id:arg,email:sheet.querySelector('.shared-address b').textContent});
     case 'preferences': return preferences();
     case 'meal': return mealDetail(arg);
-    case 'install':if(installed()) return;
-      return modal('Add to Home Screen',(localOnly?'<p>This address only works on the computer running Telltail. Your iPhone will need an HTTPS address it can reach.</p>':'')+
-      '<p>Open Telltail in Safari on your iPhone. Tap Share, then Add to Home Screen and confirm.</p><p>Opening your diary requires a connection.</p>');
     case 'camera':return cameraPicker();
     case 'connection':return alertDetails();
     case 'account':return modal('Account & privacy',state.demo?
@@ -661,9 +657,9 @@ sheet.addEventListener('submit',e=>{
     case 'camera':command={action,device:data.device||null};break;
     case 'calendar':read(data.day).catch(failure);return;
     case 'preferences': {
-      const schedule={breakfast:minutes(data.breakfast),lunch:minutes(data.lunch),
-        monitoring:Number(data.monitoring),grace:Number(data.grace)};
-      command=state.access==='member'?{action:'schedule',schedule}:{action,name:data.name,timeZone:data.timeZone,schedule};
+      const schedule=scheduleFrom(data);
+      // The existing owner preferences API still requires the stored name.
+      command=state.access==='member'?{action:'schedule',schedule}:{action,name:state.name,timeZone:data.timeZone,schedule};
       break;
     }
   }
