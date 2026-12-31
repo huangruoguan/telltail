@@ -17,6 +17,14 @@ The worker requests one five-minute AWS identity token per authorized attempt. I
 2. Confirm the selected camera is uniquely named **Tuanz Cam**. Review the saved breakfast, lunch, time zone, monitoring and grace settings first. Previously extended test windows can increase spend. In **Settings → Meal analysis**, the owner can choose **Analyze one new recording**. This authorizes video and sound, including possible conversations. Wait for new eligible motion, then review the result, ledger, OpenAI usage and temporary-file cleanup. **Enable automatic analysis** requires a successful complete test on the same camera and a separate owner action. A household member can read the diary and edit meal times but cannot arm, pause, inspect spending or manage Ring.
 3. To stop, choose **Pause analysis**. Pending approvals are invalidated. A request already sent may complete and cost money. Wait for settlement before reverting code or changing the trigger. Preserve the ledger and original encryption key. Never redrive failures to retry a paid analysis. An uncertain outcome requires checking provider usage and files before authorizing a fresh test.
 
+## Private events in the diary
+
+The owner sees **Cat visits** and **Other events**. Household members keep the original visit diary. The server excludes the private list from member responses, including schedule edits, and uses cat activity labels to describe visits in mixed scenes for members.
+
+Each eligible recording uses the same single analysis request. Cat visits go through the existing meal checks. When there is other activity, GPT provides one short description classified by its main subject (**Human**, **Object** or **Other**). A recording with no visible activity belongs under **Other**. A cat-only recording adds no private entry. The prompt prohibits identifying people or transcribing speech. The new text may increase token usage.
+
+Private descriptions, motion times and coverage flags share the encrypted daily diary item. They do not contribute to meal verdicts. Earlier days without this field open with an empty event list. There is no backfill or replay. Only successfully processed recordings can produce entries, so this view is not a complete Ring event history.
+
 ## Automated infrastructure and IAM
 
 | Logical ID | Expected change | Scope |

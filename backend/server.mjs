@@ -206,7 +206,10 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       const view = snapshot(display,revision+(post?1:0),query.get('day'),now,demo);
       if(analysisView) {
         view.monitoring=analysisView.monitoring;
-        if(!member) view.analysis=analysisView.analysis;
+        if(user==='owner') {
+          view.analysis=analysisView.analysis;
+          view.otherEvents=analysisView.otherEvents;
+        }
       }
       if(ring) {
         view.access=user;

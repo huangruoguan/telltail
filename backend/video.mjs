@@ -1,5 +1,5 @@
 import {withRingClip,maxSize} from './ring-clip.mjs';
-import {format,instructions} from './analysis.mjs';
+import {format,instructions,eventFormat,eventInstructions,otherEvent} from './analysis.mjs';
 import {requireThat,RequestError} from './auth.mjs';
 
 const api='https://api.openai.com/v1';
@@ -33,11 +33,13 @@ async function erase(request,auth,id) {
   throw new RequestError(502,'Temporary upload cleanup could not be verified.');
 }
 
-async function inspect(request,auth,id,includeAudio,guard) {
+async function inspect(request,auth,id,includeAudio,guard,includeEvents) {
   const body={model:'gpt-6.3-astra',store:false,tools:[{type:'video_read',execution:'server'}],
-    instructions,text:{format},input:[{role:'user',content:[
+    instructions:includeEvents?eventInstructions:instructions,
+    text:{format:includeEvents?eventFormat:format},input:[{role:'user',content:[
       {type:'input_video_reference',execution:'server',file_id:id},
-      {type:'input_text',text:'Return the cat diary observations for this entire video. '+(includeAudio?
+      {type:'input_text',text:(includeEvents?'Return cat visits and otherEvent for the entire video. ':
+        'Return the cat diary observations for this entire video. ')+(includeAudio?
         'Request frames and audio together with video_read. If audio is unavailable use frames alone.':
         'This recording is silent. Read only frames and report no sound cues.')}
     ]}]};
@@ -85,7 +87,8 @@ async function inspect(request,auth,id,includeAudio,guard) {
   // Only numeric usage data may leave the adapter alongside the observations.
   const usage=response.usage;
   const count=n=>Number.isSafeInteger(n)&&n>=0?n:null;
-  return {output:{visits:parsed.visits,inspected,audioRanges},metrics:{
+  return {output:{visits:parsed.visits,inspected,audioRanges,
+    ...(includeEvents?{otherEvent:otherEvent(parsed.otherEvent,parsed.visits.length>0)}:{})},metrics:{
     input:count(usage?.input_tokens),output:count(usage?.output_tokens),
     cached:count(usage?.input_tokens_details?.cached_tokens),
     cacheWrite:count(usage?.input_tokens_details?.cache_write_tokens),
@@ -96,7 +99,7 @@ async function inspect(request,auth,id,includeAudio,guard) {
 
 // Take ownership of the MP4 buffer. Both the Ring worker and the
 // one-shot local calibration tool use the same upload and cleanup path.
-export async function analyzeClip(bytes,{apiKey,request=fetch,stillSelected=()=>true,includeAudio=false,guard}) {
+export async function analyzeClip(bytes,{apiKey,request=fetch,stillSelected=()=>true,includeAudio=false,includeEvents=false,guard}) {
   const auth={Authorization:'Bearer '+apiKey};
   let id;
   try {
@@ -107,7 +110,7 @@ export async function analyzeClip(bytes,{apiKey,request=fetch,stillSelected=()=>
       guard?.uploaded();
     } finally {bytes.fill(0)}
     check(stillSelected());
-    return await inspect(request,auth,id,includeAudio,guard);
+    return await inspect(request,auth,id,includeAudio,guard,includeEvents);
   } catch {
     // Provider errors can contain request bodies, URLs and credentials.
     throw new RequestError(502,'Analysis unavailable.');

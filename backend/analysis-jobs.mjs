@@ -2,7 +2,7 @@
 // household snapshot and any diary edits commit together before returning.
 import {randomUUID} from 'node:crypto';
 import {hash,requireThat} from './auth.mjs';
-import {observations} from './analysis.mjs';
+import {observations,otherEvent} from './analysis.mjs';
 import {balance,billingDay,estimate,reserve,reserveAttempt} from './budget.mjs';
 import {activeWindows,meals} from './monitoring.mjs';
 import {resolveRecording} from './recording-check.mjs';
@@ -15,6 +15,15 @@ const stamp=t=>new Date(t).toISOString();
 const stop={action:'stop'};
 const wait={action:'wait'};
 const deviceBase='https://api.amazonvision.com/v1/devices/';
+
+// A mixed scene can leak background details even in a model's cat summary.
+// Give members only the verified cat activity for those visits.
+const catOnly={
+  EATING_DRY:'She ate at the dry food dispenser.',DRINKING:'She drank from the water bowl.',
+  INVESTIGATING:'She checked the feeding area.',SNIFFING:'She sniffed around the feeding area.',
+  LICKING_EMPTY_BOWL:'She licked an empty bowl.',WAITING_FOR_FOOD:'She waited near the bowls.',
+  PASSING_BY:'She walked past the feeding area.',OTHER:'She visited the feeding area.'
+};
 
 function camera(diary,grant) {
   const link=diary.link;
@@ -120,7 +129,9 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       state.pending=[];
       save();
     }
-    return {page,analysis:owner?status(diary):undefined,monitoring:state.mode,
+    const visits=owner?page.visits:page.visits.map(v=>v.mixed?{...v,summary:catOnly[v.activity]}:v);
+    return {page:{visits,gaps:page.gaps},analysis:owner?status(diary):undefined,
+      otherEvents:owner?page.otherEvents??[]:undefined,monitoring:state.mode,
       since:state.mode==='auto' && !balance(state.charges,clock()).blocked?
         stamp(Math.max(Date.parse(diary.trackingSince),state.since)):null};
   }
@@ -139,7 +150,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       state.pending=state.pending.filter(j=>j.expires>clock());
       const blocked=balance(state.charges,clock()).blocked;
       const skipped=blocked || clock()-receipt.at>2*minute || state.pending.length>=30;
-      job={...scope,id:randomUUID(),receipt:receipt.id,expires:receipt.at+5*minute,polls:0};
+      job={...scope,id:randomUUID(),receipt:receipt.id,motionAt:receipt.at,expires:receipt.at+5*minute,polls:0};
       const gap={id:job.id,start:stamp(receipt.at),end:stamp(scope.end),watchers:[scope.meal],source:scope.source};
       if(!skipped) gap.pendingUntil=job.expires+7*minute;
       if(page.gaps.length>=100) {
@@ -245,6 +256,13 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
         const page=await getDay(job.day);
         if(valid) page.gaps=page.gaps.filter(g=>g.id!==job.id);
         else for(const g of page.gaps) if(g.id===job.id) delete g.pendingUntil;
+        // Same encrypted daily record and one-use settlement as the visits.
+        // Never feed a private event into the cat diary or meal evaluator.
+        const event=Object.hasOwn(message.output,'otherEvent') && otherEvent(message.output.otherEvent,rows.length>0);
+        if(event) {
+          (page.otherEvents??=[]).push({at:stamp(job.motionAt??job.start),complete:valid,...event});
+          for(const row of rows) row.mixed=true;
+        }
         page.visits.push(...rows);
         write('DIARY#'+job.day,page);
         state.last={at:clock(),cost,count:rows.length,complete:valid};

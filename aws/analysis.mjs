@@ -44,7 +44,7 @@ export async function runJob(id,{call,authenticate=workloadIdentity,remaining,re
       await permit('upload',{start,length});
       check(remaining()>=200000);
       uploading=true;
-      const {output}=await analyzeClip(bytes,{apiKey:token,request,includeAudio:true,guard:{
+      const {output}=await analyzeClip(bytes,{apiKey:token,request,includeAudio:true,includeEvents:true,guard:{
         uploaded(){uploading=false},
         async start(){
           check(remaining()>=175000);
@@ -61,7 +61,8 @@ export async function runJob(id,{call,authenticate=workloadIdentity,remaining,re
         },
         cleanupFailed(){outcome.cleanupFailed=true}
       }});
-      const result={visits:output.visits,inspected:[...output.inspected],audioRanges:output.audioRanges};
+      const result={visits:output.visits,inspected:[...output.inspected],audioRanges:output.audioRanges,
+        otherEvent:output.otherEvent};
       if(Buffer.byteLength(JSON.stringify(result))<64000) outcome.output=result;
     });
   } catch {

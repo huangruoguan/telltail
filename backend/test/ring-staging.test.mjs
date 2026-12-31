@@ -825,7 +825,7 @@ async function pilot(t) {
       if(e.lost) throw Error();
       await e.processing?.();
       if(e.reject) return new Response(null,{status:e.reject});
-      const visits=[{from:0,to:30,station:'dispenser',activity:'EATING_DRY',clearIntake:false,intakeSeconds:[],
+      const visits=e.visits??[{from:0,to:30,station:'dispenser',activity:'EATING_DRY',clearIntake:false,intakeSeconds:[],
         sound:'dry_clicks',soundSeconds:[1,21],headDown:[{from:0,to:12},{from:16,to:28}],summary:'She ate kibble.'}];
       return Response.json({status:'completed',usage:e.noUsage?undefined:{
         input_tokens:e.input??10000,output_tokens:500,input_tokens_details:{cached_tokens:0,cache_write_tokens:0}
@@ -833,7 +833,7 @@ async function pilot(t) {
         {type:'video_read_call',call_id:'x',start_seconds:0,end_seconds:30},
         {type:'video_read_call_output',call_id:'x',output:{audio:{start_seconds:0,end_seconds:30},
           frames:Array.from({length:e.sparse?10:Math.ceil(e.download.duration/1000)},(_,timestamp_seconds)=>({timestamp_seconds}))}},
-        {type:'message',content:[{type:'output_text',text:e.bad?'bad':JSON.stringify({visits})}]}
+        {type:'message',content:[{type:'output_text',text:e.bad?'bad':JSON.stringify({visits,otherEvent:e.otherEvent??null})}]}
       ]});
     }
     throw Error();
@@ -891,6 +891,7 @@ test('cold-start end-to-end, one dry visit, owner review, safe settlement retry 
   assert.equal(d.analysis.used,100000);
   assert.equal(d.analysis.attempts,1);
   assert.equal(d.visits.length,1);
+  assert.deepEqual(d.otherEvents,[]);
   assert.match(d.visits[0].summary,/24 seconds.*Clicks/);
   assert.equal(d.meals[0].ate,true);
   assert.equal(h.e.getOptions.headers,undefined);
@@ -910,6 +911,81 @@ test('cold-start end-to-end, one dry visit, owner review, safe settlement retry 
   assert.equal(h.count.paid,2);
   assert.equal((await h.view()).visits.length,2);
   assert.equal((await h.view()).analysis.mode,'auto');
+});
+
+test('private events use the same paid request and encrypted day, with no cat visit or meal credit',async t=>{
+  const h=await pilot(t);
+  h.e.visits=[];
+  h.e.lostSave=true;
+  const cases=[
+    ['HUMAN','A person passed by the bowls.'],
+    ['OBJECT','The vacuum moved.'],
+    ['OTHER','A shadow crossed the floor.']
+  ];
+  const expected=[];
+  await h.arm();
+  for(const [i,[type,summary]] of cases.entries()) {
+    if(i===1) assert.equal(await h.mode('auto'),200);
+    h.e.otherEvent={type,summary,extra:'drop-this'};
+    h.e.historyID='recording-'+i;
+    const at=eight+2*i*minute;
+    const id=await h.motion(at);
+    await h.run(id);
+    await h.run(id);
+    expected.push({type,summary,at:new Date(at).toISOString(),complete:true});
+    const view=await h.view();
+    assert.deepEqual(view.otherEvents,expected);
+    assert.deepEqual(view.visits,[]);
+    assert.equal(view.meals[0].ate,false);
+    assert.equal(view.analysis.last.count,0);
+    assert.equal(h.count.paid,i+1);
+    assert.equal(h.count.deletes,i+1);
+  }
+  const schema=h.e.body.text.format.schema;
+  assert.ok(schema.required.includes('otherEvent'));
+  assert.match(h.e.body.instructions,/Keep visits strictly about the cat/);
+  assert.equal(h.e.body.store,false);
+  assert.doesNotMatch(h.rows.get('DIARY#2026-12-30').toString(),/vacuum|person|shadow/);
+  const yesterday=await h.send('/api/v1/diary?day=2026-12-29',{cookie:h.cookie});
+  assert.deepEqual(yesterday.body.otherEvents,[]);
+});
+
+test('members never receive other events or mixed scene text, even via schedule updates',async t=>{
+  const h=await pilot(t);
+  await h.arm();
+  h.e.otherEvent={type:'HUMAN',summary:'A person crossed the kitchen.'};
+  h.e.visits=[{activity:'DRINKING',from:1,to:6,station:'water',summary:'She drank as a person crossed the kitchen.',
+    intakeSeconds:[],clearIntake:false,headDown:[],sound:'none',soundSeconds:[]}];
+  await h.run(await h.motion());
+  const owner=await h.view();
+  assert.equal(owner.otherEvents[0].summary,h.e.otherEvent.summary);
+  assert.equal(owner.visits.length,1);
+  assert.equal((await h.post('household',h.cookie,share)).status,200);
+  h.e.claims=second;
+  const cookie=await h.login();
+  const member=await h.diary(cookie);
+  const forged=await h.send('/api/v1/diary?day=2026-12-30&access=owner&otherEvents=true',{cookie});
+  const edit=await h.post('diary',cookie,{revision:member.revision,command:{action:'schedule',schedule}});
+  assert.equal(edit.status,200);
+  assert.equal(forged.status,200);
+  for(const view of [member,forged.body,edit.body]) {
+    assert.equal(view.access,'member');
+    assert.equal(view.visits[0].activity,'DRINKING');
+    assert.doesNotMatch(JSON.stringify(view),/otherEvent|mixed|HUMAN|person|kitchen/);
+  }
+  assert.deepEqual((await h.view()).otherEvents,owner.otherEvents);
+  assert.equal((await h.send('/api/v1/diary')).status,401);
+});
+
+test('unsafe private text is discarded without affecting cat evidence or retrying',async t=>{
+  const h=await pilot(t);
+  h.e.otherEvent={type:'OBJECT',summary:'https://private.example/secret'};
+  await h.arm();
+  await h.run(await h.motion());
+  const d=await h.view();
+  assert.doesNotMatch(JSON.stringify(d),/private.example/);
+  assert.equal(d.meals[0].ate,true);
+  assert.equal(h.count.paid,1);
 });
 
 test('queue failure is retryable, orphan dispatch after a failed commit cannot authorize a download',async t=>{

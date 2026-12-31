@@ -33,7 +33,8 @@ function verdict(m) {
   return '<span class="status">Not yet</span>';
 }
 const filters = {all:'All visits',food:'Food',water:'Water',other:'Other'};
-let state, section='overview', filter='all', turn=0, timeout, lockTimer, pending=false;
+const eventFilters = {all:'All events',HUMAN:'Human',OBJECT:'Object',OTHER:'Other'};
+let state, section='overview', journalView='visits', filter='all', turn=0, timeout, lockTimer, pending=false;
 const shape = name => '<span class="shape '+name+'" aria-hidden="true"></span>';
 const pretty = (day, weekday='long') => new Date(day+'T12:00:00Z').toLocaleDateString('en-US',
   {month:'short', day:'numeric',year:'numeric',weekday,timeZone:'UTC'});
@@ -69,7 +70,7 @@ function clearView() {
   sheet.replaceChildren();
   app.replaceChildren();
   toast.textContent='';
-  section='overview';filter='all';
+  section='overview';journalView='visits';filter='all';
 }
 function lockLater() {
   clearTimeout(lockTimer);
@@ -163,7 +164,33 @@ function list(visits) {
   return visits.length ? '<div class="panel list">'+visits.map(row).join('')+'</div>' :
     '<div class="panel empty">'+shape('other')+'<b>No visits recorded</b><p>Visits appear during breakfast and lunch windows.</p></div>';
 }
+function eventList() {
+  const events=state.otherEvents.filter(e=>filter==='all'||filter===e.type)
+    .sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
+  const heading='<div class="section-heading"><h2>'+pretty(state.day,'short')+'</h2>'+
+    '<span class="private-label">'+icon('lock-keyhole',15)+'Only you</span></div>';
+  if(!events.length) return heading+'<div class="panel empty">'+icon('event-other',42)+
+    (filter==='all'?'<b>No other events recorded</b><p>Events appear here after analysis during meal windows.</p>':
+      '<b>No matching events</b><p>Try another filter or day.</p>')+'</div>';
+  return heading+'<div class="panel list">'+events.map(e=>
+    '<article class="visit-row event-row">'+icon('event-'+e.type.toLowerCase(),44)+
+    '<span class="entry-title"><b>'+eventFilters[e.type]+'</b><small>'+clock(e.at)+'</small></span>'+
+    '<span class="entry-copy">'+safe(e.summary)+(e.complete?'':'<small>Partial coverage</small>')+'</span></article>'
+  ).join('')+'</div>';
+}
 function journal() {
+  const owner=state.access==='owner' && Array.isArray(state.otherEvents);
+  const events=owner && journalView==='events';
+  const options=events?eventFilters:filters;
+  const selector=owner?'<div class="diary-switch" role="group" aria-label="Diary view">'+
+    button('journal:visits','Cat visits',events?'':'selected','aria-pressed="'+!events+'"')+
+    button('journal:events',icon('lock-keyhole',15)+'Other events',events?'selected':'','aria-pressed="'+events+'"')+
+    '</div>':'';
+  const header='<div class="headline"><h1>'+(owner?'Diary':'Visit diary')+'</h1>'+(state.monitoring?datePicker():'')+'</div>'+
+    (selector||'<p class="diary-note">The diary covers visits during meal monitoring, including any water breaks seen then.</p>')+
+    '<div class="filters" role="group" aria-label="'+(events?'Event':'Visit')+' filters">'+Object.entries(options).map(([key,name])=>button('filter:'+key,name,
+      key===filter?'selected':'','aria-pressed="'+(filter===key)+'"')).join('')+'</div>';
+  if(events) return header+eventList();
   const entries = state.visits.filter(v=>filter==='all'||visitGroup(v.activity)===filter);
   const groups = new Map();
   for (const v of entries) {
@@ -171,10 +198,7 @@ function journal() {
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key).push(v);
   }
-  return '<div class="headline"><h1>Visit diary</h1>'+(state.monitoring?datePicker():'')+'</div>'+
-    '<p class="diary-note">The diary covers visits during meal monitoring, including any water breaks seen then.</p>'+
-    '<div class="filters">'+Object.entries(filters).map(([key,name])=>button('filter:'+key,name,
-      key===filter?'selected':'','aria-pressed="'+(filter===key)+'"')).join('')+'</div>'+
+  return header+
     ([...groups].map(([day,visits])=>'<div class="section-heading"><h2>'+pretty(day)+'</h2>'+
       button('day:'+day,'Day view '+icon('arrow-right',17),'text-btn')+'</div>'+list(visits)).join('')||list([]));
 }
@@ -324,6 +348,7 @@ function analysisPanel() {
     '<p>Only new motion on Tuanz Cam during '+state.meals.map(windowLabel).join(' and ')+
     ' ('+safe(state.timeZone)+') qualifies. Anyone in this household can edit the schedule.</p>'+
     '<p>Up to 150 seconds of video and sound, including possible conversations, go to OpenAI. Telltail requests deletion after analysis and keeps a text diary.</p>'+
+    '<p>Only you can see descriptions of other activity, including people and moving objects, in Diary → Other events.</p>'+
     '<p>Telltail holds $1 per request and allows 15 attempts per Pacific day. The $50 warning appears here. The $80 cutoff covers only this app’s estimate. Actual charges may differ.</p>'+
     (!a.ready?'<p>Select Tuanz Cam in Feeding camera first.</p>':active || a.blocked || a.busy?'':
       button('mode:once','Analyze one new recording','primary wide')+
@@ -408,7 +433,7 @@ async function household(command) {
   try {
     const {member}=await api.household(command);
     if(id!==turn || (command && !sheet.open)) return;
-    const details='<p>One other person can read '+safe(state.name)+'’s diary and edit meal times, monitoring and grace periods. Only you can manage Ring and sharing.</p>';
+    const details='<p>One other person can read '+safe(state.name)+'’s cat visits and edit meal times, monitoring and grace periods. Other events stay private. Only you can manage Ring and sharing.</p>';
     const prompt=member?
       '<p class="shared-address">Shared with <b>'+safe(member.email)+'</b></p>'+
       button('stopSharing:'+member.id,'Stop sharing','secondary wide'):
@@ -422,7 +447,7 @@ async function household(command) {
 function reviewSharing({email,id}) {
   modal(id?'Stop sharing?':'Share this diary?',
     '<p><b>'+safe(email)+'</b> '+(id?'will lose access on all devices. The diary and Ring connection will stay in place.':
-      'will be able to read the whole diary and change the meal schedule. You can remove access here anytime.')+'</p>'+
+      'will be able to read cat visits and change the meal schedule. Other events stay private. You can remove access here anytime.')+'</p>'+
     '<form data-form="household"><input type="hidden" name="'+(id?'id':'email')+'" value="'+safe(id||email)+'">'+
     submit(id?'Remove access':'Share diary')+'</form>'+button('household','Cancel','secondary wide'));
 }
@@ -532,12 +557,12 @@ async function boot() {
     if(id===turn) reconnect('You’re offline','Connect to load your private diary.');
   } finally { app.removeAttribute('aria-busy'); }
 }
-async function read(day) {
+async function read(day,destination=section) {
   const id=++turn, diary=await api.read(day);
   if(id!==turn) return;
   sheet.close();
   state=diary;
-  section='overview';
+  section=destination;
   draw();
 }
 async function update(command) {
@@ -563,16 +588,20 @@ async function act(action) {
     case 'retry': return boot();
     case 'demo': await api.demo(); broadcast?.postMessage('login'); return boot();
     case 'close': return sheet.close();
-    case 'tab': section=arg;filter='all'; draw(); window.scrollTo(0,0); break;
+    case 'tab': section=arg;journalView='visits';filter='all'; draw(); window.scrollTo(0,0); break;
+    case 'journal':
+      if(state.access!=='owner' || !Array.isArray(state.otherEvents)) return;
+      journalView=arg;filter='all';draw();break;
     case 'filter': filter=arg;draw();break;
-    case 'day': return read(arg);
+    case 'day': return read(arg,'overview');
+    case 'today': return read(state.today);
     case 'previous': case 'next': {
       const day=new Date(state.day);
       day.setUTCDate(day.getUTCDate()+(kind==='next'?1:-1));
       return read(day.toISOString().slice(0,10));
     }
     case 'calendar': return modal('Choose a day','<form data-form="calendar">'+dayInput(state.day)+submit('View day')+'</form>'+
-      button('day:'+state.today,'Go to today','text-btn'));
+      button('today','Go to today','text-btn'));
     case 'analysis':return analysisPanel();
     case 'mode':return changeAnalysis(arg);
     case 'household':return household();
