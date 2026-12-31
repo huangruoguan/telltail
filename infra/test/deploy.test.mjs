@@ -11,12 +11,18 @@ const dir = mkdtempSync(join(tmpdir(), 'telltail-deploy-'));
 after(() => rmSync(dir, {recursive: true, force: true}));
 const deploy = fileURLToPath(new URL('../../.github/scripts/deploy.sh', import.meta.url));
 const key = 'a'.repeat(64) + '.zip';
+const workerKey = 'b'.repeat(64) + '.zip';
 const code = Buffer.from('synthetic release');
+const workerCode = Buffer.from('synthetic worker');
 const digest = createHash('sha256').update(code).digest('base64');
+const workerDigest = createHash('sha256').update(workerCode).digest('base64');
 writeFileSync(join(dir, 'asset.' + key), code);
-writeFileSync(join(dir, 'telltail-staging.template.json'), JSON.stringify({Resources: {
-  Web: {Type: 'AWS::Lambda::Function', Properties: {Code: {S3Key: key}}},
-}}));
+writeFileSync(join(dir, 'asset.' + workerKey), workerCode);
+// Repeated CDK synths can leave older ZIPs alongside the two referenced by this release.
+writeFileSync(join(dir, 'asset.' + 'd'.repeat(64) + '.zip'), 'unreferenced');
+const lambda = (name, S3Key) => ({
+  Type: 'AWS::Lambda::Function', Properties: {FunctionName: 'telltail-staging-' + name, Code: {S3Key}},
+});
 
 // Exercise the real script with a clean environment and a fake AWS control plane.
 writeFileSync(join(dir, 'aws'), `#!/bin/bash
@@ -44,7 +50,12 @@ case "$1 $2" in
       echo '(ValidationError) No updates are to be performed.'; exit 1
     fi ;;
   'cloudformation create-stack'|'cloudformation wait') ;;
-  'lambda get-function-configuration') echo "$DEPLOYED_HASH" ;;
+  'lambda get-function-configuration')
+    case "$4" in
+      telltail-staging-web) echo "$DEPLOYED_HASH" ;;
+      telltail-staging-analysis) echo "$WORKER_HASH" ;;
+      *) echo 'Unexpected Lambda'; exit 1 ;;
+    esac ;;
   *) echo 'Unexpected AWS API'; exit 1 ;;
 esac
 `, {mode: 0o755});
@@ -55,15 +66,33 @@ echo "$RESPONSE"
 
 function simulate(scenario) {
   const trace = join(dir, scenario + '-trace');
+  writeFileSync(trace, '');
+  // List analysis first to ensure deploy matches by function name.
+  const Resources = {Analysis: lambda('analysis', workerKey), Web: lambda('web', key)};
+  if (scenario === 'missing') delete Resources.Analysis;
+  if (scenario === 'extra') Resources.Other = lambda('other', key);
+  if (scenario === 'wrong-name') Resources.Analysis = lambda('other', workerKey);
+  if (scenario === 'duplicate') Resources.Analysis = lambda('analysis', key);
+  if (scenario === 'missing-zip') Resources.Analysis = lambda('analysis', 'c'.repeat(64) + '.zip');
+  writeFileSync(join(dir, 'telltail-staging.template.json'), JSON.stringify({Resources}));
   const result = spawnSync('/bin/bash', [deploy, dir], {encoding: 'utf8', timeout: 5000, env: {
     PATH: dir + ':/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',
     GITHUB_SHA: 'fixture', GITHUB_STEP_SUMMARY: join(dir, 'summary'),
     TARGET_ACCOUNT: '123456789012', AWS_REGION: 'us-east-2',
     TRACE: trace, SCENARIO: scenario, RESPONSE: scenario === 'open' ? '200' : '401',
     DEPLOYED_HASH: scenario === 'tampered' ? 'different' : digest,
+    WORKER_HASH: scenario === 'tampered-worker' ? 'different' : workerDigest,
   }});
   assert.ifError(result.error);
   return {...result, calls: readFileSync(trace, 'utf8')};
+}
+
+for (const scenario of ['missing', 'extra', 'wrong-name', 'duplicate', 'missing-zip']) {
+  test('deployment rejects ' + scenario + ' before contacting AWS', () => {
+    const {status, calls} = simulate(scenario);
+    assert.equal(status, 1);
+    assert.equal(calls, '');
+  });
 }
 
 test('a failed initial stack requires operator recovery and cannot be deleted by the publisher', () => {
@@ -78,25 +107,33 @@ for (const scenario of ['create', 'update', 'retry', 'recreate']) {
   test('deployment ' + scenario + ' uses the restricted role and verifies Lambda and HTTPS', () => {
     const {status, stderr, calls} = simulate(scenario);
     assert.equal(status, 0, stderr);
-    assert.ok(calls.includes('--checksum-sha256 ' + digest + ' --if-none-match *'));
+    const uploads = calls.split('\n').filter(line => line.startsWith('s3api put-object'));
+    assert.equal(uploads.length, 2);
+    for (const [name, hash] of [[key, digest], [workerKey, workerDigest]]) {
+      assert.ok(uploads.some(line => line.includes('--key ' + name + ' --body asset.' + name)
+        && line.includes('--checksum-sha256 ' + hash + ' --if-none-match *')));
+    }
     const mode = ['create', 'recreate'].includes(scenario) ? 'create' : 'update';
     assert.ok(calls.includes(mode + '-stack --stack-name telltail-staging'));
     assert.ok(calls.includes('--role-arn arn:aws:iam::123456789012:role/telltail-staging-cloudformation --resource-types'));
     assert.equal(calls.includes('wait stack-' + mode + '-complete'), scenario !== 'retry');
     assert.match(calls, /get-function-configuration --function-name telltail-staging-web/);
+    assert.match(calls, /get-function-configuration --function-name telltail-staging-analysis/);
+    assert.doesNotMatch(calls, /lambda invoke|secretsmanager|sqs /);
     assert.match(calls, /\/ring\/webhook/);
   });
 }
 
 for (const [scenario, error] of [
   ['denied', 'AccessDenied'], ['busy', 'UPDATE_IN_PROGRESS'],
-  ['tampered', 'digest differs'], ['open', 'accepted an unsigned webhook'],
+  ['tampered', 'digest differs'], ['tampered-worker', 'analysis package digest differs'],
+  ['open', 'accepted an unsigned webhook'],
 ]) {
   test('deployment stops on ' + scenario, () => {
     const {status, stderr, calls} = simulate(scenario);
     assert.equal(status, 1);
     assert.ok(stderr.includes(error), stderr);
     if (scenario === 'busy' || scenario === 'denied') assert.doesNotMatch(calls, /(?:update|create)-stack/);
-    if (scenario === 'tampered') assert.doesNotMatch(calls, /\/ring\/webhook/);
+    if (scenario.startsWith('tampered')) assert.doesNotMatch(calls, /\/ring\/webhook/);
   });
 }

@@ -2,11 +2,13 @@ import {
   App, BootstraplessSynthesizer, CfnOutput, CliCredentialsStackSynthesizer, Duration, RemovalPolicy, Stack,
   aws_apigatewayv2 as gateway, aws_apigatewayv2_integrations as integrations,
   aws_dynamodb as dynamodb, aws_iam as iam, aws_lambda as lambda,
-  aws_logs as logs, aws_secretsmanager as secrets,
+  aws_logs as logs, aws_secretsmanager as secrets, aws_sqs as sqs,
 } from 'aws-cdk-lib';
 import flags from 'aws-cdk-lib/recommended-feature-flags.json' with {type: 'json'};
-import {packageStaging} from '../Tools/package-staging.mjs';
-import {addDelivery, bucketPattern, functionName, region, service} from './delivery.mjs';
+import {packageAnalysis, packageStaging} from '../Tools/package-staging.mjs';
+import {addDelivery, analysisName, bucketPattern, functionArn, functionName, region, service} from './delivery.mjs';
+
+const analysisTimeout = Duration.minutes(7);
 
 export function createStaging(outdir) {
   const app = new App({outdir, analyticsReporting: false, context: {
@@ -19,6 +21,52 @@ export function createStaging(outdir) {
     env: {region}, synthesizer: new CliCredentialsStackSynthesizer({fileAssetsBucketName: bucketPattern}),
   }, foundation);
   return {app, foundation, stack};
+}
+
+function analysisResources(stack) {
+  const secret = new secrets.CfnSecret(stack, 'OpenAI', {
+    description: 'Telltail staging analysis project key. Leave empty until approved.',
+  });
+  secret.applyRemovalPolicy(RemovalPolicy.RETAIN);
+  new CfnOutput(stack, 'OpenAISecretArn', {value: secret.ref});
+
+  // Future jobs contain identifiers and a timestamp only. No media or credentials.
+  const queueOptions = {encryption: sqs.QueueEncryption.SQS_MANAGED, enforceSSL: true, maxMessageSizeBytes: 4096};
+  const queueName = analysisName + '-jobs';
+  // Use the fixed source ARN to avoid a circular dependency between the two queues.
+  const source = sqs.Queue.fromQueueArn(stack, 'JobSource', stack.formatArn({service: 'sqs', resource: queueName}));
+  const failures = new sqs.Queue(stack, 'AnalysisFailures', {
+    ...queueOptions, queueName: analysisName + '-failures', retentionPeriod: Duration.days(2),
+    redriveAllowPolicy: {sourceQueues: [source]},
+  });
+  const jobs = new sqs.Queue(stack, 'AnalysisJobs', {
+    ...queueOptions, queueName, retentionPeriod: Duration.days(1),
+    visibilityTimeout: Duration.seconds(6 * analysisTimeout.toSeconds()),
+    deadLetterQueue: {queue: failures, maxReceiveCount: 5},
+    redriveAllowPolicy: {redrivePermission: sqs.RedrivePermission.DENY_ALL},
+  });
+  const logGroup = new logs.LogGroup(stack, 'AnalysisLogs', {
+    logGroupName: '/aws/lambda/' + analysisName,
+    retention: logs.RetentionDays.ONE_WEEK, removalPolicy: RemovalPolicy.DESTROY,
+  });
+  const role = new iam.Role(stack, 'AnalysisRole', {
+    assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
+    inlinePolicies: {
+      Analysis: new iam.PolicyDocument({statements: [
+        new iam.PolicyStatement({
+          actions: ['secretsmanager:GetSecretValue'], resources: [secret.ref],
+          conditions: {ArnEquals: {'lambda:SourceFunctionArn': functionArn(stack, analysisName)}},
+        }),
+        new iam.PolicyStatement({
+          actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage', 'sqs:GetQueueAttributes'], resources: [jobs.queueArn],
+        }),
+        new iam.PolicyStatement({
+          actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resources: [logGroup.logGroupArn],
+        }),
+      ]}),
+    },
+  });
+  return {role, logGroup, secret};
 }
 
 class FoundationStack extends Stack {
@@ -63,8 +111,9 @@ class FoundationStack extends Stack {
       },
     });
 
-    addDelivery(this, api, role);
-    this.resources = {api, role, state, config, logGroup};
+    const analysis = analysisResources(this);
+    addDelivery(this, api, role, analysis.role);
+    this.resources = {api, role, state, config, logGroup, analysis};
     new CfnOutput(this, 'ConfigArn', {value: config.ref});
   }
 }
@@ -72,7 +121,7 @@ class FoundationStack extends Stack {
 export class StagingStack extends Stack {
   constructor(scope, id, props, foundation) {
     super(scope, id, props);
-    const {api, role, state, config, logGroup} = foundation.resources;
+    const {api, role, state, config, logGroup, analysis} = foundation.resources;
     const web = new lambda.Function(this, 'Web', {
       functionName, role, logGroup,
       runtime: lambda.Runtime.NODEJS_24_X,
@@ -86,6 +135,17 @@ export class StagingStack extends Stack {
         PILOT_SECRET: config.ref,
         PILOT_ORIGIN: api.apiEndpoint,
       },
+    });
+
+    // Phase 1 deliberately has no producer, event source mapping or invocation permission.
+    new lambda.Function(this, 'Analysis', {
+      functionName: analysisName, role: analysis.role, logGroup: analysis.logGroup,
+      runtime: lambda.Runtime.NODEJS_24_X,
+      architecture: lambda.Architecture.ARM_64,
+      handler: 'aws/analysis.handler',
+      code: lambda.Code.fromAsset(packageAnalysis()),
+      memorySize: 512, timeout: analysisTimeout,
+      environment: {OPENAI_SECRET_ARN: analysis.secret.ref},
     });
 
     const route = new gateway.HttpRoute(this, 'Proxy', {

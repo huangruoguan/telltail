@@ -4,7 +4,7 @@ import {dirname,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
-const files=[
+const webFiles=[
   'aws/index.mjs','aws/staging.mjs',
   ...['analysis','auth','diary','feeding','household','monitoring','recording-check','ring','ring-clip','ring-staging',
     'sample','server','time','watchers']
@@ -14,13 +14,21 @@ const files=[
     'assets/icon-180.png','assets/icon-192.png','assets/icon-512.png','assets/LUCIDE-LICENSE']
     .map(name=>'web/'+name)
 ];
-// Use the same explicit inputs from the standalone build and CDK synthesis.
 export function packageStaging() {
+  return buildPackage('telltail-staging.zip',webFiles);
+}
+
+export function packageAnalysis() {
+  return buildPackage('telltail-staging-analysis.zip',['aws/analysis.mjs']);
+}
+
+// Use the same explicit inputs from the standalone build and CDK synthesis.
+function buildPackage(name,files) {
   const build=resolve(root,'.build');
   mkdirSync(build,{recursive:true});
   const work=mkdtempSync(resolve(build,'staging-'));
   const archive=resolve(work,'code.zip');
-  const target=resolve(build,'telltail-staging.zip');
+  const target=resolve(build,name);
   try {
     for(const file of files) {
       const source=resolve(root,file);
@@ -45,5 +53,5 @@ export function packageStaging() {
 }
 
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  console.log('Built '+packageStaging()+' from '+files.length+' allowlisted application files. No deployment.');
+  console.log('Built '+packageStaging()+' and '+packageAnalysis()+' from separate allowlists. No deployment.');
 }

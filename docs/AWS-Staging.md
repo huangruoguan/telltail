@@ -1,6 +1,31 @@
 # Continuous delivery for Telltail
 
-[GitHub Actions](https://github.com/huangruoguan/telltail/actions/workflows/pipeline.yml) tests pull requests and pushes to `main`. Every successful push to `main` publishes the tested Lambda ZIP and applies the [service stack](../infra/staging-stack.mjs) after the account owner enables AWS access. A manual run on the current `main` revision can retry a deployment. Automatic processing stops at motion metadata. A separate [owner-confirmed recording check](Ring-Staging.md#one-time-recording-check) can inspect track headers in memory once per household. The Lambda package excludes the GPT worker. There is no scheduler or push delivery.
+[GitHub Actions](https://github.com/huangruoguan/telltail/actions/workflows/pipeline.yml) tests pull requests and pushes to `main`. Every successful push to `main` publishes the tested Lambda ZIPs and applies the [service stack](../infra/staging-stack.mjs) after the account owner enables AWS access. A manual run on the current `main` revision can retry a deployment. Automatic processing stops at motion metadata. A separate [owner-confirmed recording check](Ring-Staging.md#one-time-recording-check) can inspect track headers in memory once per household. The analysis package contains only a [disabled handler](../aws/analysis.mjs). There is no scheduler or push delivery.
+
+## Phase 1 review for an existing Ohio installation
+
+Hold pushes and manual runs. The service needs three new foundation exports before it can deploy. The new secret starts [empty](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-secretsmanager-secret.html). Leave it empty throughout this phase.
+
+1. In Ohio (`us-east-2`), select the existing `telltail-foundation` stack. Save its **Original** template from the Template tab. Compare the parsed JSON with the local template from the previous release (`d89de0c`). Investigate any difference before proceeding. Never copy a secret value for this review.
+2. After approval to prepare a preview, choose **Stack actions → Create a change set → Replace existing template → Upload a template file**. Select the reviewed **telltail-foundation.template.json**. Use the [update change set procedure](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html) and name it `analysis-phase-1`.
+3. Preserve the current parameter values including `ReuseGitHubProvider=false` for this installation. Keep the current service role, stack policy, tags and rollback settings. Leave resource import off. Acknowledge named IAM resources after reviewing the changes below. Create just the change set and stop before execution.
+4. Expect **seven additions** and **two in-place modifications**. Stop for any other changes, especially replacements, deletions, imports or changes to trust. The existing API, web role, web logs, table, configuration secret, OIDC provider and release bucket must remain untouched.
+
+| Expected foundation action | Logical IDs |
+| --- | --- |
+| Add an empty retained secret and seven-day log group | `OpenAI`, `AnalysisLogs6DB9BEE5` |
+| Add the jobs queue and its dead-letter queue | `AnalysisJobsF8F1C005`, `AnalysisFailuresD62CE1F7` |
+| Add two queue policies that deny unencrypted transport | `AnalysisJobsPolicy1ECF90CF`, `AnalysisFailuresPolicy2810A97B` |
+| Add a Lambda execution role | `AnalysisRoleB82598CC` |
+| Modify only inline permissions, replacement false | `ExecutionB02F1F83`, `GitHub38B7EEC4` |
+
+The new output `OpenAISecretArn` identifies the separate secret. Three export outputs carry the secret ARN, log group name and worker role ARN to the service. Existing outputs must stay intact. No Lambda is added to the foundation.
+
+**After separate execution approval**, execute the reviewed change set and wait for `UPDATE_COMPLETE`. Verify the outputs without opening a secret. Keep `AWS_DEPLOY_ROLE_ARN` unchanged. Only after push approval, publish the reviewed revision to `main`. Check that the push run adds only `Analysis1EFE7177` to `telltail-staging`, verifies both code hashes and gets HTTP 401 on the unsigned webhook. The worker should have no trigger, function URL or API integration. Do not invoke it for verification.
+
+The web handler has no permission to send jobs. There is no queue poller. The [worker](../aws/analysis.mjs) rejects invocations without reading the event, making requests or logging payloads. Its only environment setting is a secret ARN. Both queues use SQS-managed encryption, require HTTPS and limit messages to 4 KiB. Future messages should contain only opaque identifiers and an event time. The jobs queue retains messages for one day. Its 42-minute visibility timeout is [six times the worker timeout](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html). Only this queue can route failures to the [two-day dead-letter queue](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html) after five receives.
+
+Real processing needs a separate design review for access to Ring and the encrypted household state, duplicate billing protection, and authorization for a single paid test. Future automatic operation also requires explicit permission to send jobs and an event source mapping. Do not give the analysis role the combined Google and Ring secret to shortcut this review.
 
 ## One-time AWS enrollment
 
@@ -10,19 +35,20 @@ The [CDK app](../infra/app.mjs) synthesizes both templates without AWS credentia
 2. In [CloudFormation in Ohio](https://us-east-2.console.aws.amazon.com/cloudformation/home?region=us-east-2#/stacks/create), choose **Create stack** and **Upload a template file**. Select that JSON. Use the exact stack name **telltail-foundation**. For `ReuseGitHubProvider`, select **true** only if the account already has the GitHub Actions OIDC provider for `https://token.actions.githubusercontent.com` with audience `sts.amazonaws.com`. This setting avoids a duplicate provider.
 3. Review the planned resources and named IAM roles. Create the stack with your authorized non-root administrator identity. Wait for `CREATE_COMPLETE`. The app release role cannot perform this step.
 4. Copy **GitHubRoleArn** from stack outputs into the [repository Actions variables](https://github.com/huangruoguan/telltail/settings/variables/actions) as **AWS_DEPLOY_ROLE_ARN**. It identifies a role and contains no credentials. Do not add AWS keys, application secrets or a Ring CSV to GitHub.
-5. Run **Telltail CI and delivery** on `main`. The workflow verifies actual OIDC claims, uses a 15-minute session, deploys `telltail-staging`, checks the deployed code hash and requires HTTP 401 from an unsigned Ring webhook. Without the variable the workflow reports the skipped deployment and makes no AWS calls.
+5. Run **Telltail CI and delivery** on `main`. The workflow verifies actual OIDC claims, uses a 15-minute session, deploys `telltail-staging`, checks both deployed code hashes and requires HTTP 401 from an unsigned Ring webhook. Without the variable the workflow reports the skipped deployment and makes no AWS calls.
 
 ## Permission boundaries
 
-The [delivery code](../infra/delivery.mjs) and [policy tests](../infra/test/staging.test.mjs) define three roles. [GitHub OIDC](https://docs.github.com/en/actions/reference/security/oidc) binds the immutable owner and repository IDs to the main branch. [AWS trust conditions](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) also require the reusable deployment workflow and STS audience.
+The [delivery code](../infra/delivery.mjs) and [policy tests](../infra/test/staging.test.mjs) cover four roles. [GitHub OIDC](https://docs.github.com/en/actions/reference/security/oidc) binds the immutable owner and repository IDs to the main branch. [AWS trust conditions](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) also require the reusable deployment workflow and STS audience.
 
 | Identity | Scope |
 | --- | --- |
-| GitHub publisher | Write a new ZIP with [conditional S3 writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html), describe/create/update only the staging stack with the five allowed resource types, pass one role to CloudFormation and verify one Lambda configuration. |
-| CloudFormation | Read the deployment ZIPs, manage the named function, its API Gateway invocation permission and the one API's stages, routes and integrations. Pass only the runtime role to Lambda. |
-| Lambda | Read one secret, update only the `staging-v1` DynamoDB item and write its log streams. Logs expire after seven days. |
+| GitHub publisher | Publish ZIPs with [conditional S3 writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html), describe/create/update only the staging stack with the same five allowed resource types, pass one role to CloudFormation. The only new scope is `lambda:GetFunctionConfiguration` for `telltail-staging-analysis` to verify its code hash. |
+| CloudFormation | Read release ZIPs. Manage function code, configuration, lifecycle and tags for `telltail-staging-web` and `telltail-staging-analysis`. Pass only their two runtime roles to Lambda. Invocation policy management stays limited to the web function. Existing API Gateway access stays unchanged. |
+| Web Lambda | Read `Config`, update only the `staging-v1` DynamoDB item and write its own log streams. Unchanged. |
+| Analysis Lambda | Read only the new secret with [the analysis function's credentials](https://docs.aws.amazon.com/lambda/latest/dg/permissions-source-function-arn.html), create streams and write events in its own log group, and use `ReceiveMessage`, `DeleteMessage` and `GetQueueAttributes` only on the jobs queue. No access to the failure queue, DynamoDB, S3 or the web secret. |
 
-The foundation owns IAM, the API identity, the private release bucket, the secret, logs and the table. Review any changes to that template separately and update the foundation as administrator before releasing dependent service changes. Application CI has no power to update the foundation. Protect `main` and review workflow and runtime changes. A contributor who can deploy arbitrary Lambda code can indirectly use its runtime permissions. Keep repository write access limited to trusted maintainers. To revoke deployment access at AWS, disable the publisher role's trust and revoke active role sessions.
+The foundation owns IAM, the API identity, the private release bucket, both secrets, queues, logs and the table. Review any changes to that template separately and update the foundation as administrator before releasing dependent service changes. Application CI cannot update the foundation. The [pass-role condition](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) limits the destination service to Lambda. The template and tests pair each function with its role. Protect `main` and review workflow and runtime changes because a contributor who can deploy arbitrary code or change role assignments can indirectly use runtime permissions. Keep repository write access limited to trusted maintainers. To revoke deployment access at AWS, disable the publisher role's trust and revoke active role sessions.
 
 ## Verification and recovery
 
@@ -46,7 +72,7 @@ The role already has POST. The proposed change adds one statement to the foundat
 
 ## Cost and retention
 
-At household test volume, budget roughly $1 a month before credits, excluding taxes and unusual traffic. Actual charges depend on usage. [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/) lists $0.40 per secret-month and $0.05 per 10,000 calls. The [HTTP API](https://aws.amazon.com/api-gateway/pricing/) pricing example charges $1 per million requests at the first tier. [Lambda](https://aws.amazon.com/lambda/pricing/), [DynamoDB](https://aws.amazon.com/dynamodb/pricing/), logs, code storage and data transfer vary with use. Review costs again if Ring requires a fixed egress IP. No NAT gateway, VPC, paid domain or dedicated IP is included.
+Allow about $0.40 more per month for the second secret after creation. [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/) lists $0.40 per secret-month and $0.05 per 10,000 calls. Phase 1 makes zero OpenAI requests. Actual AWS charges depend on usage. The [HTTP API](https://aws.amazon.com/api-gateway/pricing/) pricing example charges $1 per million requests at the first tier. [Lambda](https://aws.amazon.com/lambda/pricing/), [SQS](https://aws.amazon.com/sqs/pricing/), [DynamoDB](https://aws.amazon.com/dynamodb/pricing/), logs, code storage and data transfer vary with use. Review costs again if Ring requires a fixed egress IP. No NAT gateway, VPC, paid domain or dedicated IP is included.
 
 ## Configure the staging integration after deployment
 
@@ -66,4 +92,4 @@ The upgrade runs under the existing lease. It preserves the diary revision, save
 
 The AWS handler reopens the encrypted state for each dynamic request and uses a conditional lease to serialize changes. It returns 503 on contention or a failed commit so a webhook can retry. A lost response after a provider-side action can still require relinking. Pending sign-ins become unusable after ten minutes. Expired data is pruned on subsequent requests. This bounded, single-item store is for staging only. Move to per-record storage before adding long-term diary history or more households.
 
-Remove the test integration in Ring before teardown. Remove the service stack before the foundation. The foundation retains the DynamoDB table and the secret on deletion or replacement to avoid silently losing the encrypted state or its key. These resources can continue to incur charges. Review and remove them separately when no longer needed. Logs are removed with the stack. The release bucket and any newly created GitHub OIDC provider are also retained for separate review.
+Remove the test integration in Ring before teardown. Remove the service stack before the foundation. The foundation retains the DynamoDB table and both secrets on deletion or replacement. These resources can continue to incur charges. Review and remove them separately when no longer needed. Logs and queues are removed with the stack. The release bucket and any newly created GitHub OIDC provider are also retained for separate review.
