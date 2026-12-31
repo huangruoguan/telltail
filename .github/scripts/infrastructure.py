@@ -30,16 +30,49 @@ def fingerprint(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def cli_error(operation, stderr):
+    # Request structured errors. Older CLIs may still emit legacy or enhanced text.
+    try:
+        data = json.loads(stderr)
+    except ValueError:
+        api = ''.join(word.title() for word in operation.split('-'))
+        line = stderr.strip().partition('\n\nAdditional error details:\n')[0]
+        match = re.fullmatch(r'(?:aws: \[ERROR\]: )?An error occurred \((\w+)\) when calling the '
+                             +re.escape(api)+r' operation: (.*)', line)
+        return match.groups() if match else (None,None)
+    if isinstance(data,dict) and isinstance(data.get('Code'),str):
+        return data['Code'],data.get('Message')
+    return None,None
+
+
 def aws(operation, *args, missing=None):
     # Never log AWS payloads, command arguments, stack outputs or credentials.
-    result = subprocess.run(['aws', 'cloudformation', operation, *args, '--region', REGION, '--output', 'json'],
-                            capture_output=True, text=True, timeout=90, env={**os.environ, 'AWS_PAGER': ''})
+    try:
+        result = subprocess.run(['aws', 'cloudformation', operation, *args, '--region', REGION, '--output', 'json'],
+                                capture_output=True, text=True, timeout=90,
+                                env={**os.environ, 'AWS_PAGER':'', 'AWS_CLI_ERROR_FORMAT':'json'})
+    except subprocess.TimeoutExpired:
+        raise Stop(operation+' timed out.') from None
+    except (OSError,UnicodeError):
+        raise Stop(operation+' failed (AWS CLI unavailable or unreadable).') from None
     if result.returncode:
-        if missing and '(ValidationError)' in result.stderr and 'Stack with id '+missing+' does not exist' in result.stderr:
+        code, message = cli_error(operation,result.stderr)
+        if (operation=='describe-stacks' and missing in (APP,INFRA) and args==('--stack-name',missing)
+                and code=='ValidationError' and message==f'Stack with id {missing} does not exist'):
             return None
-        code = re.search(r'\(([A-Za-z0-9.]+)\)', result.stderr)
-        raise Stop(operation+' failed ('+(code.group(1) if code else 'AWS CLI error')+').')
-    return json.loads(result.stdout) if result.stdout.strip() else {}
+        if code not in ('AccessDenied','AccessDeniedException','ValidationError','ExpiredToken',
+                        'InvalidClientTokenId','Throttling','ThrottlingException','ChangeSetNotFound',
+                        'AlreadyExistsException','TokenAlreadyExistsException','InsufficientCapabilitiesException'):
+            code = 'AWS CLI error'
+        raise Stop(f'{operation} failed ({code}, exit {result.returncode}).')
+    if not result.stdout.strip():  # Some successful writes have no response body.
+        return {}
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        raise Stop(operation+' returned an invalid response.') from None
+    require(isinstance(data,dict),operation+' returned an invalid response.')
+    return data
 
 
 def template(stack, change=None):
@@ -52,7 +85,10 @@ def describe(stack, account, optional=False):
     response = aws('describe-stacks', '--stack-name', stack, missing=stack if optional else None)
     if response is None:
         return None
-    row, = response['Stacks']
+    rows = response.get('Stacks')
+    require(isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict)
+            and isinstance(rows[0].get('StackId'),str), 'describe-stacks returned an invalid response.')
+    row = rows[0]
     require(row['StackId'].startswith(f'arn:aws:cloudformation:{REGION}:{account}:stack/{stack}/'),
             'Unexpected stack identity.')
     return row
@@ -116,8 +152,13 @@ def execute(stack, account, role, plan, body, creating):
             require(row['RoleARN']==role and template(stack)==body, 'Deployed role or template mismatch.')
             print(stack, status, 'verified')
             return
-        require(status in ('CREATE_COMPLETE','REVIEW_IN_PROGRESS','CREATE_IN_PROGRESS',
-                'UPDATE_IN_PROGRESS','UPDATE_COMPLETE_CLEANUP_IN_PROGRESS'), 'Deployment stopped at '+status)
+        if status not in ('CREATE_COMPLETE','REVIEW_IN_PROGRESS','CREATE_IN_PROGRESS',
+                          'UPDATE_IN_PROGRESS','UPDATE_COMPLETE_CLEANUP_IN_PROGRESS'):
+            if status in ('CREATE_FAILED','UPDATE_FAILED','ROLLBACK_IN_PROGRESS','ROLLBACK_FAILED',
+                          'ROLLBACK_COMPLETE','UPDATE_ROLLBACK_IN_PROGRESS','UPDATE_ROLLBACK_FAILED',
+                          'UPDATE_ROLLBACK_COMPLETE','UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS'):
+                raise Stop('Deployment stopped at '+status)
+            raise Stop('Deployment stopped at an unexpected stack status.')
         time.sleep(5)
     raise Stop('Deployment verification timed out. Inspect the stack before retrying.')
 

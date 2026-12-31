@@ -146,6 +146,8 @@ function addInfrastructureDelivery(stack, providerArn, roles) {
   const stackArn = name => stack.formatArn({service: 'cloudformation', resource: 'stack', resourceName: name + '/*'});
   const target = stackArn(infrastructureName);
   const named = {StringLike: {'cloudformation:ChangeSetName': 'telltail-ci-*'}};
+  const ciChangeSets = {'cloudformation:ChangeSetName': ['telltail-ci-*',
+    stack.formatArn({service: 'cloudformation', resource: 'changeSet', resourceName: 'telltail-ci-*/*'})]};
   new iam.Role(stack, 'InfraGitHub', {
     roleName: infrastructureName + '-github',
     assumedBy: new iam.WebIdentityPrincipal(providerArn, {StringEquals: {
@@ -160,10 +162,9 @@ function addInfrastructureDelivery(stack, providerArn, roles) {
         ArnEquals: {'cloudformation:RoleArn': execution.roleArn},
         Null: {'cloudformation:TemplateUrl': 'true', 'cloudformation:ImportResourceTypes': 'true'},
       }),
-      allow(['cloudformation:DescribeChangeSet', 'cloudformation:ExecuteChangeSet'], [target], {
-        StringLike: {'cloudformation:ChangeSetName': ['telltail-ci-*',
-          stack.formatArn({service: 'cloudformation', resource: 'changeSet', resourceName: 'telltail-ci-*/*'})]},
-      }),
+      // Only the read may proceed without a name in IAM context. Both writes require it.
+      allow(['cloudformation:DescribeChangeSet'], [target], {StringLikeIfExists: ciChangeSets}),
+      allow(['cloudformation:ExecuteChangeSet'], [target], {StringLike: ciChangeSets}),
     ])},
   });
 }

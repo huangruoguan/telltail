@@ -27,17 +27,34 @@ const lambda = (name, S3Key) => ({
 // Exercise the real script with a clean environment and a fake AWS control plane.
 writeFileSync(join(dir, 'aws'), `#!/bin/bash
 echo "$*" >> "$TRACE"
+reject() {
+  printf '\\nAn error occurred (%s) when calling the %s operation: %s\\n' "$1" "$2" "$3" >&2
+  exit 254
+}
 case "$1 $2" in
   's3api put-object')
     case "$SCENARIO" in
-      retry|recreate) echo '(PreconditionFailed)'; exit 1 ;;
-      denied) echo '(AccessDenied)'; exit 1 ;;
+      retry|recreate) reject PreconditionFailed PutObject 'Already present' ;;
+      denied) reject AccessDenied PutObject "$PRIVATE" ;;
     esac ;;
   'cloudformation describe-stacks')
     if [[ "$*" == *WebhookURL* ]]; then
+      if [[ "$SCENARIO" == output-error ]]; then reject AccessDenied DescribeStacks "$PRIVATE"; fi
       echo https://test123.execute-api.us-east-2.amazonaws.com/ring/webhook
     elif [[ "$SCENARIO" == create || "$SCENARIO" == recreate ]]; then
-      echo '(ValidationError) Stack with id telltail-staging does not exist'; exit 1
+      reject ValidationError DescribeStacks 'Stack with id telltail-staging does not exist'
+    elif [[ "$SCENARIO" == enhanced ]]; then
+      echo 'aws: [ERROR]: An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id telltail-staging does not exist' >&2
+      printf '\\nAdditional error details:\\nType: Sender\\n' >&2
+      exit 254
+    elif [[ "$SCENARIO" == other-stack ]]; then
+      reject ValidationError DescribeStacks 'Stack with id telltail-infrastructure does not exist'
+    elif [[ "$SCENARIO" == ambiguous ]]; then
+      reject ValidationError DescribeStacks "Stack with id telltail-staging does not exist $PRIVATE"
+    elif [[ "$SCENARIO" == describe-denied ]]; then
+      reject AccessDenied DescribeStacks "Stack with id telltail-staging does not exist $PRIVATE"
+    elif [[ "$SCENARIO" == malformed ]]; then
+      echo "$PRIVATE"
     elif [[ "$SCENARIO" == rolled-back ]]; then
       echo ROLLBACK_COMPLETE
     elif [[ "$SCENARIO" == busy ]]; then
@@ -47,10 +64,14 @@ case "$1 $2" in
     fi ;;
   'cloudformation update-stack')
     if [[ "$SCENARIO" == retry ]]; then
-      echo '(ValidationError) No updates are to be performed.'; exit 1
+      reject ValidationError UpdateStack 'No updates are to be performed.'
+    elif [[ "$SCENARIO" == update-error ]]; then
+      reject "$PRIVATE" UpdateStack "$PRIVATE"
     fi ;;
-  'cloudformation create-stack'|'cloudformation wait') ;;
+  'cloudformation create-stack'|'cloudformation wait')
+    if [[ "$SCENARIO" == wait-error ]]; then reject AccessDenied DescribeStacks "$PRIVATE"; fi ;;
   'lambda get-function-configuration')
+    if [[ "$SCENARIO" == hash-error ]]; then reject AccessDenied GetFunctionConfiguration "$PRIVATE"; fi
     case "$4" in
       telltail-staging-web) echo "$DEPLOYED_HASH" ;;
       telltail-staging-analysis) echo "$WORKER_HASH" ;;
@@ -78,7 +99,7 @@ function simulate(scenario) {
   const result = spawnSync('/bin/bash', [deploy, dir], {encoding: 'utf8', timeout: 5000, env: {
     PATH: dir + ':/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',
     GITHUB_SHA: 'fixture', GITHUB_STEP_SUMMARY: join(dir, 'summary'),
-    TARGET_ACCOUNT: '123456789012', AWS_REGION: 'us-east-2',
+    TARGET_ACCOUNT: '123456789012', AWS_REGION: 'us-east-2', PRIVATE:'private.example.invalid/123456789012',
     TRACE: trace, SCENARIO: scenario, RESPONSE: scenario === 'open' ? '200' : '401',
     DEPLOYED_HASH: scenario === 'tampered' ? 'different' : digest,
     WORKER_HASH: scenario === 'tampered-worker' ? 'different' : workerDigest,
@@ -103,7 +124,7 @@ test('a failed initial stack requires operator recovery and cannot be deleted by
   assert.deepEqual(operations.map(line => line.split(' ')[1]), ['describe-stacks']);
 });
 
-for (const scenario of ['create', 'update', 'retry', 'recreate']) {
+for (const scenario of ['create', 'update', 'retry', 'recreate', 'enhanced']) {
   test('deployment ' + scenario + ' uses the restricted role and verifies Lambda and HTTPS', () => {
     const {status, stderr, calls} = simulate(scenario);
     assert.equal(status, 0, stderr);
@@ -113,7 +134,7 @@ for (const scenario of ['create', 'update', 'retry', 'recreate']) {
       assert.ok(uploads.some(line => line.includes('--key ' + name + ' --body asset.' + name)
         && line.includes('--checksum-sha256 ' + hash + ' --if-none-match *')));
     }
-    const mode = ['create', 'recreate'].includes(scenario) ? 'create' : 'update';
+    const mode = ['create', 'recreate', 'enhanced'].includes(scenario) ? 'create' : 'update';
     assert.ok(calls.includes(mode + '-stack --stack-name telltail-staging'));
     assert.ok(calls.includes('--role-arn arn:aws:iam::123456789012:role/telltail-staging-cloudformation --resource-types'));
     assert.equal(calls.includes('wait stack-' + mode + '-complete'), scenario !== 'retry');
@@ -126,14 +147,21 @@ for (const scenario of ['create', 'update', 'retry', 'recreate']) {
 
 for (const [scenario, error] of [
   ['denied', 'AccessDenied'], ['busy', 'UPDATE_IN_PROGRESS'],
+  ['describe-denied', 'AccessDenied'], ['other-stack', 'ValidationError'],
+  ['ambiguous', 'ValidationError'], ['malformed', 'unexpected stack status'],
+  ['update-error', 'AWS CLI error'], ['wait-error', 'AccessDenied'],
+  ['hash-error', 'AccessDenied'], ['output-error', 'AccessDenied'],
   ['tampered', 'digest differs'], ['tampered-worker', 'analysis package digest differs'],
   ['open', 'accepted an unsigned webhook'],
 ]) {
   test('deployment stops on ' + scenario, () => {
-    const {status, stderr, calls} = simulate(scenario);
+    const {status, stderr, stdout, calls} = simulate(scenario);
     assert.equal(status, 1);
     assert.ok(stderr.includes(error), stderr);
-    if (scenario === 'busy' || scenario === 'denied') assert.doesNotMatch(calls, /(?:update|create)-stack/);
+    assert.doesNotMatch(stdout+stderr, /private\.example|123456789012/);
+    if (['busy','denied','describe-denied','other-stack','ambiguous','malformed'].includes(scenario)) {
+      assert.doesNotMatch(calls, /(?:update|create)-stack/);
+    }
     if (scenario.startsWith('tampered')) assert.doesNotMatch(calls, /\/ring\/webhook/);
   });
 }

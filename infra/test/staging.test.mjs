@@ -381,16 +381,31 @@ test('infrastructure workflow cannot modify the foundation or bypass the change 
   assert.deepEqual(a['iam:PassRole'].Condition,{StringEquals:{'iam:PassedToService':'cloudformation.amazonaws.com'}});
   assert.deepEqual(a['cloudformation:GetTemplate'].Resource,[target('foundation'),target('infrastructure')]);
   assert.deepEqual(a['cloudformation:DescribeStacks'].Resource,[target('infrastructure'),target('staging')]);
-  for(const op of ['CreateChangeSet','DescribeChangeSet','ExecuteChangeSet']) {
-    const rule=a['cloudformation:'+op];
-    assert.deepEqual(rule.Resource,target('infrastructure'));
-    const scope=[rule.Condition.StringLike['cloudformation:ChangeSetName']].flat();
-    assert.equal(scope[0],'telltail-ci-*');
-    if(op!=='CreateChangeSet') assert.deepEqual(scope.slice(1),[{'Fn::Join':['',[
-      'arn:aws:cloudformation:us-east-2:',{Ref:'AWS::AccountId'},':changeSet/telltail-ci-*/*']]}]);
-  }
-  assert.deepEqual(a['cloudformation:CreateChangeSet'].Condition.ArnEquals,
-    {'cloudformation:RoleArn':apply.attr('Arn')});
+  assert.deepEqual(a['cloudformation:CreateChangeSet'], {
+    Effect:'Allow', Action:'cloudformation:CreateChangeSet', Resource:target('infrastructure'),
+    Condition:{
+      StringLike:{'cloudformation:ChangeSetName':'telltail-ci-*'},
+      ArnEquals:{'cloudformation:RoleArn':apply.attr('Arn')},
+      Null:{'cloudformation:TemplateUrl':'true','cloudformation:ImportResourceTypes':'true'},
+    },
+  });
+});
+
+test('only DescribeChangeSet tolerates a missing name and only on the Ohio infrastructure stack', () => {
+  const resource={'Fn::Join':['',['arn:aws:cloudformation:us-east-2:',{Ref:'AWS::AccountId'},
+    ':stack/telltail-infrastructure/*']]};
+  const names={'cloudformation:ChangeSetName':['telltail-ci-*',{'Fn::Join':['',[
+    'arn:aws:cloudformation:us-east-2:',{Ref:'AWS::AccountId'},':changeSet/telltail-ci-*/*']]}]};
+  const statements=publisher.Policies[0].PolicyDocument.Statement;
+  const rules=action=>statements.filter(s=>[s.Action].flat().includes(action));
+  assert.deepEqual(rules('cloudformation:DescribeChangeSet'), [{
+    Effect:'Allow', Action:'cloudformation:DescribeChangeSet', Resource:resource,
+    Condition:{StringLikeIfExists:names},
+  }]);
+  assert.deepEqual(rules('cloudformation:ExecuteChangeSet'), [{
+    Effect:'Allow', Action:'cloudformation:ExecuteChangeSet', Resource:resource,
+    Condition:{StringLike:names},
+  }]);
 });
 
 test('only two runtime roles have boundaries, each exactly covering the baseline and approved supplement',()=>{

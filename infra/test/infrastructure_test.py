@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import os
 import runpy
+import subprocess
 import sys
 from unittest.mock import patch
 
@@ -15,10 +16,56 @@ iam = 'arn:aws:iam::'+account+':role/'
 role = iam+infra+'-cloudformation'
 admin = iam+'CloudFormationRoleManager-us-east-2-stack'
 deploy = runpy.run_path(str(Path(__file__).resolve().parents[2]/'.github/scripts/infrastructure.py'))['deploy']
+cli_adapter = deploy.__globals__['aws']
 enroll = runpy.run_path(str(bundle))['enroll']
 foundation, workload = (json.loads((folder/(s+'.template.json')).read_text()) for s in (base, infra))
 observed = json.loads(Path(__file__).with_name('fixtures').joinpath('foundation-changes.json').read_text())
 os.environ.update(TARGET_ACCOUNT=account,AWS_REGION='us-east-2',GITHUB_RUN_ID='125',GITHUB_RUN_ATTEMPT='1')
+
+
+def check_cli():
+    # Exercise the real CLI adapter before scenario() substitutes the control plane.
+    ctx = deploy.__globals__
+    describe, stop = ctx['describe'], ctx['Stop']
+    msg = 'Stack with id '+infra+' does not exist'
+    legacy = 'An error occurred (ValidationError) when calling the DescribeStacks operation: '+msg
+    private = 'private.example.invalid/'+account
+
+    def call(stderr, *, stack=infra, optional=True, stdout='', exit_code=254):
+        reply = subprocess.CompletedProcess([],exit_code,stdout,stderr)
+        with patch('subprocess.run',return_value=reply) as cli:
+            try:
+                return describe(stack,account,optional)
+            except stop as exc:
+                return str(exc)
+            finally:
+                cli.assert_called_once()
+
+    for stderr in [legacy, '\naws: [ERROR]: '+legacy+'\n\nAdditional error details:\nType: Sender\n',
+                   json.dumps({'Code':'ValidationError','Message':msg, 'Type':'Sender'})]:
+        assert call(stderr) is None
+    assert call(legacy.replace(infra,app),stack=app) is None
+    validation = 'describe-stacks failed (ValidationError, exit 254).'
+    assert call(legacy,optional=False)==validation
+    assert call(legacy.replace(infra,base),stack=base)==validation
+    for rejected in [legacy.replace(infra,app), legacy+' in '+private, legacy.replace(msg,'Bad parameter'),
+                     json.dumps({'Code':'ValidationError','Message':private})]:
+        assert call(rejected)==validation
+    for stderr in [legacy.replace('ValidationError','AccessDenied')+' '+private,
+                   json.dumps({'Code':'AccessDenied','Message':msg, 'RequestId':private})]:
+        assert call(stderr)=='describe-stacks failed (AccessDenied, exit 254).'
+    for stderr in ['('+account+') '+private, json.dumps({'Code':account,'Message':msg}),
+                   legacy.replace('DescribeStacks','CreateStack'), 'unrelated error\n'+legacy, '']:
+        assert call(stderr,exit_code=255)=='describe-stacks failed (AWS CLI error, exit 255).'
+    for body in ['', 'null', 'not JSON '+private, '{"Stacks":[]}']:
+        assert call('',stdout=body,exit_code=0)=='describe-stacks returned an invalid response.'
+    with patch('subprocess.run',side_effect=subprocess.TimeoutExpired([private],90)) as cli:
+        try:
+            describe(infra,account,True)
+            raise AssertionError('Timeout accepted as an absent stack')
+        except stop as exc:
+            assert str(exc)=='describe-stacks timed out.'
+        cli.assert_called_once()
 
 
 def scenario(case, bootstrap=False):
@@ -38,7 +85,7 @@ def scenario(case, bootstrap=False):
             del old['Outputs'][name]
     if case=='drift':
         old['Resources']['ApiF70053CD']['Properties']['Name']='different'
-    creating = case in ('create','first','deferred')
+    creating = case in ('create','first','deferred','describe-denied')
     executed = False
 
     def fake(op, *args, missing=None):
@@ -69,8 +116,12 @@ def scenario(case, bootstrap=False):
                 row['StackStatus']='CREATE_COMPLETE' if creating else 'UPDATE_COMPLETE'
                 if case=='rollback':
                     row['StackStatus']='UPDATE_ROLLBACK_COMPLETE'
+                if case=='unknown-status':
+                    row['StackStatus']='sensitive data'
             elif name==target and case=='busy':
                 row['StackStatus']='UPDATE_IN_PROGRESS'
+            elif name==target and case=='pending-preview':
+                row['StackStatus']='REVIEW_IN_PROGRESS'
             elif name==target and case=='bad-role':
                 row['RoleARN']=iam+'unrelated'
             return {'Stacks':[row]}
@@ -101,6 +152,11 @@ def scenario(case, bootstrap=False):
             return {'Id':plan['ChangeSetId'],'StackId':stack_id}
         if op=='describe-change-set':
             assert '--change-set-name' in args
+            if case=='describe-denied':
+                assert value('--change-set-name')=='telltail-ci-125-1'
+                denial = json.dumps({'Code':'AccessDenied', 'Message':'Denied for '+stack_id})
+                with patch('subprocess.run',return_value=subprocess.CompletedProcess([],254,'',denial)):
+                    return cli_adapter(op,*args)
             return plan if case!='swapped' else {**plan,'ChangeSetId':plan['ChangeSetId']+'-other'}
         assert op=='execute-change-set' and value('--change-set-name')==plan['ChangeSetId'] and not executed
         executed = True
@@ -115,19 +171,32 @@ def scenario(case, bootstrap=False):
             else:
                 outcome = deploy(folder,'after' if case=='first' else 'before')
                 assert outcome==(case if case in ('deferred','current') else 'verified')
-            assert case not in failures, case
-        except error:
-            assert case in failures, case
-    assert executed==(case in ('create','update','first','rollback')),case
+            assert case not in failures | {'describe-denied','pending-preview','unknown-status'}, case
+        except error as exc:
+            if case=='describe-denied':
+                assert str(exc)=='describe-change-set failed (AccessDenied, exit 254).'
+            elif case=='pending-preview':
+                assert str(exc)=='Unexpected infrastructure state or service role.'
+            elif case=='unknown-status':
+                assert str(exc)=='Deployment stopped at an unexpected stack status.'
+            else:
+                assert case in failures, case
+    assert executed==(case in ('create','update','first','rollback','unknown-status')),case
     if case in ('deferred','current','drift','busy','bad-role'):
         assert 'create-change-set' not in calls
+    if case in ('describe-denied','pending-preview'):
+        expected=['get-template','describe-stacks','describe-stacks']
+        if case=='describe-denied':
+            expected+=['create-change-set','describe-change-set']
+        assert calls==expected, calls  # No retry, execution, deletion or adoption of a pending plan.
 
 
 with patch('subprocess.run',side_effect=AssertionError('External commands forbidden')), patch('time.sleep'):
+    check_cli()
     for test in ['current','update','drift','busy','bad-role','replace','delete','extra','swapped','tamper','rollback']:
         scenario(test)
         scenario(test,True)
-    for test in ['create','deferred','first']:
+    for test in ['create','deferred','first','describe-denied','pending-preview','unknown-status']:
         scenario(test)
     scenario('decline',True)
     marker = {'Key':'TelltailStack', 'Value':infra}
