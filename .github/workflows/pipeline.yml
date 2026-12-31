@@ -32,6 +32,8 @@ jobs:
           npm install -g pnpm@11.25.0 --ignore-scripts --no-audit --no-fund
           make aws-deps
       - name: Verify backend, IAM boundaries and CDK assembly
+        env:
+          TELLTAIL_REVISION: ${{ github.sha }}
         run: |
           make aws-synth
           bash -n .github/scripts/deploy.sh

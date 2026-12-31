@@ -82,7 +82,9 @@ esac
 `, {mode: 0o755});
 writeFileSync(join(dir, 'curl'), `#!/bin/bash
 echo "$*" >> "$TRACE"
-echo "$RESPONSE"
+if [[ "$*" == *version.json* ]]; then
+  if [[ "$SCENARIO" == stale ]]; then echo '{}'; else echo '{"revision":"abcdef123456","releasedAt":"2026-12-31T00:00:00Z"}'; fi
+else echo "$RESPONSE"; fi
 `, {mode: 0o755});
 
 function simulate(scenario) {
@@ -98,7 +100,7 @@ function simulate(scenario) {
   writeFileSync(join(dir, 'telltail-staging.template.json'), JSON.stringify({Resources}));
   const result = spawnSync('/bin/bash', [deploy, dir], {encoding: 'utf8', timeout: 5000, env: {
     PATH: dir + ':/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',
-    GITHUB_SHA: 'fixture', GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+    GITHUB_SHA: 'abcdef123456', GITHUB_STEP_SUMMARY: join(dir, 'summary'),
     TARGET_ACCOUNT: '123456789012', AWS_REGION: 'us-east-2', PRIVATE:'private.example.invalid/123456789012',
     TRACE: trace, SCENARIO: scenario, RESPONSE: scenario === 'open' ? '200' : '401',
     DEPLOYED_HASH: scenario === 'tampered' ? 'different' : digest,
@@ -136,7 +138,7 @@ for (const scenario of ['create', 'update', 'retry', 'recreate', 'enhanced']) {
     }
     const mode = ['create', 'recreate', 'enhanced'].includes(scenario) ? 'create' : 'update';
     assert.ok(calls.includes(mode + '-stack --stack-name telltail-staging'));
-    assert.ok(calls.includes('--role-arn arn:aws:iam::123456789012:role/telltail-staging-cloudformation --resource-types'));
+    assert.ok(calls.includes('--role-arn arn:aws:iam::123456789012:role/telltail-staging-cloudformation --parameters ParameterKey=ReleasedAt'));
     assert.equal(calls.includes('wait stack-' + mode + '-complete'), scenario !== 'retry');
     assert.match(calls, /get-function-configuration --function-name telltail-staging-web/);
     assert.match(calls, /get-function-configuration --function-name telltail-staging-analysis/);
@@ -152,7 +154,7 @@ for (const [scenario, error] of [
   ['update-error', 'AWS CLI error'], ['wait-error', 'AccessDenied'],
   ['hash-error', 'AccessDenied'], ['output-error', 'AccessDenied'],
   ['tampered', 'digest differs'], ['tampered-worker', 'analysis package digest differs'],
-  ['open', 'accepted an unsigned webhook'],
+  ['stale', 'Unexpected live web revision'], ['open', 'accepted an unsigned webhook'],
 ]) {
   test('deployment stops on ' + scenario, () => {
     const {status, stderr, stdout, calls} = simulate(scenario);

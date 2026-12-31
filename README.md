@@ -57,7 +57,7 @@ This is a local, single-process prototype. Before public use it needs a deployme
 
 ## Ring connection test
 
-The [CDK app](infra/staging-stack.mjs) defines a protected bootstrap, a bounded infrastructure stack and the service. After [one-time enrollment](docs/AWS-Staging.md), [GitHub Actions](.github/workflows/pipeline.yml) tests pull requests and deploys the infrastructure and app in order on pushes to `main`. Run `make aws-deps` once, then `make aws-synth` for local tests and synthesis without AWS credentials.
+The [CDK app](infra/staging-stack.mjs) defines the foundation, infrastructure and service stacks. After [one-time enrollment](docs/AWS-Staging.md), [GitHub Actions](.github/workflows/pipeline.yml) tests pull requests and deploys all three in order on pushes to `main`. Run `make aws-deps` once, then `make aws-synth` for local tests and synthesis without AWS credentials.
 
 An opt-in [Ring staging mode](docs/Ring-Staging.md) connects one household to one Ring account. The owner can share the diary and meal schedule with one other Gmail account through **Settings → Household**. Only the owner can change the profile, Ring connection, camera or sharing. It accepts signed events for the chosen camera during the dry meal windows. By default, webhooks only record motion receipts. In AWS staging, the owner can separately confirm one in-memory check of up to five seconds from the latest eligible event. The browser receives only the requested duration and track counts. The [Phase 2 and 3 staging design](docs/Analysis-Staging.md) adds owner-controlled analysis and encrypted daily entries. It starts off. Push alerts remain off. The normal preview and Google-only server leave these routes disabled.
 

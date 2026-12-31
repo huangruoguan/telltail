@@ -147,6 +147,10 @@ export class StagingStack extends Stack {
   constructor(scope, id, props, foundation) {
     super(scope, id, props);
     const {api, role, state, config, logGroup, analysis} = foundation.resources;
+    const releasedAt = new CfnParameter(this, 'ReleasedAt', {
+      type:'String', default:'local', allowedPattern:'local|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z',
+      description:'UTC time when GitHub submitted this web deployment.',
+    });
     const web = new lambda.Function(this, 'Web', {
       functionName, role, logGroup,
       runtime: lambda.Runtime.NODEJS_24_X,
@@ -156,6 +160,7 @@ export class StagingStack extends Stack {
       memorySize: 512,
       timeout: Duration.seconds(27),
       environment: {
+        RELEASED_AT: releasedAt.valueAsString,
         PILOT_TABLE: state.tableName,
         PILOT_SECRET: config.ref,
         PILOT_ORIGIN: api.apiEndpoint,

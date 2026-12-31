@@ -13,6 +13,7 @@ types=(AWS::Lambda::Function AWS::Lambda::Permission AWS::ApiGatewayV2::Route
        AWS::ApiGatewayV2::Stage AWS::ApiGatewayV2::Integration)
 args=(--stack-name "$stack" --template-body "file://$template"
       --role-arn "arn:aws:iam::$TARGET_ACCOUNT:role/$stack-cloudformation"
+      --parameters "ParameterKey=ReleasedAt,ParameterValue=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       --resource-types "${types[@]}")
 failure() {
   printf '%s\n' "$1" >&2
@@ -90,6 +91,10 @@ done
 url=$(checked_aws cloudformation describe-stacks --stack-name "$stack" \
   --query "Stacks[0].Outputs[?OutputKey=='WebhookURL'].OutputValue | [0]" --output text)
 [[ "$url" =~ ^https://[a-z0-9]+\.execute-api\.us-east-2\.amazonaws\.com/ring/webhook$ ]] || failure "Unexpected API endpoint."
+origin=${url%/ring/webhook}
+version=$(curl --silent --fail --max-time 15 "$origin/version.json") || failure "Release metadata unavailable."
+jq -e --arg sha "${GITHUB_SHA:0:12}" '.revision==$sha and (.releasedAt|type=="string")' <<<"$version" >/dev/null 2>&1 || failure "Unexpected live web revision."
+printf '[Open TellTail](%s/) · verified build `%s`\n' "$origin" "${GITHUB_SHA:0:8}" >> "$GITHUB_STEP_SUMMARY"
 # A missing signature must be rejected even while the integration secret is empty.
 for attempt in 1 2 3 4 5; do
   code=$(curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' \

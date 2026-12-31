@@ -3,6 +3,8 @@ import {
   aws_iam as iam, aws_s3 as s3,
 } from 'aws-cdk-lib';
 
+import {foundationExecution} from './foundation-execution.mjs';
+
 export const region = 'us-east-2';
 export const service = 'telltail-staging';
 export const infrastructureName = 'telltail-infrastructure';
@@ -120,6 +122,7 @@ function addInfrastructureDelivery(stack, providerArn, roles) {
     'aws:cloudformation:stack-name', 'aws:cloudformation:logical-id');
   const execution = new iam.Role(stack, 'InfraExecution', {
     roleName: infrastructureName + '-cloudformation',
+    description: 'Apply TellTail runtime grants and the analysis queue mapping in Ohio.',
     assumedBy: new iam.ServicePrincipal('cloudformation.amazonaws.com'),
     inlinePolicies: {ApplyInfrastructure: policy([
       allow(['iam:GetRolePolicy'], roles.map(r => r.roleArn)),
@@ -145,6 +148,9 @@ function addInfrastructureDelivery(stack, providerArn, roles) {
   });
   const stackArn = name => stack.formatArn({service: 'cloudformation', resource: 'stack', resourceName: name + '/*'});
   const target = stackArn(infrastructureName);
+  const foundation = stackArn('telltail-foundation');
+  const baseRole = foundationExecution(stack);
+  const targets = [target, foundation];
   const named = {StringLike: {'cloudformation:ChangeSetName': 'telltail-ci-*'}};
   const ciChangeSets = {'cloudformation:ChangeSetName': ['telltail-ci-*',
     stack.formatArn({service: 'cloudformation', resource: 'changeSet', resourceName: 'telltail-ci-*/*'})]};
@@ -155,16 +161,18 @@ function addInfrastructureDelivery(stack, providerArn, roles) {
       [issuer + ':job_workflow_ref']: workflow.replace('/deploy.yml@', '/infrastructure.yml@'),
     }}),
     inlinePolicies: {PublishInfrastructure: policy([
-      pass([execution], 'cloudformation.amazonaws.com'),
-      allow(['cloudformation:GetTemplate'], [stackArn('telltail-foundation'), target]),
-      allow(['cloudformation:DescribeStacks'], [target, stackArn(service)]),
-      allow(['cloudformation:CreateChangeSet'], [target], {...named,
-        ArnEquals: {'cloudformation:RoleArn': execution.roleArn},
-        Null: {'cloudformation:TemplateUrl': 'true', 'cloudformation:ImportResourceTypes': 'true'},
-      }),
-      // Only the read may proceed without a name in IAM context. Both writes require it.
-      allow(['cloudformation:DescribeChangeSet'], [target], {StringLikeIfExists: ciChangeSets}),
-      allow(['cloudformation:ExecuteChangeSet'], [target], {StringLike: ciChangeSets}),
+      pass([execution,baseRole], 'cloudformation.amazonaws.com'),
+      allow(['cloudformation:GetTemplate','cloudformation:ListChangeSets'],targets),
+      allow(['cloudformation:DescribeStacks'], [...targets, stackArn(service)]),
+      allow(['cloudformation:DescribeStackEvents'], targets),
+      ...[[target,execution],[foundation,baseRole]].map(([arn,role])=>
+        allow(['cloudformation:CreateChangeSet'], [arn], {...named,
+          ArnEquals: {'cloudformation:RoleArn': role.roleArn},
+          Null: {'cloudformation:TemplateUrl':'true','cloudformation:ImportResourceTypes':'true'},
+        })),
+      // Only the read may proceed without a name in IAM context. All writes require it.
+      allow(['cloudformation:DescribeChangeSet'], targets, {StringLikeIfExists: ciChangeSets}),
+      allow(['cloudformation:ExecuteChangeSet','cloudformation:DeleteChangeSet'], targets, {StringLike: ciChangeSets}),
     ])},
   });
 }

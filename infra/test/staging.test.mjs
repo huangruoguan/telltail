@@ -78,7 +78,7 @@ function grants(identity, expected) {
 }
 
 test('OIDC accepts only the immutable repository identity on main through the release workflow', () => {
-  template.resourceCountIs('AWS::IAM::Role', 6);
+  template.resourceCountIs('AWS::IAM::Role', 7);
   const provider = single('AWS::IAM::OIDCProvider');
   assert.equal(provider.Url, 'https://token.actions.githubusercontent.com');
   assert.deepEqual(provider.ClientIdList, ['sts.amazonaws.com']);
@@ -205,6 +205,7 @@ test('configuration stays out of the template and Lambda environment', () => {
   }
   assert.deepEqual(base.Outputs.OpenAISecretArn.Value, openAI.ref);
   assert.deepEqual(web.Environment.Variables, {
+    RELEASED_AT: {Ref:'ReleasedAt'},
     PILOT_TABLE: table.ref, PILOT_SECRET: config.ref, PILOT_ORIGIN: api.attr('ApiEndpoint'), JOBS_URL: jobs.ref,
   });
   assert.equal(web.Handler, 'aws/index.handler');
@@ -373,6 +374,10 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
   });
   assert.equal((await send('POST', '/ring/webhook')).statusCode, 401);
   assert.equal(reads, 0);
+  const build = await send('GET','/version.json');
+  assert.equal(build.headers['cache-control'],'no-store');
+  assert.equal(JSON.parse(build.body).revision,process.env.TELLTAIL_REVISION?.slice(0,12) || '__TELLTAIL_BUILD__');
+  assert.equal(reads,0);
   const page = await send('GET', '/');
   assert.equal(page.statusCode, 200);
   assert.deepEqual(Buffer.from(page.body, page.isBase64Encoded ? 'base64' : 'utf8'),
@@ -388,44 +393,45 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
   assert.equal((await send('GET', '/assets/unknown.webp')).statusCode, 404);
 });
 
-test('infrastructure workflow cannot modify the foundation or bypass the change set and its own service role', () => {
-  assert.equal(publisher.RoleName, 'telltail-infrastructure-github');
+test('infrastructure workflow pins both stacks to separate service roles and CI previews', () => {
+  const deployer=getRole('FoundationExecution');
+  assert.equal(deployer.RoleName,'telltail-foundation-cloudformation');
+  assert.deepEqual(deployer.AssumeRolePolicyDocument,apply.AssumeRolePolicyDocument);
+  assert.equal(publisher.RoleName,'telltail-infrastructure-github');
   const trust=structuredClone(github.AssumeRolePolicyDocument);
   trust.Statement[0].Condition.StringEquals['token.actions.githubusercontent.com:job_workflow_ref'] =
     'huangruoguan/telltail/.github/workflows/infrastructure.yml@refs/heads/main';
   assert.deepEqual(publisher.AssumeRolePolicyDocument,trust);
-  const a=grants(publisher,['iam:PassRole','cloudformation:GetTemplate','cloudformation:DescribeStacks',
-    'cloudformation:CreateChangeSet','cloudformation:DescribeChangeSet','cloudformation:ExecuteChangeSet']);
-  const target=name=>({'Fn::Join':['',['arn:aws:cloudformation:us-east-2:',{Ref:'AWS::AccountId'},':stack/telltail-'+name+'/*']]});
-  assert.deepEqual(a['iam:PassRole'].Resource,apply.attr('Arn'));
-  assert.deepEqual(a['iam:PassRole'].Condition,{StringEquals:{'iam:PassedToService':'cloudformation.amazonaws.com'}});
-  assert.deepEqual(a['cloudformation:GetTemplate'].Resource,[target('foundation'),target('infrastructure')]);
-  assert.deepEqual(a['cloudformation:DescribeStacks'].Resource,[target('infrastructure'),target('staging')]);
-  assert.deepEqual(a['cloudformation:CreateChangeSet'], {
-    Effect:'Allow', Action:'cloudformation:CreateChangeSet', Resource:target('infrastructure'),
-    Condition:{
-      StringLike:{'cloudformation:ChangeSetName':'telltail-ci-*'},
-      ArnEquals:{'cloudformation:RoleArn':apply.attr('Arn')},
-      Null:{'cloudformation:TemplateUrl':'true','cloudformation:ImportResourceTypes':'true'},
-    },
-  });
-});
-
-test('only DescribeChangeSet tolerates a missing name and only on the Ohio infrastructure stack', () => {
-  const resource={'Fn::Join':['',['arn:aws:cloudformation:us-east-2:',{Ref:'AWS::AccountId'},
-    ':stack/telltail-infrastructure/*']]};
-  const names={'cloudformation:ChangeSetName':['telltail-ci-*',{'Fn::Join':['',[
-    'arn:aws:cloudformation:us-east-2:',{Ref:'AWS::AccountId'},':changeSet/telltail-ci-*/*']]}]};
   const statements=publisher.Policies[0].PolicyDocument.Statement;
   const rules=action=>statements.filter(s=>[s.Action].flat().includes(action));
-  assert.deepEqual(rules('cloudformation:DescribeChangeSet'), [{
-    Effect:'Allow', Action:'cloudformation:DescribeChangeSet', Resource:resource,
-    Condition:{StringLikeIfExists:names},
-  }]);
-  assert.deepEqual(rules('cloudformation:ExecuteChangeSet'), [{
-    Effect:'Allow', Action:'cloudformation:ExecuteChangeSet', Resource:resource,
-    Condition:{StringLike:names},
-  }]);
+  const target=name=>({'Fn::Join':['',['arn:aws:cloudformation:us-east-2:',{Ref:'AWS::AccountId'},':stack/telltail-'+name+'/*']]});
+  const names={'cloudformation:ChangeSetName':['telltail-ci-*',{'Fn::Join':['',[
+    'arn:aws:cloudformation:us-east-2:',{Ref:'AWS::AccountId'},':changeSet/telltail-ci-*/*']]}]};
+  assert.deepEqual(statements.flatMap(s=>s.Action).sort(),['iam:PassRole',...['GetTemplate','DescribeStacks',
+    'ListChangeSets','DescribeStackEvents','CreateChangeSet','CreateChangeSet','ExecuteChangeSet',
+    'DescribeChangeSet','DeleteChangeSet'].map(x=>'cloudformation:'+x)].sort());
+  const [pass]=rules('iam:PassRole');
+  assert.deepEqual(new Set(pass.Resource),new Set([apply.attr('Arn'),deployer.attr('Arn')]));
+  assert.deepEqual(pass.Condition,{StringEquals:{'iam:PassedToService':'cloudformation.amazonaws.com'}});
+  for(const [name,role] of [['foundation',deployer],['infrastructure',apply]]){
+    const rule=rules('cloudformation:CreateChangeSet').find(s=>JSON.stringify(s.Resource)===JSON.stringify(target(name)));
+    assert.deepEqual(rule.Condition,{StringLike:{'cloudformation:ChangeSetName':'telltail-ci-*'},
+      ArnEquals:{'cloudformation:RoleArn':role.attr('Arn')},
+      Null:{'cloudformation:TemplateUrl':'true','cloudformation:ImportResourceTypes':'true'}});
+  }
+  for(const op of ['DescribeChangeSet','ExecuteChangeSet','DeleteChangeSet']){
+    const [rule]=rules('cloudformation:'+op);
+    assert.deepEqual(rule.Resource,['foundation','infrastructure'].map(target));
+    assert.deepEqual(rule.Condition,{[op==='DescribeChangeSet'?'StringLikeIfExists':'StringLike']:names});
+  }
+  for(const s of deployer.Policies[0].PolicyDocument.Statement){
+    assert.equal(s.Effect,'Allow');
+    assert.doesNotMatch(JSON.stringify(s.Action),/\*|PassRole|SecretValue|Item|Query|Scan|GetObject|AssumeRole|InvokeFunction|DeleteTable|UpdateAssumeRolePolicy|GetLogEvents/);
+    if(s.Resource==='*'){
+      assert.equal(s.Action,'logs:DescribeLogGroups');
+      assert.equal(s.Condition.StringEquals['aws:RequestedRegion'],'us-east-2');
+    } else for(const arn of [s.Resource].flat())assert.match(JSON.stringify(arn),/telltail-/);
+  }
 });
 
 test('only two runtime roles have boundaries, each exactly covering the baseline and approved supplement',()=>{
@@ -487,7 +493,7 @@ test('infrastructure execution is restricted to bounded role policies and worker
 // Phase 1. Replay it against its original schema, never against the live WIF
 // proposal. Its pinned Phase 1 digest also catches unrelated bootstrap edits.
 function legacyEnrollment() {
-  const legacy=structuredClone(base);
+  const legacy=JSON.parse(readFileSync(new URL('./fixtures/pre-automation.json',import.meta.url)));
   for (const name of ['OpenAIIdentityProviderId','OpenAIServiceAccountId']) {
     delete legacy.Parameters[name];
     delete legacy.Outputs[name+'Output'];

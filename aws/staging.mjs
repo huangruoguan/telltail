@@ -86,6 +86,12 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
       const internal=enqueue && event.analysisJob && Object.keys(event).length===1;
       const method=rc?.http?.method;
       if(!internal && (event.version!=='2.0' || rc?.domainName!==host || incoming.host!==host)) return error(403);
+      // Public release metadata uses no secrets, sessions, storage or camera calls.
+      if(method==='GET' && path==='/version.json') {
+        const at=process.env.RELEASED_AT;
+        return {statusCode:200,headers:{'cache-control':'no-store','content-type':'application/json'},
+          body:JSON.stringify({revision:'__TELLTAIL_BUILD__',releasedAt:/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(at)?at:null})};
+      }
       const asset=method==='GET' && isPublicAsset(path);
       if(!internal && !asset && !dynamic.has(method+' '+path)) return error(404);
       if(query.length>4096 || (event.body?.length??0)>90000) return error(413);

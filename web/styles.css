@@ -291,3 +291,4 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
 .camera:has(:checked){background:var(--accent-wash);border-color:var(--accent)}
 .camera input{accent-color:var(--accent);margin:0 0 0 auto;order:2;flex:none;width:18px;height:18px;min-height:0;padding:0}
 @media(min-width:701px) and (max-width:840px){.account .sample{display:flex}.account{gap:8px}.sample{font-size:12px}}
+.build-info {text-align:center; font-size: .78rem; opacity: .75; margin: 1.4rem 0;}

@@ -1,0 +1,1933 @@
+{
+ "Resources": {
+  "ApiF70053CD": {
+   "Type": "AWS::ApiGatewayV2::Api",
+   "Properties": {
+    "Name": "telltail-staging",
+    "ProtocolType": "HTTP"
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/Api/Resource"
+   }
+  },
+  "State1C20CC9A": {
+   "Type": "AWS::DynamoDB::Table",
+   "Properties": {
+    "AttributeDefinitions": [
+     {
+      "AttributeName": "pk",
+      "AttributeType": "S"
+     }
+    ],
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+     {
+      "AttributeName": "pk",
+      "KeyType": "HASH"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/State/Resource"
+   }
+  },
+  "Config": {
+   "Type": "AWS::SecretsManager::Secret",
+   "Properties": {
+    "Description": "Telltail Ring staging, Google OAuth and pilot encryption key. Set separately."
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/Config"
+   }
+  },
+  "Logs6819BB44": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "LogGroupName": "/aws/lambda/telltail-staging-web",
+    "RetentionInDays": 7
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/Logs/Resource"
+   }
+  },
+  "OpenAI": {
+   "Type": "AWS::SecretsManager::Secret",
+   "Properties": {
+    "Description": "Telltail staging analysis project key. Leave empty until approved."
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/OpenAI"
+   }
+  },
+  "AnalysisFailuresD62CE1F7": {
+   "Type": "AWS::SQS::Queue",
+   "Properties": {
+    "MaximumMessageSize": 4096,
+    "MessageRetentionPeriod": 172800,
+    "QueueName": "telltail-staging-analysis-failures",
+    "RedriveAllowPolicy": {
+     "redrivePermission": "byQueue",
+     "sourceQueueArns": [
+      {
+       "Fn::Join": [
+        "",
+        [
+         "arn:aws:sqs:us-east-2:",
+         {
+          "Ref": "AWS::AccountId"
+         },
+         ":telltail-staging-analysis-jobs"
+        ]
+       ]
+      }
+     ]
+    },
+    "SqsManagedSseEnabled": true
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/AnalysisFailures/Resource"
+   }
+  },
+  "AnalysisFailuresPolicy2810A97B": {
+   "Type": "AWS::SQS::QueuePolicy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sqs:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "AnalysisFailuresD62CE1F7",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Queues": [
+     {
+      "Ref": "AnalysisFailuresD62CE1F7"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/AnalysisFailures/Policy/Resource"
+   }
+  },
+  "AnalysisJobsF8F1C005": {
+   "Type": "AWS::SQS::Queue",
+   "Properties": {
+    "MaximumMessageSize": 4096,
+    "MessageRetentionPeriod": 86400,
+    "QueueName": "telltail-staging-analysis-jobs",
+    "RedriveAllowPolicy": {
+     "redrivePermission": "denyAll"
+    },
+    "RedrivePolicy": {
+     "deadLetterTargetArn": {
+      "Fn::GetAtt": [
+       "AnalysisFailuresD62CE1F7",
+       "Arn"
+      ]
+     },
+     "maxReceiveCount": 5
+    },
+    "SqsManagedSseEnabled": true,
+    "VisibilityTimeout": 2520
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/AnalysisJobs/Resource"
+   }
+  },
+  "AnalysisJobsPolicy1ECF90CF": {
+   "Type": "AWS::SQS::QueuePolicy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sqs:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "AnalysisJobsF8F1C005",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Queues": [
+     {
+      "Ref": "AnalysisJobsF8F1C005"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/AnalysisJobs/Policy/Resource"
+   }
+  },
+  "AnalysisLogs6DB9BEE5": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "LogGroupName": "/aws/lambda/telltail-staging-analysis",
+    "RetentionInDays": 7
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/AnalysisLogs/Resource"
+   }
+  },
+  "AnalysisRoleBoundary63A35D9E": {
+   "Type": "AWS::IAM::ManagedPolicy",
+   "Properties": {
+    "Description": "",
+    "Path": "/",
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:GetWebIdentityToken",
+       "Condition": {
+        "ArnEquals": {
+         "lambda:SourceFunctionArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":function:telltail-staging-analysis"
+           ]
+          ]
+         }
+        },
+        "StringEquals": {
+         "aws:RequestedRegion": "us-east-2",
+         "sts:SigningAlgorithm": "ES384",
+         "sts:SubjectMode": "AWSIdentity"
+        },
+        "Null": {
+         "sts:IdentityTokenAudience": "false"
+        },
+        "ForAllValues:StringEquals": {
+         "sts:IdentityTokenAudience": [
+          "https://api.openai.com/v1"
+         ]
+        },
+        "NumericLessThanEquals": {
+         "sts:DurationSeconds": 300
+        }
+       },
+       "Effect": "Allow",
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:ReceiveMessage"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "AnalysisJobsF8F1C005",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "AnalysisLogs6DB9BEE5",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "lambda:InvokeFunction",
+       "Condition": {
+        "ArnEquals": {
+         "lambda:SourceFunctionArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":function:telltail-staging-analysis"
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:aws:lambda:us-east-2:",
+          {
+           "Ref": "AWS::AccountId"
+          },
+          ":function:telltail-staging-web"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/AnalysisRoleBoundary/Resource"
+   }
+  },
+  "AnalysisRoleB82598CC": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PermissionsBoundary": {
+     "Ref": "AnalysisRoleBoundary63A35D9E"
+    },
+    "Policies": [
+     {
+      "PolicyDocument": {
+       "Statement": [
+        {
+         "Action": "sts:GetWebIdentityToken",
+         "Condition": {
+          "ArnEquals": {
+           "lambda:SourceFunctionArn": {
+            "Fn::Join": [
+             "",
+             [
+              "arn:aws:lambda:us-east-2:",
+              {
+               "Ref": "AWS::AccountId"
+              },
+              ":function:telltail-staging-analysis"
+             ]
+            ]
+           }
+          },
+          "StringEquals": {
+           "aws:RequestedRegion": "us-east-2",
+           "sts:SigningAlgorithm": "ES384",
+           "sts:SubjectMode": "AWSIdentity"
+          },
+          "Null": {
+           "sts:IdentityTokenAudience": "false"
+          },
+          "ForAllValues:StringEquals": {
+           "sts:IdentityTokenAudience": [
+            "https://api.openai.com/v1"
+           ]
+          },
+          "NumericLessThanEquals": {
+           "sts:DurationSeconds": 300
+          }
+         },
+         "Effect": "Allow",
+         "Resource": "*"
+        },
+        {
+         "Action": [
+          "sqs:DeleteMessage",
+          "sqs:GetQueueAttributes",
+          "sqs:ReceiveMessage"
+         ],
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::GetAtt": [
+           "AnalysisJobsF8F1C005",
+           "Arn"
+          ]
+         }
+        },
+        {
+         "Action": [
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+         ],
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::GetAtt": [
+           "AnalysisLogs6DB9BEE5",
+           "Arn"
+          ]
+         }
+        }
+       ],
+       "Version": "2012-10-17"
+      },
+      "PolicyName": "Analysis"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/AnalysisRole/Resource"
+   }
+  },
+  "RuntimeRoleBoundaryCB7F4DD3": {
+   "Type": "AWS::IAM::ManagedPolicy",
+   "Properties": {
+    "Description": "",
+    "Path": "/",
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "Config"
+       }
+      },
+      {
+       "Action": "dynamodb:UpdateItem",
+       "Condition": {
+        "Null": {
+         "dynamodb:LeadingKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+         "dynamodb:LeadingKeys": [
+          "staging-v1"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "State1C20CC9A",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "Logs6819BB44",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "dynamodb:GetItem",
+       "Condition": {
+        "ArnEquals": {
+         "lambda:SourceFunctionArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":function:telltail-staging-web"
+           ]
+          ]
+         }
+        },
+        "Null": {
+         "dynamodb:LeadingKeys": "false"
+        },
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "ANALYSIS#STATE",
+          "DIARY#????-??-??"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "State1C20CC9A",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "dynamodb:UpdateItem",
+       "Condition": {
+        "ArnEquals": {
+         "lambda:SourceFunctionArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":function:telltail-staging-web"
+           ]
+          ]
+         }
+        },
+        "Null": {
+         "dynamodb:LeadingKeys": "false"
+        },
+        "ForAllValues:StringLike": {
+         "dynamodb:LeadingKeys": [
+          "ANALYSIS#STATE",
+          "DIARY#????-??-??"
+         ]
+        },
+        "ForAnyValue:StringEquals": {
+         "dynamodb:EnclosingOperation": [
+          "TransactWriteItems"
+         ]
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "State1C20CC9A",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "sqs:SendMessage",
+       "Condition": {
+        "ArnEquals": {
+         "lambda:SourceFunctionArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":function:telltail-staging-web"
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "AnalysisJobsF8F1C005",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/RuntimeRoleBoundary/Resource"
+   }
+  },
+  "RuntimeRoleFD8790A4": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PermissionsBoundary": {
+     "Ref": "RuntimeRoleBoundaryCB7F4DD3"
+    },
+    "Policies": [
+     {
+      "PolicyDocument": {
+       "Statement": [
+        {
+         "Action": "secretsmanager:GetSecretValue",
+         "Effect": "Allow",
+         "Resource": {
+          "Ref": "Config"
+         }
+        },
+        {
+         "Action": "dynamodb:UpdateItem",
+         "Condition": {
+          "Null": {
+           "dynamodb:LeadingKeys": "false"
+          },
+          "ForAllValues:StringEquals": {
+           "dynamodb:LeadingKeys": [
+            "staging-v1"
+           ]
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::GetAtt": [
+           "State1C20CC9A",
+           "Arn"
+          ]
+         }
+        },
+        {
+         "Action": [
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+         ],
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::GetAtt": [
+           "Logs6819BB44",
+           "Arn"
+          ]
+         }
+        }
+       ],
+       "Version": "2012-10-17"
+      },
+      "PolicyName": "TelltailPilot"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/RuntimeRole/Resource"
+   }
+  },
+  "Provider": {
+   "Type": "AWS::IAM::OIDCProvider",
+   "Properties": {
+    "ClientIdList": [
+     "sts.amazonaws.com"
+    ],
+    "Url": "https://token.actions.githubusercontent.com"
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/Provider"
+   },
+   "Condition": "CreateProvider"
+  },
+  "ReleasesE6BA3EBF": {
+   "Type": "AWS::S3::Bucket",
+   "Properties": {
+    "BucketEncryption": {
+     "ServerSideEncryptionConfiguration": [
+      {
+       "ServerSideEncryptionByDefault": {
+        "SSEAlgorithm": "AES256"
+       }
+      }
+     ]
+    },
+    "BucketName": {
+     "Fn::Sub": "telltail-1517973494-${AWS::AccountId}-${AWS::Region}"
+    },
+    "LifecycleConfiguration": {
+     "Rules": [
+      {
+       "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 30
+       },
+       "Status": "Enabled"
+      }
+     ]
+    },
+    "OwnershipControls": {
+     "Rules": [
+      {
+       "ObjectOwnership": "BucketOwnerEnforced"
+      }
+     ]
+    },
+    "PublicAccessBlockConfiguration": {
+     "BlockPublicAcls": true,
+     "BlockPublicPolicy": true,
+     "IgnorePublicAcls": true,
+     "RestrictPublicBuckets": true
+    },
+    "VersioningConfiguration": {
+     "Status": "Enabled"
+    }
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/Releases/Resource"
+   }
+  },
+  "ReleasesPolicyC230B9E5": {
+   "Type": "AWS::S3::BucketPolicy",
+   "Properties": {
+    "Bucket": {
+     "Ref": "ReleasesE6BA3EBF"
+    },
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "s3:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ReleasesE6BA3EBF",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ReleasesE6BA3EBF",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/Releases/Policy/Resource"
+   }
+  },
+  "ExecutionB02F1F83": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "cloudformation.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Policies": [
+     {
+      "PolicyDocument": {
+       "Statement": [
+        {
+         "Action": "iam:PassRole",
+         "Condition": {
+          "StringEquals": {
+           "iam:PassedToService": "lambda.amazonaws.com"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": [
+          {
+           "Fn::GetAtt": [
+            "AnalysisRoleB82598CC",
+            "Arn"
+           ]
+          },
+          {
+           "Fn::GetAtt": [
+            "RuntimeRoleFD8790A4",
+            "Arn"
+           ]
+          }
+         ]
+        },
+        {
+         "Action": "s3:GetObject",
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            {
+             "Fn::GetAtt": [
+              "ReleasesE6BA3EBF",
+              "Arn"
+             ]
+            },
+            "/*.zip"
+           ]
+          ]
+         }
+        },
+        {
+         "Action": [
+          "lambda:CreateFunction",
+          "lambda:DeleteFunction",
+          "lambda:GetFunction",
+          "lambda:GetFunctionConfiguration",
+          "lambda:ListTags",
+          "lambda:TagResource",
+          "lambda:UntagResource",
+          "lambda:UpdateFunctionCode",
+          "lambda:UpdateFunctionConfiguration"
+         ],
+         "Effect": "Allow",
+         "Resource": [
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:aws:lambda:us-east-2:",
+             {
+              "Ref": "AWS::AccountId"
+             },
+             ":function:telltail-staging-analysis"
+            ]
+           ]
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:aws:lambda:us-east-2:",
+             {
+              "Ref": "AWS::AccountId"
+             },
+             ":function:telltail-staging-web"
+            ]
+           ]
+          }
+         ]
+        },
+        {
+         "Action": [
+          "lambda:GetPolicy",
+          "lambda:RemovePermission"
+         ],
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":function:telltail-staging-web"
+           ]
+          ]
+         }
+        },
+        {
+         "Action": "lambda:AddPermission",
+         "Condition": {
+          "StringEquals": {
+           "lambda:Principal": "apigateway.amazonaws.com"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":function:telltail-staging-web"
+           ]
+          ]
+         }
+        },
+        {
+         "Action": [
+          "apigateway:DELETE",
+          "apigateway:GET",
+          "apigateway:PATCH",
+          "apigateway:POST"
+         ],
+         "Effect": "Allow",
+         "Resource": [
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:",
+             {
+              "Ref": "AWS::Partition"
+             },
+             ":apigateway:us-east-2::/apis/",
+             {
+              "Ref": "ApiF70053CD"
+             },
+             "/integrations"
+            ]
+           ]
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:",
+             {
+              "Ref": "AWS::Partition"
+             },
+             ":apigateway:us-east-2::/apis/",
+             {
+              "Ref": "ApiF70053CD"
+             },
+             "/integrations/*"
+            ]
+           ]
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:",
+             {
+              "Ref": "AWS::Partition"
+             },
+             ":apigateway:us-east-2::/apis/",
+             {
+              "Ref": "ApiF70053CD"
+             },
+             "/routes"
+            ]
+           ]
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:",
+             {
+              "Ref": "AWS::Partition"
+             },
+             ":apigateway:us-east-2::/apis/",
+             {
+              "Ref": "ApiF70053CD"
+             },
+             "/routes/*"
+            ]
+           ]
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:",
+             {
+              "Ref": "AWS::Partition"
+             },
+             ":apigateway:us-east-2::/apis/",
+             {
+              "Ref": "ApiF70053CD"
+             },
+             "/stages"
+            ]
+           ]
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:",
+             {
+              "Ref": "AWS::Partition"
+             },
+             ":apigateway:us-east-2::/apis/",
+             {
+              "Ref": "ApiF70053CD"
+             },
+             "/stages/*"
+            ]
+           ]
+          }
+         ]
+        },
+        {
+         "Action": "apigateway:TagResource",
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:",
+            {
+             "Ref": "AWS::Partition"
+            },
+            ":apigateway:us-east-2::/apis/",
+            {
+             "Ref": "ApiF70053CD"
+            },
+            "/stages"
+           ]
+          ]
+         }
+        }
+       ],
+       "Version": "2012-10-17"
+      },
+      "PolicyName": "ApplyService"
+     }
+    ],
+    "RoleName": "telltail-staging-cloudformation"
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/Execution/Resource"
+   }
+  },
+  "GitHub38B7EEC4": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRoleWithWebIdentity",
+       "Condition": {
+        "StringEquals": {
+         "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+         "token.actions.githubusercontent.com:sub": "repo:huangruoguan@2547877/telltail@1517973494:ref:refs/heads/main",
+         "token.actions.githubusercontent.com:job_workflow_ref": "huangruoguan/telltail/.github/workflows/deploy.yml@refs/heads/main"
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Federated": {
+         "Fn::If": [
+          "CreateProvider",
+          {
+           "Ref": "Provider"
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:",
+             {
+              "Ref": "AWS::Partition"
+             },
+             ":iam::",
+             {
+              "Ref": "AWS::AccountId"
+             },
+             ":oidc-provider/token.actions.githubusercontent.com"
+            ]
+           ]
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Policies": [
+     {
+      "PolicyDocument": {
+       "Statement": [
+        {
+         "Action": "iam:PassRole",
+         "Condition": {
+          "StringEquals": {
+           "iam:PassedToService": "cloudformation.amazonaws.com"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::GetAtt": [
+           "ExecutionB02F1F83",
+           "Arn"
+          ]
+         }
+        },
+        {
+         "Action": "s3:PutObject",
+         "Condition": {
+          "Null": {
+           "s3:if-none-match": "false"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            {
+             "Fn::GetAtt": [
+              "ReleasesE6BA3EBF",
+              "Arn"
+             ]
+            },
+            "/*.zip"
+           ]
+          ]
+         }
+        },
+        {
+         "Action": "lambda:GetFunctionConfiguration",
+         "Effect": "Allow",
+         "Resource": [
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:aws:lambda:us-east-2:",
+             {
+              "Ref": "AWS::AccountId"
+             },
+             ":function:telltail-staging-analysis"
+            ]
+           ]
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:aws:lambda:us-east-2:",
+             {
+              "Ref": "AWS::AccountId"
+             },
+             ":function:telltail-staging-web"
+            ]
+           ]
+          }
+         ]
+        },
+        {
+         "Action": [
+          "cloudformation:CreateStack",
+          "cloudformation:UpdateStack"
+         ],
+         "Condition": {
+          "ArnEquals": {
+           "cloudformation:RoleArn": {
+            "Fn::GetAtt": [
+             "ExecutionB02F1F83",
+             "Arn"
+            ]
+           }
+          },
+          "Null": {
+           "cloudformation:ResourceTypes": "false"
+          },
+          "ForAllValues:StringEquals": {
+           "cloudformation:ResourceTypes": [
+            "AWS::Lambda::Function",
+            "AWS::Lambda::Permission",
+            "AWS::ApiGatewayV2::Route",
+            "AWS::ApiGatewayV2::Stage",
+            "AWS::ApiGatewayV2::Integration"
+           ]
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:cloudformation:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":stack/telltail-staging/*"
+           ]
+          ]
+         }
+        },
+        {
+         "Action": "cloudformation:DescribeStacks",
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:cloudformation:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":stack/telltail-staging/*"
+           ]
+          ]
+         }
+        }
+       ],
+       "Version": "2012-10-17"
+      },
+      "PolicyName": "Publish"
+     }
+    ],
+    "RoleName": "telltail-staging-github"
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/GitHub/Resource"
+   }
+  },
+  "InfraExecutionF08F8EEB": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "cloudformation.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Policies": [
+     {
+      "PolicyDocument": {
+       "Statement": [
+        {
+         "Action": "iam:GetRolePolicy",
+         "Effect": "Allow",
+         "Resource": [
+          {
+           "Fn::GetAtt": [
+            "AnalysisRoleB82598CC",
+            "Arn"
+           ]
+          },
+          {
+           "Fn::GetAtt": [
+            "RuntimeRoleFD8790A4",
+            "Arn"
+           ]
+          }
+         ]
+        },
+        {
+         "Action": [
+          "iam:DeleteRolePolicy",
+          "iam:PutRolePolicy"
+         ],
+         "Condition": {
+          "ArnEquals": {
+           "iam:PermissionsBoundary": {
+            "Ref": "RuntimeRoleBoundaryCB7F4DD3"
+           }
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::GetAtt": [
+           "RuntimeRoleFD8790A4",
+           "Arn"
+          ]
+         }
+        },
+        {
+         "Action": [
+          "iam:DeleteRolePolicy",
+          "iam:PutRolePolicy"
+         ],
+         "Condition": {
+          "ArnEquals": {
+           "iam:PermissionsBoundary": {
+            "Ref": "AnalysisRoleBoundary63A35D9E"
+           }
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::GetAtt": [
+           "AnalysisRoleB82598CC",
+           "Arn"
+          ]
+         }
+        },
+        {
+         "Action": "lambda:CreateEventSourceMapping",
+         "Condition": {
+          "ArnEquals": {
+           "lambda:FunctionArn": {
+            "Fn::Join": [
+             "",
+             [
+              "arn:aws:lambda:us-east-2:",
+              {
+               "Ref": "AWS::AccountId"
+              },
+              ":function:telltail-staging-analysis"
+             ]
+            ]
+           }
+          },
+          "Null": {
+           "aws:TagKeys": "false"
+          },
+          "ForAllValues:StringEquals": {
+           "aws:TagKeys": [
+            "TelltailStack",
+            "aws:cloudformation:stack-id",
+            "aws:cloudformation:stack-name",
+            "aws:cloudformation:logical-id"
+           ]
+          },
+          "StringEquals": {
+           "aws:RequestTag/TelltailStack": "telltail-infrastructure",
+           "aws:RequestedRegion": "us-east-2"
+          },
+          "StringEqualsIfExists": {
+           "aws:RequestTag/aws:cloudformation:stack-name": "telltail-infrastructure",
+           "aws:RequestTag/aws:cloudformation:logical-id": "AnalysisTrigger"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": "*"
+        },
+        {
+         "Action": [
+          "lambda:DeleteEventSourceMapping",
+          "lambda:GetEventSourceMapping",
+          "lambda:UpdateEventSourceMapping"
+         ],
+         "Condition": {
+          "ArnEquals": {
+           "lambda:FunctionArn": {
+            "Fn::Join": [
+             "",
+             [
+              "arn:aws:lambda:us-east-2:",
+              {
+               "Ref": "AWS::AccountId"
+              },
+              ":function:telltail-staging-analysis"
+             ]
+            ]
+           }
+          },
+          "StringEquals": {
+           "aws:ResourceTag/TelltailStack": "telltail-infrastructure"
+          },
+          "StringEqualsIfExists": {
+           "aws:ResourceTag/aws:cloudformation:stack-name": "telltail-infrastructure",
+           "aws:ResourceTag/aws:cloudformation:logical-id": "AnalysisTrigger"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":event-source-mapping:*"
+           ]
+          ]
+         }
+        },
+        {
+         "Action": "lambda:TagResource",
+         "Condition": {
+          "Null": {
+           "aws:TagKeys": "false"
+          },
+          "ForAllValues:StringEquals": {
+           "aws:TagKeys": [
+            "TelltailStack",
+            "aws:cloudformation:stack-id",
+            "aws:cloudformation:stack-name",
+            "aws:cloudformation:logical-id"
+           ]
+          },
+          "StringEquals": {
+           "aws:RequestTag/TelltailStack": "telltail-infrastructure"
+          },
+          "StringEqualsIfExists": {
+           "aws:ResourceTag/TelltailStack": "telltail-infrastructure",
+           "aws:ResourceTag/aws:cloudformation:stack-name": "telltail-infrastructure",
+           "aws:ResourceTag/aws:cloudformation:logical-id": "AnalysisTrigger",
+           "aws:RequestTag/aws:cloudformation:stack-name": "telltail-infrastructure",
+           "aws:RequestTag/aws:cloudformation:logical-id": "AnalysisTrigger"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":event-source-mapping:*"
+           ]
+          ]
+         }
+        },
+        {
+         "Action": "lambda:ListTags",
+         "Condition": {
+          "StringEquals": {
+           "aws:ResourceTag/TelltailStack": "telltail-infrastructure"
+          },
+          "StringEqualsIfExists": {
+           "aws:ResourceTag/aws:cloudformation:stack-name": "telltail-infrastructure",
+           "aws:ResourceTag/aws:cloudformation:logical-id": "AnalysisTrigger"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":event-source-mapping:*"
+           ]
+          ]
+         }
+        },
+        {
+         "Action": "lambda:UntagResource",
+         "Condition": {
+          "Null": {
+           "aws:TagKeys": "false"
+          },
+          "ForAllValues:StringEquals": {
+           "aws:TagKeys": [
+            "TelltailStack"
+           ]
+          },
+          "StringEquals": {
+           "aws:ResourceTag/TelltailStack": "telltail-infrastructure",
+           "aws:ResourceTag/aws:cloudformation:stack-name": "telltail-infrastructure",
+           "aws:ResourceTag/aws:cloudformation:logical-id": "AnalysisTrigger"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:lambda:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":event-source-mapping:*"
+           ]
+          ]
+         }
+        }
+       ],
+       "Version": "2012-10-17"
+      },
+      "PolicyName": "ApplyInfrastructure"
+     }
+    ],
+    "RoleName": "telltail-infrastructure-cloudformation"
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/InfraExecution/Resource"
+   }
+  },
+  "InfraGitHub84A2D7F6": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRoleWithWebIdentity",
+       "Condition": {
+        "StringEquals": {
+         "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+         "token.actions.githubusercontent.com:sub": "repo:huangruoguan@2547877/telltail@1517973494:ref:refs/heads/main",
+         "token.actions.githubusercontent.com:job_workflow_ref": "huangruoguan/telltail/.github/workflows/infrastructure.yml@refs/heads/main"
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Federated": {
+         "Fn::If": [
+          "CreateProvider",
+          {
+           "Ref": "Provider"
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:",
+             {
+              "Ref": "AWS::Partition"
+             },
+             ":iam::",
+             {
+              "Ref": "AWS::AccountId"
+             },
+             ":oidc-provider/token.actions.githubusercontent.com"
+            ]
+           ]
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Policies": [
+     {
+      "PolicyDocument": {
+       "Statement": [
+        {
+         "Action": "iam:PassRole",
+         "Condition": {
+          "StringEquals": {
+           "iam:PassedToService": "cloudformation.amazonaws.com"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::GetAtt": [
+           "InfraExecutionF08F8EEB",
+           "Arn"
+          ]
+         }
+        },
+        {
+         "Action": "cloudformation:GetTemplate",
+         "Effect": "Allow",
+         "Resource": [
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:aws:cloudformation:us-east-2:",
+             {
+              "Ref": "AWS::AccountId"
+             },
+             ":stack/telltail-foundation/*"
+            ]
+           ]
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:aws:cloudformation:us-east-2:",
+             {
+              "Ref": "AWS::AccountId"
+             },
+             ":stack/telltail-infrastructure/*"
+            ]
+           ]
+          }
+         ]
+        },
+        {
+         "Action": "cloudformation:DescribeStacks",
+         "Effect": "Allow",
+         "Resource": [
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:aws:cloudformation:us-east-2:",
+             {
+              "Ref": "AWS::AccountId"
+             },
+             ":stack/telltail-infrastructure/*"
+            ]
+           ]
+          },
+          {
+           "Fn::Join": [
+            "",
+            [
+             "arn:aws:cloudformation:us-east-2:",
+             {
+              "Ref": "AWS::AccountId"
+             },
+             ":stack/telltail-staging/*"
+            ]
+           ]
+          }
+         ]
+        },
+        {
+         "Action": "cloudformation:CreateChangeSet",
+         "Condition": {
+          "StringLike": {
+           "cloudformation:ChangeSetName": "telltail-ci-*"
+          },
+          "ArnEquals": {
+           "cloudformation:RoleArn": {
+            "Fn::GetAtt": [
+             "InfraExecutionF08F8EEB",
+             "Arn"
+            ]
+           }
+          },
+          "Null": {
+           "cloudformation:TemplateUrl": "true",
+           "cloudformation:ImportResourceTypes": "true"
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:cloudformation:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":stack/telltail-infrastructure/*"
+           ]
+          ]
+         }
+        },
+        {
+         "Action": "cloudformation:DescribeChangeSet",
+         "Condition": {
+          "StringLikeIfExists": {
+           "cloudformation:ChangeSetName": [
+            "telltail-ci-*",
+            {
+             "Fn::Join": [
+              "",
+              [
+               "arn:aws:cloudformation:us-east-2:",
+               {
+                "Ref": "AWS::AccountId"
+               },
+               ":changeSet/telltail-ci-*/*"
+              ]
+             ]
+            }
+           ]
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:cloudformation:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":stack/telltail-infrastructure/*"
+           ]
+          ]
+         }
+        },
+        {
+         "Action": "cloudformation:ExecuteChangeSet",
+         "Condition": {
+          "StringLike": {
+           "cloudformation:ChangeSetName": [
+            "telltail-ci-*",
+            {
+             "Fn::Join": [
+              "",
+              [
+               "arn:aws:cloudformation:us-east-2:",
+               {
+                "Ref": "AWS::AccountId"
+               },
+               ":changeSet/telltail-ci-*/*"
+              ]
+             ]
+            }
+           ]
+          }
+         },
+         "Effect": "Allow",
+         "Resource": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:aws:cloudformation:us-east-2:",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":stack/telltail-infrastructure/*"
+           ]
+          ]
+         }
+        }
+       ],
+       "Version": "2012-10-17"
+      },
+      "PolicyName": "PublishInfrastructure"
+     }
+    ],
+    "RoleName": "telltail-infrastructure-github"
+   },
+   "Metadata": {
+    "aws:cdk:path": "telltail-foundation/InfraGitHub/Resource"
+   }
+  }
+ },
+ "Outputs": {
+  "OpenAISecretArn": {
+   "Value": {
+    "Ref": "OpenAI"
+   }
+  },
+  "ExportsOutputRefOpenAIFE82CD37": {
+   "Value": {
+    "Ref": "OpenAI"
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputRefOpenAIFE82CD37"
+   }
+  },
+  "ExportsOutputFnGetAttState1C20CC9AArnF70626CA": {
+   "Value": {
+    "Fn::GetAtt": [
+     "State1C20CC9A",
+     "Arn"
+    ]
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputFnGetAttState1C20CC9AArnF70626CA"
+   }
+  },
+  "ExportsOutputFnGetAttAnalysisJobsF8F1C005ArnB46D5193": {
+   "Value": {
+    "Fn::GetAtt": [
+     "AnalysisJobsF8F1C005",
+     "Arn"
+    ]
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputFnGetAttAnalysisJobsF8F1C005ArnB46D5193"
+   }
+  },
+  "ExportsOutputRefRuntimeRoleFD8790A4BB1F344E": {
+   "Value": {
+    "Ref": "RuntimeRoleFD8790A4"
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputRefRuntimeRoleFD8790A4BB1F344E"
+   }
+  },
+  "ExportsOutputRefAnalysisRoleB82598CC7538199C": {
+   "Value": {
+    "Ref": "AnalysisRoleB82598CC"
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputRefAnalysisRoleB82598CC7538199C"
+   }
+  },
+  "ExportsOutputRefState1C20CC9AB4E57B9B": {
+   "Value": {
+    "Ref": "State1C20CC9A"
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputRefState1C20CC9AB4E57B9B"
+   }
+  },
+  "ExportsOutputRefConfigB3605D69": {
+   "Value": {
+    "Ref": "Config"
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputRefConfigB3605D69"
+   }
+  },
+  "ExportsOutputFnGetAttApiF70053CDApiEndpoint847E7A77": {
+   "Value": {
+    "Fn::GetAtt": [
+     "ApiF70053CD",
+     "ApiEndpoint"
+    ]
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputFnGetAttApiF70053CDApiEndpoint847E7A77"
+   }
+  },
+  "ExportsOutputRefAnalysisJobsF8F1C0051841D012": {
+   "Value": {
+    "Ref": "AnalysisJobsF8F1C005"
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputRefAnalysisJobsF8F1C0051841D012"
+   }
+  },
+  "ExportsOutputRefLogs6819BB446A932AEA": {
+   "Value": {
+    "Ref": "Logs6819BB44"
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputRefLogs6819BB446A932AEA"
+   }
+  },
+  "ExportsOutputFnGetAttRuntimeRoleFD8790A4Arn0EA9A900": {
+   "Value": {
+    "Fn::GetAtt": [
+     "RuntimeRoleFD8790A4",
+     "Arn"
+    ]
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputFnGetAttRuntimeRoleFD8790A4Arn0EA9A900"
+   }
+  },
+  "ExportsOutputRefAnalysisLogs6DB9BEE56C2BD6B0": {
+   "Value": {
+    "Ref": "AnalysisLogs6DB9BEE5"
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputRefAnalysisLogs6DB9BEE56C2BD6B0"
+   }
+  },
+  "ExportsOutputFnGetAttAnalysisRoleB82598CCArnBEF7E394": {
+   "Value": {
+    "Fn::GetAtt": [
+     "AnalysisRoleB82598CC",
+     "Arn"
+    ]
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputFnGetAttAnalysisRoleB82598CCArnBEF7E394"
+   }
+  },
+  "ExportsOutputRefApiF70053CD5653BA4D": {
+   "Value": {
+    "Ref": "ApiF70053CD"
+   },
+   "Export": {
+    "Name": "telltail-foundation:ExportsOutputRefApiF70053CD5653BA4D"
+   }
+  },
+  "OpenAIIdentityProviderIdOutput": {
+   "Value": {
+    "Ref": "OpenAIIdentityProviderId"
+   },
+   "Export": {
+    "Name": "telltail-foundation:OpenAIIdentityProviderId"
+   }
+  },
+  "OpenAIServiceAccountIdOutput": {
+   "Value": {
+    "Ref": "OpenAIServiceAccountId"
+   },
+   "Export": {
+    "Name": "telltail-foundation:OpenAIServiceAccountId"
+   }
+  },
+  "GitHubRoleArn": {
+   "Value": {
+    "Fn::GetAtt": [
+     "GitHub38B7EEC4",
+     "Arn"
+    ]
+   }
+  },
+  "ReleaseBucket": {
+   "Value": {
+    "Ref": "ReleasesE6BA3EBF"
+   }
+  },
+  "ConfigArn": {
+   "Value": {
+    "Ref": "Config"
+   }
+  }
+ },
+ "Parameters": {
+  "OpenAIIdentityProviderId": {
+   "Type": "String",
+   "AllowedPattern": "(?!sk-)[A-Za-z0-9_-]{6,128}",
+   "Description": "Non-secret OpenAI workload identity ID. Never supply an API key."
+  },
+  "OpenAIServiceAccountId": {
+   "Type": "String",
+   "AllowedPattern": "(?!sk-)[A-Za-z0-9_-]{6,128}",
+   "Description": "Non-secret OpenAI workload identity ID. Never supply an API key."
+  },
+  "ReuseGitHubProvider": {
+   "Type": "String",
+   "Default": "false",
+   "AllowedValues": [
+    "false",
+    "true"
+   ],
+   "Description": "Choose true if this account already has the GitHub Actions OIDC provider for sts.amazonaws.com."
+  }
+ },
+ "Conditions": {
+  "CreateProvider": {
+   "Fn::Equals": [
+    {
+     "Ref": "ReuseGitHubProvider"
+    },
+    "false"
+   ]
+  }
+ }
+}

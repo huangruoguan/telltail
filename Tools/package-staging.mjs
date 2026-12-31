@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {chmodSync,copyFileSync,lstatSync,mkdirSync,mkdtempSync,renameSync,realpathSync,rmSync,utimesSync} from 'node:fs';
+import {chmodSync,copyFileSync,readFileSync,writeFileSync,lstatSync,mkdirSync,mkdtempSync,renameSync,realpathSync,rmSync,utimesSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 
@@ -37,6 +37,13 @@ function buildPackage(name,files) {
       const copy=resolve(work,file);
       mkdirSync(dirname(copy),{recursive:true});
       copyFileSync(source,copy);
+      const sha=process.env.TELLTAIL_REVISION;
+      if(sha && ['web/app.js','web/sw.js','aws/staging.mjs'].includes(file)) {
+        if(!/^[0-9a-f]{40}$/.test(sha)) throw Error('Invalid revision.');
+        const text=readFileSync(copy,'utf8');
+        if(!text.includes('__TELLTAIL_BUILD__')) throw Error('Missing release marker.');
+        writeFileSync(copy,text.replaceAll('__TELLTAIL_BUILD__',sha.slice(0,12)));
+      }
       // Keep the asset hash stable across checkouts and time zones.
       chmodSync(copy,0o644);
       utimesSync(copy,946684800,946684800);

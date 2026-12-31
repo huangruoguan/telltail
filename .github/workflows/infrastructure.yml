@@ -65,7 +65,12 @@ jobs:
           allowed-account-ids: ${{ steps.gate.outputs.account }}
           aws-region: us-east-2
           retry-max-attempts: 3
-      - name: Compare bootstrap, validate changes and apply only the infrastructure stack
+      - name: Apply and verify foundation with existing parameters
+        if: steps.gate.outputs.account != '' && !inputs.after-install
+        env:
+          TARGET_ACCOUNT: ${{ steps.gate.outputs.account }}
+        run: python3 -B .github/scripts/infrastructure.py release foundation
+      - name: Apply and verify runtime grants and queue wiring
         id: apply
         if: steps.gate.outputs.account != ''
         env:

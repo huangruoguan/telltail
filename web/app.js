@@ -344,6 +344,31 @@ async function changeAnalysis(mode) {
     broadcast?.postMessage('update');
   } finally {pending=false}
 }
+const revision='__TELLTAIL_BUILD__';
+let releasedAt, checkingBuild=false, updateReady=false;
+function showBuild() {
+  const el=document.getElementById('build-info');
+  if(el) el.textContent='Build '+revision.slice(0,8)+(releasedAt?' · Deployed '+new Date(releasedAt).toLocaleString():'');
+}
+function applyUpdate() {
+  if(!updateReady || document.hidden || pending || sheet.open) return;
+  updateReady=false;
+  location.reload();
+}
+async function checkBuild() {
+  if(document.hidden || checkingBuild || !/^[a-f0-9]{12}$/.test(revision)) return;
+  checkingBuild=true;
+  try {
+    const result=await fetch('/version.json',{cache:'no-store',credentials:'omit',redirect:'error'});
+    if(!result.ok) return;
+    const info=await result.json();
+    if(!/^[a-f0-9]{12}$/.test(info.revision)) return;
+    updateReady=info.revision!==revision;
+    if(updateReady) applyUpdate();
+    else { releasedAt=info.releasedAt; showBuild(); }
+  } catch { /* An offline resume can continue using the current shell. */ }
+  finally { checkingBuild=false; }
+}
 function settings() {
   const selected = state.cameras.find(c=>c.id===state.selectedCamera);
   const member=state.access==='member';
@@ -358,10 +383,12 @@ function settings() {
     (state.access==='owner'?setting('household','user-round','Household','Share this diary with one person'):'')+
     setting('account','shield-check','Account and privacy',state.demo?'Temporary preview':'Signed in with Google')+
     setting('install','square-plus','Add to Home Screen',localOnly?'Preview on this computer only':'Quick access on your iPhone')+
-    setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section></div>';
+    setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section></div>'+
+    (localOnly?'':'<p class="build-info" id="build-info"></p>');
 }
 function draw(interactive=true) {
   app.innerHTML=top()+'<main class="content">'+({overview,diary:journal,settings}[section]())+'</main>';
+  if(section==='settings') showBuild();
   if (interactive) lockLater();
 }
 function modal(title,body) {
@@ -634,7 +661,9 @@ async function refresh(resuming=false) {
     reconnect('Unable to refresh','Reconnect to load your private diary.');
   }
 }
-document.addEventListener('visibilitychange',()=>refresh(true));
-setInterval(()=>refresh(),30000);
+document.addEventListener('visibilitychange',()=>{checkBuild(); refresh(true)});
+window.addEventListener('pageshow',()=>checkBuild());
+sheet.addEventListener('close',applyUpdate);
+setInterval(()=>{applyUpdate(); refresh()},30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>notify('Offline mode unavailable.'));
 boot();

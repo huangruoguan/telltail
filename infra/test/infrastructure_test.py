@@ -126,6 +126,10 @@ def scenario(case, bootstrap=False):
             elif name==target and case=='bad-role':
                 row['RoleARN']=iam+'unrelated'
             return {'Stacks':[row]}
+        if op=='list-change-sets':
+            return {'Summaries':[]}
+        if op=='describe-stack-events':
+            return {'StackEvents':[]}
         assert name==target
         if op=='create-change-set':
             assert value('--role-arn')==(admin if bootstrap else role)
@@ -216,3 +220,84 @@ with patch('subprocess.run',side_effect=AssertionError('External commands forbid
             raise AssertionError('Unapproved mapping')
         except deploy.__globals__['Stop']:
             pass
+
+
+def foundation_case(case):
+    ctx = deploy.__globals__
+    release, stop = ctx['release_foundation'], ctx['Stop']
+    live=deepcopy(current_foundation)
+    if case!='same':
+        del live['Resources']['InfraExecutionF08F8EEB']['Properties']['Description']
+    if case=='wrong-baseline':
+        live['Outputs']={}
+    sid=prefix+'stack/'+base+'/fixture'
+    change=prefix+'changeSet/telltail-ci-125-1/new'
+    role=iam+ctx['EXECUTOR']
+    executed=False
+    params=[{'ParameterKey':k,'ParameterValue':'prior'} for k in live['Parameters']]
+
+    def fake(op,*args,missing=None):
+        nonlocal executed
+        val=lambda k:args[args.index(k)+1]
+        assert val('--stack-name')==base
+        if op=='describe-stacks':
+            return {'Stacks':[dict(StackId=sid,StackStatus='UPDATE_COMPLETE',Parameters=params,
+                RoleARN=role if executed or case=='same' else admin,ChangeSetId=change)]}
+        if op=='get-template':
+            return {'TemplateBody':current_foundation if executed or '--change-set-name' in args else live}
+        if op=='list-change-sets':
+            return {'Summaries':[]}
+        if op=='create-change-set':
+            assert val('--role-arn')==role and val('--change-set-type')=='UPDATE'
+            assert set(args[args.index('--parameters')+1:])=={
+                'ParameterKey='+k+',UsePreviousValue=true' for k in live['Parameters']}
+            return dict(Id=change,StackId=sid)
+        if op=='describe-change-set':
+            resource=dict(LogicalResourceId='InfraExecutionF08F8EEB',ResourceType='AWS::IAM::Role',
+                          Action='Modify',Replacement='True' if case=='replace' else 'False')
+            return dict(StackId=sid,ChangeSetId=change,Status='CREATE_COMPLETE',
+                        ExecutionStatus='AVAILABLE',Changes=[dict(Type='Resource',ResourceChange=resource)])
+        assert op=='execute-change-set' and val('--change-set-name')==change and not executed
+        executed=True
+
+    ctx['aws']=fake
+    try:
+        release(folder,account,'125-1')
+        assert case in ('success','same')
+    except stop:
+        assert case in ('wrong-baseline','replace')
+    assert executed==(case=='success')
+
+
+with patch('subprocess.run',side_effect=AssertionError('Real AWS forbidden')):
+    for test in ('success','same','wrong-baseline','replace'):
+        foundation_case(test)
+    for key,field,value in [('Config','SecretString','prohibited'),('State1C20CC9A','BillingMode','PROVISIONED'),
+                            ('ReleasesE6BA3EBF','PublicAccessBlockConfiguration',{}),
+                            ('RuntimeRoleFD8790A4','AssumeRolePolicyDocument',{})]:
+        wrong=deepcopy(current_foundation)
+        wrong['Resources'][key]['Properties'][field]=value
+        try:
+            deploy.__globals__['validate_base'](wrong,current_foundation)
+            raise AssertionError(field)
+        except deploy.__globals__['Stop']:
+            pass
+
+def stale_previews():
+    ctx=deploy.__globals__
+    removed=[]
+    def entry(name):
+        return dict(ChangeSetName=name,ChangeSetId='arn:'+name,StackId='expected',
+                    Status='CREATE_COMPLETE',ExecutionStatus='AVAILABLE')
+    def fake(op,*args):
+        if op=='list-change-sets':
+            return {'Summaries':[entry(x) for x in ['manual','telltail-ci-124-2','telltail-ci-125-1',
+                    'telltail-ci-125-2','telltail-ci-999-1','telltail-ci-123-1']]}
+        if op=='describe-change-set':
+            return {**entry(args[-1][4:]),'ParentChangeSetId':'nested' if '123' in args[-1] else None}
+        assert op=='delete-change-set'
+        removed.append(args[-1])
+    ctx['aws']=fake
+    ctx['cleanup'](base,{'StackId':'expected'},'125-1')
+    assert removed==['arn:telltail-ci-124-2']
+stale_previews()
