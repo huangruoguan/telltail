@@ -8,6 +8,7 @@ import {vault,hash} from '../auth.mjs';
 import {blank} from '../diary.mjs';
 import {ringRealm} from '../ring-staging.mjs';
 import {stagingHandler} from '../../aws/staging.mjs';
+import {container} from './mp4.mjs';
 
 const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const jwk={...publicKey.export({format:'jwk'}),alg:'RS256',kid:'fixture',use:'sig'};
@@ -50,6 +51,7 @@ function harness(t,override={},aws=false) {
       return Response.json({data:{attributes:{status:opts.method==='PATCH'?(env.completed??'completed'):'awaiting'}}});
     if(url==='https://api.amazonvision.com/v1/devices?include=capabilities')
       return Response.json(env.devices);
+    if(env.recording) return env.recording(url,opts);
     throw Error('Unexpected network destination');
   };
   const cfg={secret:randomBytes(32).toString('base64'),clientID:'test',clientSecret:'test',
@@ -69,7 +71,7 @@ function harness(t,override={},aws=false) {
         headers:{host:'test.example.org','content-type':type,...headers},
         requestContext:{domainName:'test.example.org',http:{method:raw===undefined?'GET':'POST'}},
         isBase64Encoded:true,body:raw===undefined?'':Buffer.from(raw).toString('base64')});
-      return {status:r.statusCode,headers:{Location:r.headers.location,
+      return {status:r.statusCode,headers:{...r.headers,Location:r.headers.location,
         'Set-Cookie':r.cookies?.length===1?r.cookies[0]:r.cookies},
         body:r.isBase64Encoded?Buffer.from(r.body,'base64'):r.body&&JSON.parse(r.body)};
     }
@@ -307,6 +309,101 @@ const share={action:'share',email:second.email};
 const schedule={breakfast:480,lunch:1080,monitoring:300,grace:60};
 const legacyContext='telltail:pilot:v1:test.example.org';
 const homeState=(key,blob)=>key.open(blob.subarray(8),'telltail:home:v1:test.example.org');
+
+const route='ring/check-recording';
+async function recordingFixture(t) {
+  const secret=randomBytes(32).toString('base64'),key=vault(secret);
+  const h=harness(t,{secret},true),owner=await h.link();
+  await h.choose(owner);
+  h.env.now=eight;
+  await h.event();
+  h.calls.length=0;
+  assert.equal((await h.diary(owner)).ringTest.check,undefined);
+  h.env.now+=10000;
+  const offer=(await h.diary(owner)).ringTest.check;
+  assert.match(offer.challenge,/^[\w-]{43}$/);
+  const marker=()=>{
+    const row=homeState(key,h.env.blob).household[0];
+    return key.open(Buffer.from(row.body,'base64'),'household:'+row.id).recordingCheckUsed;
+  };
+  h.env.recording=(url,opts)=>{
+    if(url==='https://api.amazonvision.com/v1/history/devices/food/events?event_types=motion') {
+      return Response.json({data:[{type:'history-events',id:'event-'+eight,attributes:{
+        event_type:'motion',start:eight-5000,end:eight+30000},relationships:{source:{data:{type:'devices',id:'food'}}}}]});
+    }
+    assert.equal(url,'https://api.amazonvision.com/v1/devices/food/media/video/download');
+    assert.equal(marker(),true);
+    assert.deepEqual(JSON.parse(opts.body),{timestamp:eight,duration:5000,audio_options:{audio_enabled:true}});
+    if(h.env.lost) throw Error('private provider failure');
+    return new Response(container(),{headers:{'content-type':'video/mp4','x-media-timestamp':String(eight)}});
+  };
+  return {...h,owner,offer,marker};
+}
+
+test('only explicit owner confirmation spends the household recording check, even across cold starts',async t=>{
+  const h=await recordingFixture(t);
+  const {owner,offer}=h;
+  const before=await h.diary(owner);
+  await h.post('household',owner,share);
+  h.env.claims=second;
+  const member=await h.login();
+  assert.ok(member);
+  assert.equal((await h.diary(member)).ringTest,undefined);
+  assert.equal((await h.post(route,member,offer)).status,403);
+  assert.equal((await h.post(route,'',offer)).status,401);
+  assert.equal((await h.post(route,owner,offer,'https://other.invalid')).status,403);
+  assert.equal((await h.send('/api/v1/'+route,{cookie:owner,headers:{origin},raw:JSON.stringify(offer)})).status,403);
+  assert.equal((await h.send('/api/v1/'+route,{cookie:owner})).status,404);
+  for(const invalid of [{},{challenge:'forged'},{...offer,device:'yard'},{...offer,durationMs:60000}])
+    assert.equal((await h.post(route,owner,invalid)).status,409);
+  assert.equal(h.calls.length,0);
+  assert.equal(h.marker(),undefined);
+  const result=await h.post(route,owner,offer);
+  assert.equal(result.status,200);
+  assert.deepEqual(result.body,{requestedMs:5000,videoTracks:1,audioTracks:1});
+  assert.match(result.headers['cache-control'],/no-store/);
+  assert.equal(h.marker(),true);
+  const after=await h.diary(owner);
+  delete before.ringTest.check;
+  assert.deepEqual(after,before);
+  assert.equal((await h.post(route,owner,offer)).status,409);
+  await h.event();
+  h.env.now+=minute;
+  assert.equal((await h.diary(owner)).ringTest.check,undefined);
+  assert.deepEqual(h.calls.map(c=>c.opts.method),['GET','POST']);
+});
+
+test('a failed durable write prevents the download and an uncertain media outcome cannot be replayed',async t=>{
+  const h=await recordingFixture(t);
+  h.env.failed=true;
+  assert.equal((await h.post(route,h.owner,h.offer)).status,503);
+  assert.equal(h.marker(),undefined);
+  assert.deepEqual(h.calls.map(c=>c.opts.method),['GET']);
+  h.env.failed=false;
+  h.env.lost=true;
+  const failure=await h.post(route,h.owner,h.offer);
+  assert.equal(failure.status,502);
+  assert.doesNotMatch(JSON.stringify(failure.body),/private|provider|food|event-/);
+  assert.equal(h.marker(),true);
+  assert.equal((await h.post(route,h.owner,h.offer)).status,409);
+  assert.deepEqual(h.calls.map(c=>c.opts.method),['GET','GET','POST']);
+});
+
+test('a newer motion, camera switch, expired token or disconnect invalidates the reviewed event',async t=>{
+  for(const change of [
+    async h=>{await h.event();h.env.now+=minute},
+    h=>h.choose(h.owner,'yard'),
+    async h=>{h.env.now+=4*60*minute;h.owner=await h.login();
+      assert.deepEqual((await h.diary(h.owner)).ringTest.check,{refresh:true})},
+    h=>h.event({type:'app_integration_removed',source:account})
+  ]) {
+    const h=await recordingFixture(t);
+    await change(h);
+    assert.equal((await h.post(route,h.owner,h.offer)).status,409);
+    assert.equal(h.calls.length,0);
+    assert.equal(h.marker(),undefined);
+  }
+});
 
 function oldPilot(key) {
   const realm=ringRealm(config),owner=key.account(realm+':subject');

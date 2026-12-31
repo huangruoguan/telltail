@@ -3,6 +3,7 @@ import {Readable} from 'node:stream';
 import {createApp,isPublicAsset} from '../backend/server.mjs';
 import {vault} from '../backend/auth.mjs';
 import {verifiedNotification} from '../backend/ring.mjs';
+import {recordingDiagnostic} from '../backend/recording-check.mjs';
 
 // One household, metadata only. Rehydrate the existing synchronous repositories
 // per invocation, including short-lived login continuations. No Lambda disk.
@@ -15,7 +16,7 @@ const tables={
 };
 const dynamic=new Set(['GET /auth/google','GET /auth/callback','GET /ring/link','POST /auth/logout',
   'POST /ring/token','POST /ring/webhook','GET /api/v1/session','POST /api/v1/ring/confirm',
-  'GET /api/v1/household','POST /api/v1/household',
+  'GET /api/v1/household','POST /api/v1/household','POST /api/v1/ring/check-recording',
   'POST /api/v1/ring/cancel','POST /api/v1/ring/refresh','GET /api/v1/diary','POST /api/v1/diary']);
 const error=statusCode=>({statusCode,headers:{'cache-control':'no-store','content-type':'application/json'},
   body:'{"error":"Staging request unavailable."}'});
@@ -107,13 +108,22 @@ export function stagingHandler({origin,configuration,store,clock=Date.now}) {
       const prior=unpack(crypto,lock.data,host);
       const continuation=Object.fromEntries(maps.map(k=>[k,new Map((prior?.[k]??[]).filter(([,v])=>v.expires>clock()))]));
       continuation.restore=()=>restore(db,prior);
-      app=createApp({...cfg,db,origin,clock,continuation});
+      let committing=false;
+      const commit=async()=>{
+        committing=true;
+        const next=snapshot(db,continuation,clock());
+        const sealed=Buffer.concat([format,crypto.seal(next,'telltail:home:v1:'+host)]);
+        if(sealed.length>370000) throw Error('Household capacity reached.');
+        await store.finish(lock,sealed);
+        lock=undefined;
+      };
+      // The one-time check commits its marker and releases the lease before
+      // requesting any media. Nothing after that point can enter the snapshot.
+      const diagnostic=home=>recordingDiagnostic({store:home,clock,request:cfg.ringConfig.request??fetch,commit});
+      app=createApp({...cfg,db,origin,clock,continuation,diagnostic});
       const result=await dispatch(app,method,url,headers,raw);
-      const next=snapshot(db,continuation,clock());
-      const sealed=Buffer.concat([format,crypto.seal(next,'telltail:home:v1:'+host)]);
-      if(sealed.length>370000) return error(503);
-      await store.finish(lock,sealed);
-      lock=undefined;
+      if(lock && committing) return error(503); // A failed reservation must never be retried here.
+      if(lock) await commit();
       return result;
     } catch {
       // Never serialize upstream failures, raw headers, request URLs, credentials

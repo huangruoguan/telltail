@@ -1,10 +1,44 @@
-// One-shot diagnostic, excluded from the web Lambda. No default transport,
-// no playback, no analysis and no diary writes. Inspect MP4 track headers only.
+// One-shot diagnostic. No playback, model calls or diary writes.
 import {hash,requireThat,RequestError} from './auth.mjs';
 import {activeWindows,meals} from './monitoring.mjs';
-import {withRingClip} from './video.mjs';
+import {withRingClip} from './ring-clip.mjs';
 
 const check=ok=>requireThat(ok,422,'Cannot verify this recording.');
+
+// Only offer the latest signed motion for the selected camera. The browser
+// cannot choose a device, timestamp, recording length or arbitrary URL.
+function latest(store,clock) {
+  const grant=store.getGrant(), {diary,revision}=store.read();
+  const device=diary.link?.selected, now=clock();
+  if(!device || !grant || grant.account!==diary.link.account || store.loadHome().recordingCheckUsed) return;
+  const source=hash(device);
+  const receipt=grant.receipts.filter(r=>r.source===source && r.at>=grant.linkedAt && r.at>now-86400000)
+    .sort((a,b)=>b.at-a.at)[0];
+  if(!receipt || receipt.at+10000>now || !activeWindows(diary,device,receipt.at)
+    .some(w=>meals.includes(w.id) && w.activity==='EATING_DRY')) return;
+  const challenge=hash(JSON.stringify(['recording-check',store.id,grant.linkedAt,revision,receipt.id,receipt.at]));
+  return {receiptId:receipt.id,challenge,refresh:grant.creds.expiresAt<=now+30000};
+}
+
+export function recordingDiagnostic({store,clock,request,commit}) {
+  function offer() {
+    const event=latest(store,clock);
+    if(event) return event.refresh?{refresh:true}:{challenge:event.challenge};
+  }
+  async function run(command,authorized) {
+    const event=latest(store,clock);
+    requireThat(event && !event.refresh && command?.challenge===event.challenge &&
+      Object.keys(command).length===1,409,'The recording check is unavailable. Reopen the camera settings.');
+    return checkRecording({store,clock,request,receiptId:event.receiptId,beforeDownload:async()=>{
+      requireThat(authorized() && latest(store,clock)?.challenge===event.challenge,409,'Camera access changed.');
+      // Spend the single attempt before making the media request. An unclear
+      // network outcome or a lost response must not trigger a second download.
+      store.updateHome({...store.loadHome(),recordingCheckUsed:true});
+      await commit();
+    }});
+  }
+  return {offer,run};
+}
 
 function tracks(bytes) {
   let boxes=0,video=0,audio=0;
@@ -36,7 +70,7 @@ function tracks(bytes) {
 
 // Resolve one stored receipt against the first page of device history. Do not
 // guess from proximity, follow pagination links or fetch an adjacent event.
-export async function checkRecording({store,receiptId,request,clock=Date.now}) {
+export async function checkRecording({store,receiptId,request,clock=Date.now,beforeDownload}) {
   const grant=store.getGrant();
   const receipt=grant?.receipts.find(r=>r.id===receiptId);
   const {diary,revision}=store.read();
@@ -66,7 +100,7 @@ export async function checkRecording({store,receiptId,request,clock=Date.now}) {
   check(Array.isArray(history?.data));
   const matches=history.data.filter(item=>item?.type==='history-events' &&
     typeof item.id==='string' && hash(JSON.stringify([grant.account,deviceID,item.id]))===receiptId);
-  check(matches.length===1);
+  requireThat(matches.length===1,422,'Ring history did not match this motion exactly. No clip was requested.');
   const {attributes,relationships}=matches[0];
   const source=relationships?.source?.data;
   check(source?.type==='devices' && source.id===deviceID && attributes?.event_type==='motion');
@@ -74,8 +108,10 @@ export async function checkRecording({store,receiptId,request,clock=Date.now}) {
   check(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start<=receipt.at && receipt.at<end);
   const at=receipt.at;
   const limit=Math.min(end,window.monitoringEnds,at+5000);
-  check(limit>at && limit<=clock());
-  return withRingClip({ringToken:token,hardwareID,request},{deviceID,at},limit-at,selected,
+  check(limit>at && limit+5000<=clock() && selected());
+  await beforeDownload?.();
+  return withRingClip({ringToken:token,hardwareID,request,clock,limit:16*1024*1024,timeoutMs:8000},
+    {deviceID,at},limit-at,selected,
     {opens:at,monitoringEnds:limit},bytes=>{
       check(selected());
       return {requestedMs:limit-at,...tracks(bytes)};

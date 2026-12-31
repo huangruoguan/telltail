@@ -206,6 +206,38 @@ async function ringAction(action,challenge) {
     broadcast?.postMessage('update');
   } finally {pending=false}
 }
+function reviewRecording() {
+  const test=state.ringTest, camera=state.cameras.find(c=>c.id===state.selectedCamera);
+  if(!camera || !test?.check?.challenge) return;
+  const when=new Date(test.lastMotion).toLocaleString('en-US',
+    {dateStyle:'medium',timeStyle:'long',timeZone:state.timeZone});
+  modal('Check recording once?',
+    '<p><b>'+safe(camera.name)+'</b><br>'+safe(when)+'</p>'+
+    '<p>Telltail will request up to 5 seconds of video with audio from Ring. It will count the tracks in memory and discard the clip.</p>'+
+    '<p>No playback, saved footage, GPT request or diary entry. Ring may mark this event as accessed.</p>'+
+    button('runCheck','Run once','primary wide')+button('camera','Cancel','secondary wide'));
+}
+async function runRecordingCheck() {
+  const challenge=state.ringTest?.check?.challenge;
+  if(!challenge) return;
+  pending=true;
+  const id=turn;
+  delete state.ringTest.check;
+  modal('Checking recording…','<p>Reading the track headers in memory.</p>');
+  try {
+    const result=await api.checkRecording(challenge);
+    if(id!==turn) return;
+    modal('Recording checked','<p>Requested '+result.requestedMs/1000+' seconds.</p>'+
+      '<p>Video tracks · '+result.videoTracks+'<br>Audio tracks · '+result.audioTracks+'</p>'+
+      '<p>The clip was discarded. This only checks for tracks. It cannot tell whether eating sounds are audible.</p>'+
+      button('close','Done','primary wide'));
+  } catch(e) {
+    if(id!==turn) return;
+    if(e.status===401) return boot();
+    modal('Check incomplete','<p>'+safe(e.status?e.message:'The result could not be confirmed.')+
+      '</p><p>No automatic retry. No diary entry was created.</p>'+button('close','Done','primary wide'));
+  } finally {pending=false}
+}
 function cameraPicker() {
   const test=state.ringTest;
   const manage=test?.linked?'<p><a class="text-btn" href="https://account.ring.com/account/integrations" target="_blank" rel="noopener noreferrer">Manage access in Ring '+icon('arrow-up-right',16)+'</a></p>'+
@@ -214,10 +246,12 @@ function cameraPicker() {
   if (!state.cameras.length) return modal('Feeding camera','<p>No Ring account is linked. Camera access and automatic alerts are not enabled on this server.</p>');
   const options = state.cameras.map(c=>'<label class="camera"><input type="radio" name="device" value="'+safe(c.id)+'" '+
     (c.id===state.selectedCamera?'checked':'')+'>'+icon('video')+safe(c.name)+'</label>').join('');
-  modal('Feeding camera','<p>'+(test?safe(ringStatus())+' This test only checks motion.':
+  const check=test?.check?.refresh?'<p>Refresh shared cameras before checking a recording.</p>':
+    test?.check?.challenge?button('reviewCheck','Review one-time recording check','secondary wide'):'';
+  modal('Feeding camera','<p>'+(test?safe(ringStatus())+' Automatic analysis is off.':
     'These are sample cameras. Choose one camera for meal monitoring. Events from other cameras are ignored.')+'</p>'+
     '<form data-form="camera">'+options+'<label class="camera"><input type="radio" name="device" value="" '+
-    (state.selectedCamera?'':'checked')+'>'+icon('cloud-off')+'None</label>'+submit('Save selection')+'</form>'+manage);
+    (state.selectedCamera?'':'checked')+'>'+icon('cloud-off')+'None</label>'+submit('Save selection')+'</form>'+check+manage);
 }
 function settings() {
   const selected = state.cameras.find(c=>c.id===state.selectedCamera);
@@ -427,6 +461,8 @@ async function act(action) {
     case 'install':return modal('Add to Home Screen',(localOnly?'<p>This address only works on the computer running Telltail. Your iPhone will need an HTTPS address it can reach.</p>':'')+
       '<p>Once available, open Telltail in Safari on your iPhone. Tap Share, then Add to Home Screen and confirm.</p><p>Opening your diary requires a connection.</p>');
     case 'camera':return cameraPicker();
+    case 'reviewCheck':return reviewRecording();
+    case 'runCheck':return runRecordingCheck();
     case 'connection':return alertDetails();
     case 'account':return modal('Account & privacy',state.demo?
       '<p>This sample diary is temporary and separate from Google accounts. Use sample information only. Leaving starts a fresh diary next time.</p>'+button('logout','Leave sample diary','primary wide'):

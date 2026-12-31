@@ -1,37 +1,11 @@
+import {withRingClip,maxSize} from './ring-clip.mjs';
 import {format,instructions} from './analysis.mjs';
 import {requireThat,RequestError} from './auth.mjs';
 
 const api='https://api.openai.com/v1';
-const maxSize=128*1024*1024;
 const check=ok=>requireThat(ok,502,'Analysis unavailable.');
 const timeout=ms=>AbortSignal.timeout(ms);
 const options={redirect:'error',cache:'no-store'};
-
-// No files, disk cache, object storage, request logs or user-facing media URLs.
-// The only copy owned by the worker is a bounded, temporary buffer.
-async function readMP4(response) {
-  const reader=response.body?.getReader();
-  const size=Number(response.headers.get('content-length'));
-  const chunks=[];
-  let total=0;
-  try {
-    check(reader && size<=maxSize && /^video\/mp4(?:;|$)/i.test(response.headers.get('content-type')??''));
-    while(true) {
-      const {done,value}=await reader.read();
-      if(done) break;
-      chunks.push(value);
-      total+=value.length;
-      check(total<=maxSize);
-    }
-    check(total>12 && (!size || total===size));
-    const bytes=Buffer.concat(chunks,total);
-    if(bytes.toString('ascii',4,8)!=='ftyp') {bytes.fill(0);check(false)}
-    return bytes;
-  } finally {
-    for(const chunk of chunks) chunk.fill(0);
-    if(reader) await reader.cancel().catch(()=>{});
-  }
-}
 
 async function upload(request,auth,bytes) {
   const form=new FormData();
@@ -130,36 +104,6 @@ export async function analyzeClip(bytes,{apiKey,request=fetch,stillSelected=()=>
   } finally {
     if(id) await erase(request,auth,id);
   }
-}
-
-// A temporary download can be checked without an API key or any GPT request.
-// The consumer only borrows the buffer until its promise settles.
-export async function withRingClip({ringToken,hardwareID,request},event,durationMs,stillSelected,window,consume) {
-  const {deviceID,at}=event;
-  check(ringToken && hardwareID && typeof request==='function');
-  check(Number.isSafeInteger(durationMs) && durationMs>0 && durationMs<=900000 &&
-    Number.isSafeInteger(at) && at>0 && at<=Date.now() && stillSelected());
-  // Ring's opaque IDs can include dots. Keep the selected ID in one path segment.
-  check(typeof deviceID==='string' && deviceID.length>0 && !/^(?:\.|\.\.)$|[\/\\?#\x00-\x1f]/.test(deviceID));
-  const uri='https://api.amazonvision.com/v1/devices/'+encodeURIComponent(deviceID)+'/media/video/download';
-  let start,bytes;
-  try {
-    const response=await request(uri,{...options,method:'POST',signal:timeout(90000),
-      headers:{Authorization:'Bearer '+ringToken,Hardware_Id:hardwareID,'Content-Type':'application/json','User-Agent':'Telltail/0.1'},
-      body:JSON.stringify({timestamp:at,duration:durationMs,audio_options:{audio_enabled:true}})});
-    start=Number(response.headers.get('x-media-timestamp'));
-    if(response.status!==200 || !Number.isSafeInteger(start) || start<=0 || Math.abs(start-at)>1000 ||
-        (window && (start<window.opens || start+durationMs>window.monitoringEnds))) {
-      await response.body?.cancel();
-      check(false);
-    }
-    bytes=await readMP4(response);
-  } catch {
-    throw new RequestError(502,'Analysis unavailable.');
-  }
-  try {
-    return await consume(bytes,start);
-  } finally {bytes.fill(0)}
 }
 
 // Invoked only by a trusted worker with the verified event's recording range.

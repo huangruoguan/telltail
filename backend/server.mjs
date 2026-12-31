@@ -36,7 +36,7 @@ async function payload(req) {
   try {return JSON.parse(raw)} catch {throw new RequestError(400,'Invalid JSON.')}
 }
 
-export function createApp({db,origin,secret,clientID,clientSecret,demo=false,googleRequest,clock=Date.now,ringConfig,continuation}) {
+export function createApp({db,origin,secret,clientID,clientSecret,demo=false,googleRequest,clock=Date.now,ringConfig,continuation,diagnostic}) {
   const site = new URL(origin);
   const secure = site.protocol === 'https:';
   const loopback = ['localhost','127.0.0.1'].includes(site.hostname);
@@ -52,6 +52,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
   const home=ringConfig && householdStore({db,crypto,realm:ringRealm(ringConfig),restore:continuation?.restore});
   const ring=home && ringStaging({store:home,clock,config:ringConfig,continuation});
   const access=home && householdAccess({store:home,crypto,ownerEmail:ringConfig.ownerEmail,clock});
+  const recording=home && diagnostic?.(home);
   // The standalone preview and Google-only server retain per-user diaries.
   const diaries = !home && accounts(db,crypto);
   const logins = access || sessions(db);
@@ -167,6 +168,10 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         await ring.refresh();
         return send(200,{ok:true});
       }
+      if (recording && post && path==='/api/v1/ring/check-recording') {
+        requireThat(user==='owner',403);
+        return send(200,await recording.run(await payload(req),()=>principal(sid)==='owner'));
+      }
       requireThat(path==='/api/v1/diary',404,'Page not found.');
       const body = post ? await payload(req) : undefined;
       const {diary,revision} = home ? home.read() : diaries.read(user);
@@ -186,7 +191,10 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         if(member) {
           view.cameras=[];
           view.selectedCamera=null;
-        } else view.ringTest=ring.status(diary);
+        } else {
+          view.ringTest=ring.status(diary);
+          if(recording && !post && view.ringTest.lastMotion) view.ringTest.check=recording.offer();
+        }
       }
       if (post) {
         if(home) home.save(diary,revision);

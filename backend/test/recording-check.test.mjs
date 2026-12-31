@@ -3,18 +3,9 @@ import assert from 'node:assert/strict';
 import {hash} from '../auth.mjs';
 import {blank} from '../diary.mjs';
 import {checkRecording} from '../recording-check.mjs';
-import {withRingClip} from '../video.mjs';
+import {withRingClip} from '../ring-clip.mjs';
+import {container} from './mp4.mjs';
 
-// Synthetic boxes with no encoded images or sound.
-function box(type,...parts) {
-  const body=Buffer.concat(parts),header=Buffer.alloc(8);
-  header.writeUInt32BE(body.length+8);
-  header.write(type,4);
-  return Buffer.concat([header,body]);
-}
-const track=kind=>box('trak',box('mdia',box('hdlr',Buffer.alloc(8),Buffer.from(kind))));
-const container=(audio=true)=>Buffer.concat([box('ftyp',Buffer.from('isom')),
-  box('moov',track('vide'),...(audio?[track('soun')]:[])),box('mdat',Buffer.from('soun'))]);
 const at=Date.parse('2025-12-30T16:59:57Z'),clock=()=>at+60000;
 function fixture() {
   const receiptId=hash(JSON.stringify(['fixture','food','event']));
@@ -39,7 +30,8 @@ function fixture() {
     }
     assert.equal(path.pathname,'/v1/devices/food/media/video/download');
     env.body=JSON.parse(options.body);
-    return new Response(env.media,{status:env.status??200,headers:{'content-type':'video/mp4','x-media-timestamp':String(at)}});
+    return new Response(env.media,{status:env.status??200,headers:{
+      'content-type':'video/mp4','x-media-timestamp':String(at),...env.headers}});
   };
   env.run=()=>checkRecording({store,request,receiptId,clock});
   return env;
@@ -83,7 +75,9 @@ test('invalid eligibility never requests history, and ambiguous history or lost 
 });
 
 test('partial or malformed media is rejected and borrowed bytes are zeroed even on consumer failure',async()=>{
-  for(const patch of [f=>f.status=206,f=>f.media=container().subarray(0,31)]) {
+  for(const patch of [f=>f.status=206,f=>f.media=container().subarray(0,31),
+    f=>f.headers={'x-media-length':'3500'},f=>f.headers={'content-length':String(16*1024*1024+1)},
+    f=>f.headers={'x-media-timestamp':String(at+1)}]) {
     const f=fixture();
     patch(f);
     await assert.rejects(f.run());
@@ -94,4 +88,23 @@ test('partial or malformed media is rejected and borrowed bytes are zeroed even 
   await assert.rejects(withRingClip({ringToken:'fake',hardwareID:'example',request},{deviceID:'food',at},
     1000,()=>true,{opens:at,monitoringEnds:at+1000},bytes=>{borrowed=bytes;throw Error('fixture')}));
   assert.ok(borrowed.length>0 && borrowed.every(byte=>byte===0));
+});
+
+test('the in-memory byte limit applies without Content-Length and the reader clears all borrowed buffers',async()=>{
+  for(const overflow of [true,false]) {
+    const chunk=container();
+    const stream=new ReadableStream({start(controller){controller.enqueue(chunk);controller.close()}});
+    const request=async()=>new Response(stream,{headers:{'content-type':'video/mp4','x-media-timestamp':String(at)}});
+    let borrowed;
+    const job=withRingClip({ringToken:'fake',hardwareID:'example',request,limit:chunk.length-Number(overflow)},
+      {deviceID:'food',at},1000,()=>true,null,bytes=>{borrowed=bytes;return bytes.length});
+    if(overflow) {
+      await assert.rejects(job);
+      assert.equal(borrowed,undefined);
+    } else {
+      assert.equal(await job,chunk.length);
+      assert.ok(borrowed.every(byte=>byte===0));
+    }
+    assert.ok(chunk.every(byte=>byte===0));
+  }
 });

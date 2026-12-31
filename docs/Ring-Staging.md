@@ -4,7 +4,7 @@ The first test verifies that a motion event reaches Telltail from one authorized
 
 ## Register the draft
 
-In the [Ring developer console](https://developer.amazon.com/ring/console/apps), use **Public Apps → Create New App**. Name it **Telltail** and select **Cameras and Doorbells** only. This includes livestream and video download in the same permission group as motion. Telltail's test does not call either media API. Leave sensors and chimes off.
+In the [Ring developer console](https://developer.amazon.com/ring/console/apps), use **Public Apps → Create New App**. Name it **Telltail** and select **Cameras and Doorbells** only. This includes livestream and video download in the same permission group as motion. Motion delivery uses neither media API. The separate one-time recording check uses only the download API. Leave sensors and chimes off.
 
 The developer account holder reviews the [agreement](https://developer.amazon.com/docs/ring/ring-appstore-schedule.html) before confirming. Ring displays credentials once. Store each value privately in a password manager. Do not paste them in chat, include them in screenshots or store them in the web directory. Leave the app unpublished. [Ring configuration](https://developer.amazon.com/docs/ring/configure.html)
 
@@ -64,10 +64,15 @@ Complete the draft app information in Ring. Use Ring-initiated one-way linking. 
 - One process and one household. Pending grants and redirect handles are held in memory for up to ten minutes. Restart linking after a server restart. The server verifies the nonce against the account returned by Ring. Approval needs an authenticated Telltail owner session and an explicit same-origin confirmation.
 - Linked credentials are encrypted separately from diary contents in `Local/ring-staging.sqlite`. Refreshing the shared cameras renews expiring tokens on demand. Background renewal and a hosted queue are still needed for unattended monitoring.
 - Webhook verification uses the original bytes. The server checks event time, account, camera and applicable monitoring windows before recording a receipt. Encrypted receipts contain a timestamp and hashed identifiers for duplicate suppression. They expire after 24 hours and are pruned on startup and periodically while running. A receipt proves delivery only. No raw webhook or device video is saved.
-- The next test after delivery is to match an eligible event against Ring history and verify a temporary recording fetch. The staging receiver cannot trigger that test or spend API credits.
+- Motion notifications, page loads and background refreshes cannot request recordings or spend API credits.
 
-## Preparing a recording check
+## One-time recording check
 
-The standalone [recording check](../backend/recording-check.mjs) has no web route, default network client or Lambda deployment. Run `node --test backend/test/recording-check.test.mjs` for synthetic MP4 headers and simulated Ring responses.
+Only AWS staging offers this [check](../backend/recording-check.mjs). The local preview and Google-only server have no recording route. Use `node --test backend/test/{recording-check,ring-staging}.test.mjs` for simulated Ring responses and synthetic track headers.
 
-For a separately approved live test, use one fresh receipt from the selected indoor camera during a meal window. The check requires an exact match on the first motion history page, valid authorization and an unchanged selection. It requests up to five seconds starting at the motion timestamp and ending by the earlier of the recording end and monitoring end. It rejects partial responses and redirects. It reports only the requested duration and track counts, then clears the temporary buffer. An audio track alone cannot establish that eating sounds are audible. No GPT call is involved. Ring can return silent video even when audio is requested. [Ring media clips](https://developer.amazon.com/docs/ring/api-documentation.html#media-clips)
+1. With the camera owner's permission, sign in as the Telltail owner. Open **Settings → Feeding camera**. Verify the saved selection is **Tuanz Cam**. If prompted, refresh the shared cameras and recheck the selection.
+2. Choose **Review one-time recording check** and confirm the camera and event time. Canceling makes no Ring request. The check appears only for a qualifying motion between ten seconds and 24 hours old. A newer event or changed selection or schedule invalidates the previous review.
+3. **Run once** starts the history lookup. A unique, matching record is required. If a download is authorized, the Lambda commits a single encrypted household flag before contacting the media endpoint. From then on even an interrupted attempt counts. There is no automatic retry. [Ring history](https://developer.amazon.com/docs/ring/api-documentation.html#event-history) may indicate that the app accessed the recording.
+4. Inspect the requested duration and track counts. The check writes no diary entry. The response contains no footage and the browser cannot play it. Ring controls its original recording.
+
+The check requires an exact match on the first motion history page, valid authorization and an unchanged selection. It requests up to five seconds starting at the motion timestamp and ending by the earlier of the recording end and monitoring end. It rejects partial responses and redirects. The temporary buffer has a 16 MiB limit. The worker clears its buffers on both success and error. An audio track alone cannot establish that eating sounds are audible. No GPT call is involved. Ring can return silent video even when audio is requested. [Ring media clips](https://developer.amazon.com/docs/ring/api-documentation.html#media-clips)

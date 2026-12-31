@@ -217,8 +217,15 @@ test('CDK stages one reproducible application ZIP, without local files or toolin
   assert.deepEqual(zips, ['asset.' + web.Code.S3Key]);
   const archive = join(outdir, zips[0]);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
-  assert.equal(new Set(entries).size, 30);
+  assert.equal(new Set(entries).size, 32);
   assert.ok(entries.includes('backend/household.mjs'));
+  assert.ok(entries.includes('backend/recording-check.mjs'));
+  assert.ok(entries.includes('backend/ring-clip.mjs'));
+  assert.ok(!entries.includes('backend/video.mjs') && !entries.includes('backend/motion.mjs'));
+  for (const path of entries.filter(p => p.endsWith('.mjs'))) {
+    const source = execFileSync('/usr/bin/unzip', ['-p', archive, path], {encoding:'utf8'});
+    assert.doesNotMatch(source, /api\.openai\.com|OPENAI_API_KEY|input_video_reference/);
+  }
   for (const path of entries) {
     assert.match(path, /^(?:aws\/(?:index|staging)\.mjs|backend\/[a-z-]+\.mjs|web\/(?:assets\/)?[\w-]+\.(?:html|js|css|webmanifest|svg|png)|web\/assets\/(?:portrait|wordmark|paper|mealtime|journal)\.webp|web\/assets\/LUCIDE-LICENSE)$/);
   }

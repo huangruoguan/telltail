@@ -1,6 +1,6 @@
 # Continuous delivery for Telltail
 
-[GitHub Actions](https://github.com/huangruoguan/telltail/actions/workflows/pipeline.yml) tests pull requests and pushes to `main`. Every successful push to `main` publishes the tested Lambda ZIP and applies the [service stack](../infra/staging-stack.mjs) after the account owner enables AWS access. A manual run on the current `main` revision can retry a deployment. The runtime handles motion metadata only. It has no recorder, GPT calls, scheduler or notifications.
+[GitHub Actions](https://github.com/huangruoguan/telltail/actions/workflows/pipeline.yml) tests pull requests and pushes to `main`. Every successful push to `main` publishes the tested Lambda ZIP and applies the [service stack](../infra/staging-stack.mjs) after the account owner enables AWS access. A manual run on the current `main` revision can retry a deployment. Automatic processing stops at motion metadata. A separate [owner-confirmed recording check](Ring-Staging.md#one-time-recording-check) can inspect track headers in memory once per household. The Lambda package excludes the GPT worker. There is no scheduler or push delivery.
 
 ## One-time AWS enrollment
 

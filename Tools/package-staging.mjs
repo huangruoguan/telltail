@@ -6,7 +6,8 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const files=[
   'aws/index.mjs','aws/staging.mjs',
-  ...['analysis','auth','diary','feeding','household','monitoring','ring','ring-staging','sample','server','time','watchers']
+  ...['analysis','auth','diary','feeding','household','monitoring','recording-check','ring','ring-clip','ring-staging',
+    'sample','server','time','watchers']
     .map(name=>'backend/'+name+'.mjs'),
   ...['index.html','app.js','client.js','styles.css','manifest.webmanifest','sw.js','assets/icons.svg',
     'assets/portrait.webp','assets/wordmark.webp','assets/paper.webp','assets/mealtime.webp','assets/journal.webp',
