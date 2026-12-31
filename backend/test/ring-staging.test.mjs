@@ -311,6 +311,57 @@ const legacyContext='telltail:pilot:v1:test.example.org';
 const homeState=(key,blob)=>key.open(blob.subarray(8),'telltail:home:v1:test.example.org');
 
 const route='ring/check-recording';
+test('the upgraded diagnostics permit just one owner-confirmed Tuanz Cam request after a spent check',async t=>{
+  for(const status of [200,301]) {
+    const secret=randomBytes(32).toString('base64'),key=vault(secret);
+    const h=harness(t,{secret},true);
+    h.env.devices=structuredClone(devices);
+    h.env.devices.data[0].attributes.name='Tuanz Cam';
+    const owner=await h.link();
+    await h.choose(owner);
+    await h.post('household',owner,share);
+    const prior=homeState(key,h.env.blob),row=prior.household[0],context='household:'+row.id;
+    const home=key.open(Buffer.from(row.body,'base64'),context);
+    row.body=key.seal({...home,recordingCheckUsed:true},context).toString('base64');
+    h.env.blob=Buffer.concat([Buffer.from('TT-HOME1'),key.seal(prior,'telltail:home:v1:test.example.org')]);
+    h.env.now=eight;
+    await h.event();
+    h.env.now+=minute;
+    const offer=(await h.diary(owner)).ringTest.check;
+    assert.match(offer.challenge,/^[\w-]{43}$/);
+    h.env.claims=second;
+    const member=await h.login();
+    h.calls.length=0;
+    assert.equal((await h.post(route,member,offer)).status,403);
+    const oldChallenge=hash(JSON.stringify(['recording-check',home.id,eight-minute,
+      (await h.diary(owner)).revision,hash(JSON.stringify([account,'food','event-'+eight])),eight]));
+    assert.equal((await h.post(route,owner,{challenge:oldChallenge})).status,409);
+    assert.equal(h.calls.length,0);
+    h.env.recording=(url,opts)=>{
+      if(opts.method==='GET') return Response.json({data:[{type:'history-events',id:'recording-a',
+        attributes:{event_type:'motion',start:eight-4000,end:eight+30000},
+        relationships:{source:{data:{type:'devices',id:'food'}}}}]});
+      const saved=homeState(key,h.env.blob).household[0];
+      assert.deepEqual(key.open(Buffer.from(saved.body,'base64'),context),
+        {...home,member:{...home.member,subject:key.account(home.realm+':second')},
+          recordingCheckUsed:true,recordingDiagnosticsUsed:true});
+      assert.equal(url,'https://api.amazonvision.com/v1/devices/food/media/video/download');
+      assert.equal(opts.redirect,'manual');
+      assert.deepEqual(JSON.parse(opts.body),{timestamp:eight,duration:5000,audio_options:{audio_enabled:true}});
+      return new Response(container(),{status,headers:{'content-type':'video/mp4',
+        'x-media-timestamp':String(eight),location:'https://private.invalid/secret'}});
+    };
+    const result=await h.post(route,owner,offer);
+    if(status===200) assert.deepEqual(result.body,{requestedMs:5000,videoTracks:1,audioTracks:1});
+    else assert.deepEqual(result.body,{error:'Ring returned HTTP 301. No redirect was followed.'});
+    assert.equal((await h.post(route,owner,offer)).status,409);
+    await h.event();
+    h.env.now+=minute;
+    assert.equal((await h.diary(owner)).ringTest.check,undefined);
+    assert.deepEqual(h.calls.map(c=>c.opts.method),['GET','POST']);
+  }
+});
+
 async function recordingFixture(t) {
   const secret=randomBytes(32).toString('base64'),key=vault(secret);
   const h=harness(t,{secret},true),owner=await h.link();

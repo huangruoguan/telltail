@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {hash} from '../auth.mjs';
 import {blank} from '../diary.mjs';
-import {checkRecording} from '../recording-check.mjs';
+import {checkRecording,recordingDiagnostic} from '../recording-check.mjs';
 import {withRingClip} from '../ring-clip.mjs';
 import {container} from './mp4.mjs';
 
@@ -22,7 +22,7 @@ function fixture() {
     const path=new URL(url);
     env.calls.push(options.method);
     assert.equal(path.origin,'https://api.amazonvision.com');
-    assert.equal(options.redirect,'error');
+    assert.equal(options.redirect,options.method==='GET'?'error':'manual');
     if(options.method==='GET') {
       assert.equal(path.pathname+path.search,'/v1/history/devices/food/events?event_types=motion');
       env.afterHistory?.();
@@ -30,12 +30,33 @@ function fixture() {
     }
     assert.equal(path.pathname,'/v1/devices/food/media/video/download');
     env.body=JSON.parse(options.body);
+    if(env.failure) throw env.failure;
     return new Response(env.media,{status:env.status??200,headers:{
       'content-type':'video/mp4','x-media-timestamp':String(at),...env.headers}});
   };
   env.run=()=>checkRecording({store,request,receiptId,clock});
   return env;
 }
+
+test('follow-up rejects a different or ambiguous camera and cannot be rearmed by a camera change',async()=>{
+  const f=fixture(),home={recordingCheckUsed:true};
+  const store={id:'test',getGrant:()=>f.grant,read:()=>f.state,loadHome:()=>home};
+  const diagnostic=recordingDiagnostic({store,clock});
+  const cameras=f.state.diary.link.cameras;
+  assert.equal(diagnostic.offer(),undefined);
+  cameras.push({id:'front',name:'Tuanz Cam'});
+  assert.equal(diagnostic.offer(),undefined);
+  cameras[0].name='Tuanz Cam';
+  assert.equal(diagnostic.offer(),undefined);
+  cameras.pop();
+  const offer=diagnostic.offer();
+  assert.ok(offer.challenge);
+  cameras[0].name='Other';
+  await assert.rejects(diagnostic.run(offer,()=>true),{status:409});
+  cameras[0].name='Tuanz Cam';
+  home.recordingDiagnosticsUsed=true;
+  assert.equal(diagnostic.offer(),undefined);
+});
 
 test('one exact receipt selects at most five seconds, cut off at monitoring end, and checks actual track headers',async()=>{
   for(const audio of [true,false]) {
@@ -90,6 +111,35 @@ test('invalid eligibility never requests history, and ambiguous history or lost 
     patch(f);
     await assert.rejects(f.run());
     assert.deepEqual(f.calls,['GET']);
+  }
+});
+
+test('owner diagnostics expose only safe media failure categories and never follow a redirect',async()=>{
+  for(const [patch,message] of [
+    [{status:301},/HTTP 301.*No redirect/],
+    [{status:403},/HTTP 403/],
+    [{status:416},/HTTP 416/],
+    [{status:425},/HTTP 425/],
+    [{status:206},/only part/],
+    [{headers:{'x-media-timestamp':''}},/valid clip start/],
+    [{headers:{'x-media-timestamp':String(at+1)}},/approved time range.*1 ms late/],
+    [{headers:{'x-media-timestamp':String(at-32)}},/approved time range.*32 ms early/],
+    [{headers:{'x-media-timestamp':String(at-2000)}},/over one second/],
+    [{headers:{'x-media-length':'2999'}},/clip duration/],
+    [{headers:{'content-type':'text/plain'}},/MP4 video stream/],
+    [{media:Buffer.from('secret-data-from-upstream')},/MP4 header/],
+    [{failure:new Error('https://private.invalid/credentials')},/before a response/],
+    [{media:new ReadableStream({start(c){c.error(Error('secret stream'));}})},/stream failed/]
+  ]) {
+    const f=Object.assign(fixture(),patch);
+    f.headers={...f.headers,location:'https://private.invalid/credentials'};
+    await assert.rejects(f.run(),e=>{
+      assert.equal(e.status,502);
+      assert.match(e.message,message);
+      assert.doesNotMatch(e.message,/secret|private|credentials|https|food/);
+      return true;
+    });
+    assert.deepEqual(f.calls,['GET','POST']);
   }
 });
 
