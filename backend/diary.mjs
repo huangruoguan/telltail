@@ -4,6 +4,7 @@ import {headDownRule} from './feeding.mjs';
 import {requireThat} from './auth.mjs';
 import {iso,localDay,checkDay} from './time.mjs';
 import {inWindow} from './watchers.mjs';
+import {isSkipped} from './warnings.mjs';
 import {bindLegacyRecords,checkWatchers,configureWatcher,defaultSchedule,drySchedule,isMealID,mealForCheck,mealPlan,mealRecord,storedWatchers,windows} from './monitoring.mjs';
 
 export {instant,localDay,iso,previousDay} from './time.mjs';
@@ -31,7 +32,7 @@ function checks(d,day,now) {
   // technical failure belongs to this meal, never the owner's reason.
   const failures=new Set();
   for(const g of d.gaps) {
-    if(g.pendingUntil>now || ['burst','daily','budget','paused'].includes(g.code)) continue;
+    if(g.pendingUntil>now || isSkipped(g)) continue;
     const meal=mealForCheck(meals,g);
     if(meal) failures.add(meal.id);
   }

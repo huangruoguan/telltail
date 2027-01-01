@@ -5,6 +5,7 @@ import {monitoredDiary,snapshot} from './diary.mjs';
 import {alertDevices,clockKey,mealClock,notificationKey,pruneChecks,settleMs,skipPastDeadlines} from './meal-clock.mjs';
 import {coverageFailure,probeRing} from './ring-coverage.mjs';
 import {subscription} from './web-push.mjs';
+import {diaryFull} from './warnings.mjs';
 
 const minute=60000;
 const stamp=at=>new Date(at).toISOString();
@@ -190,7 +191,7 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     const {w,cutoff,day}=task;
     const key='DIARY#'+day;
     const page=await read(key)??{visits:[],gaps:[]};
-    if(page.gaps.length>=100 || Buffer.byteLength(JSON.stringify(page))>=330000) return;
+    if(page.gaps.length>=100 || diaryFull(page)) return;
     page.gaps.push({id:hash(task.token),source:w.source,watchers:[w.id],code,
       start:stamp(w.opens),end:stamp(cutoff)});
     write(key,page);

@@ -18,6 +18,7 @@ const tables={
 };
 const dynamic=new Set(['POST /api/v1/analysis','GET /auth/google','GET /auth/callback','GET /ring/link','POST /auth/logout',
   'GET /api/v1/notifications','POST /api/v1/notifications',
+  'POST /api/v1/warnings/dismiss',
   'POST /ring/token','POST /ring/webhook','GET /api/v1/session','POST /api/v1/ring/confirm',
   'GET /api/v1/household','POST /api/v1/household',
   'POST /api/v1/ring/cancel','POST /api/v1/ring/refresh','GET /api/v1/diary','POST /api/v1/diary']);

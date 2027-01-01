@@ -177,39 +177,50 @@ function mealRow(m) {
     '<small class="meal-time">'+clock(m.opens).replace(':00','')+'</small></span>'+
     verdict(m)+icon('chevron-right',17),'meal-row');
 }
+const checkTitle=(name,count)=>count>1?count+' checks failed for '+name:name+' check failed';
+function amberNotice(key,symbol,action,lines) {
+  const body=icon(symbol,22)+'<span><b>'+safe(lines[0])+'</b>'+
+    lines.slice(1).map(message=>'<small>'+safe(message)+'</small>').join('')+'</span>';
+  const id=state.access==='owner' && state.overview?.actions?.[key];
+  const label='Dismiss '+lines[0]+' for the household';
+  // Keep the details and dismiss targets separate for touch and keyboard users.
+  return '<div class="notice gap">'+
+    (action?button(action,body+icon('chevron-right',17),'warning-body'):'<div class="warning-body">'+body+'</div>')+
+    (id?button('dismissWarning:'+safe(id),icon('x',18),'dismiss-warning',
+      'aria-label="'+safe(label)+'" title="Dismiss for the household"'):'')+'</div>';
+}
 function mealNotices() {
   const today=state.day===state.today;
   const a=today && state.access==='owner' && state.analysis;
+  const hidden=new Set(state.overview?.hidden);
   const warnings=[];
-  if(state.skippedMeals?.length)
+  if(state.skippedMeals?.length && !hidden.has('clock'))
     warnings.push('The clock change skipped '+new Intl.ListFormat('en-US').format(state.skippedMeals.map(m=>m.name))+'.');
-  if(a?.reason) warnings.push('Meal watch paused for review');
-  if(a?.blocked) warnings.push(a.blocked==='burst'?'4-hour limit reached':
-    a.blocked==='daily'?'Daily limit reached':'Spending limit reached');
-  const spending=spendingWarnings(a);
+  const attention=a?.reason && !hidden.has('pause');
+  const blocked=a?.blocked && !hidden.has(a.blocked);
+  if(attention) warnings.push('Meal watch paused for review');
+  if(blocked) warnings.push(limitLabel(a.blocked));
+  const spending=spendingWarnings(a,hidden);
   warnings.push(...spending);
   // Only the owner can act on a missing camera.
-  const missingCamera=today && state.access!=='member' && !state.selectedCamera;
+  const missingCamera=today && state.access!=='member' && !state.selectedCamera && !hidden.has('camera');
   if(missingCamera && !a?.reason) warnings.push('No Ring camera selected');
   let warning='';
   if(warnings.length) {
-    const body=icon('circle-alert',22)+'<span><b>'+safe(warnings[0])+'</b>'+
-      warnings.slice(1).map(message=>'<small>'+safe(message)+'</small>').join('')+'</span>';
-    let action;
-    if(a?.reason || a?.blocked || spending.length) action='analysis';
-    else if(missingCamera) action='camera';
-    warning=action?button(action,body+icon('chevron-right',17),'notice gap'):'<div class="notice gap">'+body+'</div>';
+    const action=attention || blocked || spending.length?'analysis':missingCamera?'camera':null;
+    warning=amberNotice('system','circle-alert',action,warnings);
   }
   // Current limits have their own notice above. Skips and checks outside
   // the current plan stay in history without generating a failure card.
   for(const meal of state.meals) {
-    if(meal.ate) continue;
+    const key='meal:'+meal.id;
+    if(meal.ate || hidden.has(key)) continue;
     const {failures,failed}=mealChecks(meal);
     if(!failed) continue;
-    const title=failures.length>1?failures.length+' checks failed for '+meal.name:meal.name+' check failed';
+    const lines=[checkTitle(meal.name,failures.length)];
     const latest=failures.at(-1);
-    warning+=button('meal:'+meal.id,icon('cloud-off',22)+'<span><b>'+safe(title)+'</b>'+
-      (latest?'<small>'+checkSummary(latest)+'</small>':'')+'</span>'+icon('chevron-right',17),'notice gap');
+    if(latest) lines.push(checkSummary(latest));
+    warning+=amberNotice(key,'cloud-off',key,lines);
   }
   const alerts=state.meals.filter(m=>m.alert && !m.ate && !m.gap && !m.pending);
   return warning+alerts.map(m=>button('meal:'+m.id,icon('bell',21)+'<span><b>Missed '+safe(m.name)+
@@ -454,11 +465,12 @@ function cameraPicker() {
 }
 const usd=amount=>'$'+(amount/1e6).toFixed(2);
 const defaultBurst=12;
-function spendingWarnings(a) {
+const limitLabel=kind=>kind==='burst'?'4-hour limit reached':kind==='daily'?'Daily limit reached':'Spending limit reached';
+function spendingWarnings(a,hidden=new Set()) {
   if(!a || a.blocked==='budget') return [];
   const messages=[];
-  if(a.weekWarning) messages.push('7-day spending warning · $'+(a.limits?.weekWarnUSD??12));
-  if(a.warning) messages.push('30-day spending warning · $'+(a.limits?.warnUSD??50));
+  if(a.weekWarning && !hidden.has('week')) messages.push('7-day spending warning · $'+(a.limits?.weekWarnUSD??12));
+  if(a.warning && !hidden.has('month')) messages.push('30-day spending warning · $'+(a.limits?.warnUSD??50));
   return messages;
 }
 function analysisLabel() {
@@ -524,6 +536,28 @@ function limitNotice(a) {
   const day=dateOf(next)===state.today?'':' tomorrow';
   return '4-hour limit reached. The next attempt becomes available'+day+' at '+clock(next,true)+'.';
 }
+function dismissedWarnings(items,reasons) {
+  if(state.access!=='owner' || !items?.length) return '';
+  const description=item=>{
+    switch(item.kind) {
+      case 'checks':return checkTitle(item.name,item.count);
+      case 'clock':return 'The clock change skipped '+new Intl.ListFormat('en-US').format(item.names)+'.';
+      case 'pause':return 'Meal watch paused for review. '+(reasons[item.reason]??'');
+      case 'camera':return 'No Ring camera selected';
+      case 'week':case 'month':return (item.kind==='week'?'7':'30')+'-day spending warning · $'+item.limit;
+      case 'budget':return limitLabel(item.kind)+' · $'+item.limit;
+      case 'daily':case 'burst':return limitLabel(item.kind)+' · '+item.limit+' attempts';
+      default:return 'Warning';
+    }
+  };
+  return '<details class="analysis-info"><summary>Dismissed warnings · '+pretty(state.day,'short')+
+    ' ('+items.length+')</summary><p>Dismissal only hides a warning from the household’s Overview.</p>'+
+    '<ul class="check-failures">'+items.toReversed().map(item=>{
+      const day=dateOf(item.at);
+      return '<li><time>'+(day!==state.day?pretty(day,'short')+'<br>':'')+clock(item.at)+'</time>'+
+        '<span>'+safe(description(item))+'</span></li>';
+    }).join('')+'</ul></details>';
+}
 function analysisPanel() {
   const a=state.analysis;
   if(!inHousehold() || !a) return;
@@ -564,6 +598,7 @@ function analysisPanel() {
     result+
     checkHistory('Failed checks',checks.filter(f=>!skipped(f)))+
     checkHistory('Skipped checks',checks.filter(skipped))+
+    dismissedWarnings(a.dismissedWarnings,reasons)+
     '<details class="analysis-info"><summary>What counts as eating?</summary>'+
     '<p>During a meal window, a visit to the PETKIT tray counts if she takes bites or licks of dry food in at least two different seconds.</p>'+
     (rule?'<p>It also counts if she spends at least <b>'+safe(rule.seconds)+' seconds</b> total with her head down in the tray within any <b>'+
@@ -1134,6 +1169,25 @@ async function update(command) {
 }
 const broadcast = 'BroadcastChannel' in window ? new BroadcastChannel('telltail-session') : null;
 if (broadcast) broadcast.onmessage = () => boot();
+async function dismissWarning(id) {
+  if(pending || state?.access!=='owner' || section!=='overview' ||
+    !Object.values(state.overview?.actions??{}).includes(id)) return;
+  const current=turn,day=state.day;
+  pending=true;
+  try {
+    const updated=await api.dismissWarning(day,id);
+    if(current!==turn) return;
+    state=updated;
+    draw();
+    notify('Dismissed for this household. History is in AI settings.');
+    broadcast?.postMessage('update');
+  } catch(e) {
+    if(current!==turn) return;
+    if(e.status!==409) throw e;
+    await read(day);
+    notify(e.message);
+  } finally {pending=false}
+}
 async function act(action) {
   const [kind,arg]=action.split(':');
   switch(kind) {
@@ -1156,6 +1210,7 @@ async function act(action) {
     }
     case 'calendar': return modal('Choose a day','<form data-form="calendar">'+dayInput(state.day)+submit('View day')+'</form>'+
       button('today','Go to today','text-btn'));
+    case 'dismissWarning':return dismissWarning(arg);
     case 'analysis':return analysisPanel();
     case 'notifications':return openNotifications();
     case 'testNotification':return testNotification();
@@ -1253,7 +1308,8 @@ async function refresh(resuming=false) {
     (!m.started && Date.parse(m.opens)<=Date.now()) ||
     (!m.monitoringEnded && (Date.parse(m.monitoringEnds)<=Date.now() || m.alert)) ||
     (!m.due && Date.parse(m.deadline)<=Date.now()));
-  if(!resuming && !isDue && current.today===today && !current.ringTest?.linked && current.access!=='member') return;
+  const visibleWarnings=section==='overview' && Object.keys(current.overview?.actions??{}).length>0;
+  if(!resuming && !isDue && !visibleWarnings && current.today===today && !current.ringTest?.linked && current.access!=='member') return;
   try {
     if(sheet.open) {
       if(!resuming && current.access!=='member') return;

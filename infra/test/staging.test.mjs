@@ -327,8 +327,8 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
     ['aws/analysis.mjs','aws/identity.mjs','aws/openai-error.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-download.mjs','backend/ring-clip.mjs','backend/video.mjs']);
   const archive = join(outdir, 'asset.' + web.Code.S3Key);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
-  assert.equal(new Set(entries).size, 41);
-  for(const path of ['meal-clock','notifications','ring-coverage','web-push'])
+  assert.equal(new Set(entries).size, 42);
+  for(const path of ['meal-clock','notifications','ring-coverage','warnings','web-push'])
     assert.ok(entries.includes('backend/'+path+'.mjs'));
   assert.ok(entries.includes('aws/push-vendor.cjs'));
   assert.ok(entries.includes('web/assets/ring.jpg'));

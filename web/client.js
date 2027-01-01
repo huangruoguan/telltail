@@ -16,6 +16,7 @@ export const api = {
   signOut: () => call('/auth/logout', {}),
   household: command => call('/api/v1/household',command),
   notifications: command => call('/api/v1/notifications',command),
+  dismissWarning: (day,id) => call('/api/v1/warnings/dismiss?day='+encodeURIComponent(day),{id}),
   analysis: (mode,version,revision) => call('/api/v1/analysis',{mode,version,revision}),
   limits: (limits,version,revision) => call('/api/v1/analysis',{action:'limits',limits,version,revision}),
   confirmRing: challenge => call('/api/v1/ring/confirm',{challenge}),

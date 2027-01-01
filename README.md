@@ -52,6 +52,8 @@ GPT uses dry kibble clicks at the PETKIT to help interpret the images. Sound alo
 
 No verdict appears before a window opens or for unmonitored meals without a positive observation. At the deadline, an unfinished review holds the missed-meal decision. A failed or skipped check during the required interval can prevent a missed-meal alert. Positive evidence still counts. Silence from a camera does not prove it was working.
 
+The owner can use **×** on an amber Overview card to dismiss it for the household. Other devices pick up the change on refresh. Red missed-meal cards stay visible. Select the date on Overview, then open **Settings → AI settings** to review **Failed checks**, **Skipped checks** and **Dismissed warnings**. Dismissing a warning leaves the evidence, spending limits, Meal watch and notifications unchanged.
+
 ## Testing notifications on your phone
 
 Open Telltail from the Home Screen. Under **Settings → Notifications**, turn on **Missed meals**. If prompted, choose **Enable on this device**. Tap **Send test notification** and look for **Telltail test**. “Test sent” means the push service accepted the request. Seeing the banner or finding it in Notification Center confirms delivery.

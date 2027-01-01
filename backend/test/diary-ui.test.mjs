@@ -569,6 +569,62 @@ test('failures stack with an independent missed meal and persist only on the sel
   assert.match(await click('analysis'),/Failed checks.*Dec 30.*8:03 AM.*OpenAI rejected.*8:08 AM.*Recording too long/);
 });
 
+test('owner dismissal changes only amber Overview cards, never the meal detail or AI histories',async()=>{
+  const {click,data,api}=diary('owner');
+  Object.assign(data.meals[0],{gap:true,checkFailed:true});
+  Object.assign(data.meals[1],{started:true,due:true,alert:true});
+  const at=data.day+'T16:03:00Z';
+  data.analysis={mode:'auto',ready:true,used:12000000,attempts:15,blocked:'daily',weekWarning:true,failedChecks:[
+    {at,meal:'breakfast',code:'motionMissing'},
+    {at:data.day+'T16:09:00Z',meal:'breakfast',code:'download'},
+    {at:data.day+'T16:10:00Z',meal:'breakfast',code:'daily'}
+  ]};
+  data.overview={hidden:[],actions:{system:'limits','meal:breakfast':'checks'}};
+  const sent=[];
+  api.dismissWarning=async(day,id)=>{
+    sent.push([day,id]);
+    if(id==='checks') return {...data,overview:{hidden:['meal:breakfast'],actions:{system:'limits'}}};
+    return {...data,overview:{hidden:['meal:breakfast','daily','week'],actions:{}},
+      analysis:{...data.analysis,dismissedWarnings:[
+        {at,kind:'checks',name:'Breakfast',count:2},
+        {at,kind:'daily',limit:15},{at,kind:'week',limit:12}
+      ]}};
+  };
+  const before=await click('tab:overview');
+  assert.match(before,/Daily limit reached.*7-day spending warning.*dismissWarning:limits.*2 checks failed for Breakfast.*dismissWarning:checks.*Missed Lunch/);
+  assert.equal(before.match(/class="dismiss-warning"/g).length,2);
+  assert.doesNotMatch(before.split('notice missed').at(-1),/dismissWarning/);
+  await click('dismissWarning:lunch');
+  const partial=await click('dismissWarning:checks');
+  assert.doesNotMatch(partial,/checks failed for Breakfast/);
+  assert.match(partial,/Daily limit reached.*Missed Lunch/);
+  const after=await click('dismissWarning:limits');
+  assert.doesNotMatch(after,/notice gap|dismissWarning|checks failed|limit reached|spending warning/);
+  assert.match(after,/Missed Lunch/);
+  assert.deepEqual(sent,[[data.day,'checks'],[data.day,'limits']]);
+  assert.match(await click('meal:breakfast'),/Some checks failed.*wasn’t checked.*Couldn’t download.*Daily check limit reached/);
+  const ai=await click('analysis');
+  assert.match(ai,/7-day spending warning.*daily limit resets.*Failed checks.*wasn’t checked.*Couldn’t download.*Skipped checks.*Daily check limit reached/);
+  assert.match(ai,/Dismissed warnings.*Dec 31.*7-day spending warning.*Daily limit reached.*2 checks failed for Breakfast/);
+});
+
+test('members see shared dismissals after refresh, without controls or private history',async()=>{
+  const {click,data,api,handlers}=diary('member');
+  Object.assign(data.meals[0],{gap:true,checkFailed:true});
+  data.overview={hidden:[],actions:{'meal:breakfast':'not-for-member'}};
+  data.analysis={used:0,mode:'auto',ready:true,dismissedWarnings:[{kind:'pause',reason:'credentials'}]};
+  api.dismissWarning=()=>assert.fail('a member must never request a dismissal');
+  const before=await click('tab:overview');
+  assert.match(before,/Breakfast check failed/);
+  assert.doesNotMatch(before,/dismissWarning|not-for-member/);
+  await click('dismissWarning:not-for-member');
+  api.read=async()=>({...data,overview:{hidden:['meal:breakfast']}});
+  await handlers.visibilitychange();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.doesNotMatch(await click('tab:overview'),/Breakfast check failed/);
+  assert.doesNotMatch(await click('analysis'),/Dismissed warnings|OpenAI authorization/);
+});
+
 test('raising the daily limit removes the live card and keeps out-of-plan records in AI settings',async()=>{
   const {click,api,data,form,submit}=diary('owner');
   data.meals[0].ate=true;

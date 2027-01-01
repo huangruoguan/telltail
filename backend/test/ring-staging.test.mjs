@@ -1950,6 +1950,127 @@ test('a single uninspected second fails the entire review, including valid-looki
   assert.doesNotMatch(JSON.stringify(d),/person approached|HUMAN|file-synthetic|security_token/);
 });
 
+const dismissPath='warnings/dismiss?day=2026-12-30';
+test('dismissing a household warning preserves the encrypted evidence, skips, limits and clock',async t=>{
+  const secret=randomBytes(32).toString('base64'),key=vault(secret);
+  const h=await clockPilot(t,{secret});
+  h.e.noHistory=false;
+  const member=await h.invite();
+  await h.start();
+  await h.subscribe();
+  await h.tickAt(0);
+  await h.limits({...defaultLimits,daily:1});
+  h.e.omitted=1;
+  await h.run(await h.motion(eight+minute));
+  await h.motion(eight+3*minute);
+  h.reads.length=0;
+  const before=await h.view();
+  // The household lease supplies the plan. Both amber cards share the
+  // same analysis ledger and selected day's evidence.
+  assert.deepEqual(h.reads,['ANALYSIS#STATE','DIARY#2026-12-30']);
+  const {system,'meal:breakfast':id}=before.overview.actions;
+  assert.ok(system && id && id!==system);
+  assert.equal(before.analysis.blocked,'daily');
+  assert.deepEqual(before.analysis.failedChecks.map(f=>f.code),['incomplete','daily']);
+  const day='DIARY#2026-12-30';
+  const context='telltail:analysis:v1:test.example.org:'+homeState(key,h.e.blob).household[0].id+':'+day;
+  const original=key.open(h.rows.get(day),context);
+  const stored=new Map(h.rows),counts={...h.count};
+  for(const [user,code] of [['',401],[member.cookie,403]])
+    assert.equal((await h.post(dismissPath,user,{id})).status,code);
+  assert.equal((await h.post(dismissPath,h.cookie,{id},'https://untrusted.invalid')).status,403);
+  assert.equal((await h.post(dismissPath,h.cookie,{id,code:'hidden'})).status,422);
+  assert.equal((await h.post('warnings/dismiss?day=2026-12-29',h.cookie,{id})).status,409);
+  assert.deepEqual(h.rows,stored);
+  const result=await h.post(dismissPath,h.cookie,{id});
+  assert.equal(result.status,200);
+  assert.deepEqual(result.body.overview,{hidden:['meal:breakfast'],actions:{system}});
+  assert.deepEqual(result.body.meals,before.meals);
+  assert.equal(result.body.revision,before.revision);
+  assert.deepEqual(result.body.analysis.failedChecks,before.analysis.failedChecks);
+  const shared=await h.diary(member.cookie);
+  assert.deepEqual(shared.overview,{hidden:['meal:breakfast']});
+  assert.deepEqual(shared.meals,before.meals);
+  assert.doesNotMatch(JSON.stringify(shared),/dismissedWarnings|failedChecks|incomplete|actions/);
+  assert.equal((await h.post(dismissPath,h.cookie,{id:system})).status,200);
+  const after=await h.view();
+  assert.deepEqual(after.overview,{hidden:['daily','meal:breakfast'],actions:{}});
+  const {dismissedWarnings,...analysis}=after.analysis;
+  assert.deepEqual(analysis,before.analysis);
+  assert.deepEqual(dismissedWarnings.map(f=>f.kind),['checks','daily']);
+  const {dismissals,...evidence}=key.open(h.rows.get(day),context);
+  assert.deepEqual(evidence,original);
+  assert.equal(dismissals.length,2);
+  assert.equal(h.rows.size,stored.size);
+  for(const [k,v] of stored) if(k!==day) assert.deepEqual(h.rows.get(k),v);
+  assert.deepEqual(h.count,counts);
+  assert.equal(h.sent.length,0);
+  const saved=h.rows.get(day);
+  assert.equal((await h.post(dismissPath,h.cookie,{id})).status,409);
+  assert.deepEqual(h.rows.get(day),saved);
+  h.reads.length=0;
+  assert.deepEqual((await h.view()).analysis.dismissedWarnings,dismissedWarnings);
+  assert.deepEqual(h.reads,['ANALYSIS#STATE','DIARY#2026-12-30']);
+  assert.equal(await h.limits(defaultLimits),200);
+  await h.tickAt(62);
+  const cleared=await h.view();
+  assert.equal(cleared.analysis.blocked,null);
+  assert.equal(cleared.meals[0].gap,true);
+  assert.equal(cleared.meals[0].alert,false);
+  assert.equal(h.sent.length,0);
+  assert.deepEqual(cleared.analysis.dismissedWarnings,dismissedWarnings);
+  assert.deepEqual(cleared.analysis.failedChecks,before.analysis.failedChecks);
+});
+
+test('only the displayed failures are dismissible and their history survives new evidence and plan edits',async t=>{
+  const h=await pilot(t);
+  await h.start();
+  h.e.length=180000;
+  await h.run(await h.motion(eight+minute));
+  const first=await h.view(),id=first.overview.actions['meal:breakfast'];
+  h.e.historyID='short';
+  h.e.length=33000;
+  h.e.omitted=1;
+  await h.run(await h.motion(eight+3*minute));
+  assert.equal((await h.post(dismissPath,h.cookie,{id})).status,409);
+  const second=await h.view();
+  const latest=second.overview.actions['meal:breakfast'];
+  assert.notEqual(id,latest);
+  h.e.failed=true;
+  assert.equal((await h.post(dismissPath,h.cookie,{id:latest})).status,503);
+  h.e.failed=false;
+  assert.equal((await h.view()).overview.actions['meal:breakfast'],latest);
+  const saved=await h.post(dismissPath,h.cookie,{id:latest});
+  assert.equal(saved.status,200);
+  const history=saved.body.analysis.dismissedWarnings;
+  assert.equal(history[0].count,2);
+  h.e.omitted=0;
+  h.e.historyID='late-breakfast';
+  await h.run(await h.motion(eight+6*minute));
+  assert.equal((await h.view()).meals[0].ate,true);
+  const edited=await savePlan(h,[{start:780,name:'Snack'}]);
+  assert.deepEqual(edited.analysis.dismissedWarnings,history);
+  assert.deepEqual(edited.analysis.failedChecks.map(f=>f.code),['duration','incomplete']);
+  const previous=await h.send('/api/v1/diary?day=2026-12-29',{cookie:h.cookie});
+  assert.equal(previous.body.analysis.dismissedWarnings,undefined);
+});
+
+test('a red missed meal has no dismissal action and cannot be muted by a direct request',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.subscribe();
+  await h.tickAt(0);
+  h.e.now=eight+60*minute;
+  const due=await h.view();
+  assert.equal(due.meals[0].alert,true);
+  assert.equal(due.overview,undefined);
+  assert.equal((await h.post(dismissPath,h.cookie,{id:hash('meal:breakfast')})).status,409);
+  assert.equal((await h.view()).meals[0].alert,true);
+  await h.tickAt(62);
+  assert.equal(h.sent.length,1);
+  assert.equal(h.sent[0].message.meal,'Breakfast');
+});
+
 test('failures stay on the selected day through a successful non-meal, the deadline and later eating',async t=>{
   const h=await morning(t);
   const plan=planOf(await h.view());

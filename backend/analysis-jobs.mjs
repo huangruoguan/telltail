@@ -8,6 +8,7 @@ import {activeMeal,mealForCheck,mealPlan,windows} from './monitoring.mjs';
 import {resolveRecording} from './recording.mjs';
 import {downloadTarget,timingToleranceMs} from './ring-download.mjs';
 import {checkDay,localDay} from './time.mjs';
+import {diaryFull,overviewWarnings} from './warnings.mjs';
 
 const minute=60000,dayMs=86400000;
 const ledgerKey='ANALYSIS#STATE';
@@ -19,9 +20,6 @@ const temporaryRejections=['rateLimit','overloaded'];
 const authFailures=['authTimeout','authUnavailable'];
 const pauseFailures=['credentials','quota',...authFailures,...temporaryRejections];
 const deviceBase='https://api.amazonvision.com/v1/devices/';
-// Leave room below the encrypted store's 370 KB guard for the one active
-// result (at most 15 KB of visits plus one event) and pending check updates.
-const diaryFull=page=>Buffer.byteLength(JSON.stringify(page))>=330000;
 
 export function camera(diary,grant) {
   const link=diary.link;
@@ -224,18 +222,19 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     // Both roles share the same cat descriptions, including older mixed visits.
     // snapshot() projects only the public visit fields. Other events stay separate.
     const analysis=status(diary,owner,usage);
-    if(owner) {
-      const now=clock();
-      const failed=page.gaps.filter(g=>!(g.pendingUntil>now)).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));
-      const meals=failed.length?windows(diary,day).filter(w=>w.mealName):[];
-      analysis.failedChecks=failed.map(g=>{
-        const meal=mealForCheck(meals,g);
-        // Previous releases also left pending claims behind on cancellation.
-        // An elapsed display timer alone cannot establish a timeout.
-        return {at:g.start,meal:meal?.id,code:g.code??(g.pendingUntil?'unfinished':'unknown')};
-      });
-    }
+    const now=clock();
+    const failed=page.gaps.filter(g=>!(g.pendingUntil>now)).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));
+    const meals=failed.length?windows(diary,day).filter(w=>w.mealName):[];
+    const checks=failed.map(g=>{
+      const meal=mealForCheck(meals,g);
+      // Previous releases also left pending claims behind on cancellation.
+      // An elapsed display timer alone cannot establish a timeout.
+      return {id:g.id,at:g.start,meal:meal?.id,code:g.code??(g.pendingUntil?'unfinished':'unknown')};
+    });
+    if(owner) analysis.failedChecks=checks.map(({id,...check})=>check);
     return {page:{visits:page.visits,gaps:page.gaps},analysis,
+      overview:(view,dismiss)=>overviewWarnings(view,{page,checks,ledger:state,now,
+        save:next=>write('DIARY#'+day,next)},dismiss),
       otherEvents:owner?page.otherEvents??[]:undefined,monitoring:state.mode,
       priorCoverage:automatic && state.watched?.day===day ? state.watched.ranges : [],
       since:automatic?since():null};

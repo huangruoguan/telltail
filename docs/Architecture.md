@@ -51,7 +51,7 @@ The foundation’s `State` table has one string partition key (`pk`) and no sort
 | --- | --- |
 | `staging-v1` | Household membership, sessions, settings, Ring authorization, camera list, motion receipts and short-lived sign-in or linking state. |
 | `ANALYSIS#STATE` | Owner-selected mode and usage limits, job IDs, deduplication hashes, reservations, cost estimates, elapsed monitoring intervals from plan edits and the last result. The result can include an event category. |
-| `DIARY#YYYY-MM-DD` | Visits, timestamps, supporting evidence, private event descriptions, pending checks and failure codes for the household date. |
+| `DIARY#YYYY-MM-DD` | Visits, timestamps, supporting evidence, private event descriptions, pending checks, failure codes and a separate record of dismissed amber warnings for the household date. |
 | `NOTIFY#STATE` | Encrypted household alert switch, personal preferences, signing keys, subscriptions bound to recipients, short-lived coverage samples and delivery claims. |
 | `NOTIFY#NEXT` | One epoch time in milliseconds, or zero for idle. This routing hint has no identity or credentials and can be checked before opening the application vault. |
 
@@ -59,7 +59,11 @@ The shared plan in `staging-v1` stores a stable ID, display name and local servi
 
 The daily record retains failures and skips in the existing `gaps` list. The owner sees times and reasons in **AI settings** for the selected date. Members receive the shared meal result and aggregate usage without individual failure codes or private motion timestamps. The meal’s `gap` flag protects against a false missed verdict when coverage is incomplete. The separate `checkFailed` flag identifies technical failures, including older gaps with no recorded reason.
 
-Overview shows the current usage block once, independently of historical checks. Raising a limit can remove this notice immediately. Checks skipped because of a local limit or pause, and checks outside the current plan, stay in history. A technical failure affecting a meal keeps its warning until eating is confirmed for that meal. Neither editing limits nor successfully checking another recording without eating clears it.
+Overview shows a current usage block separately from historical checks. Raising a limit can remove this notice immediately. Checks skipped because of a local limit or pause, and checks outside the current plan, stay in history. A technical warning stays visible until eating is confirmed for that meal or the owner dismisses it.
+
+The owner can dismiss an amber card for the whole household through `POST /api/v1/warnings/dismiss?day=YYYY-MM-DD`. Under the household lease the server rechecks the current warnings and accepts only a matching card ID for that date. It saves each displayed cause and the dismissal time in the daily record’s `dismissals` list. The owner can review these entries in **AI settings** even after the cause clears. Members receive only the visibility changes relevant to their Overview. Another failure creates a new card identity. A changed or stale card cannot dismiss an unseen warning.
+
+Dismissals affect only Overview. The clock and meal evaluator still use the full evidence and all spending controls still apply. Red missed meals have no dismissal IDs. The daily dismissal history has a separate 16,000-byte allowance within the encrypted record. If it fills, the server keeps all prior entries and leaves the new warning visible.
 
 Only the owner can post to `/api/v1/analysis`. The encrypted `ANALYSIS#STATE` stores `mode` as `off` or `auto`. A separate `limits` action checks both the current household revision and analysis version. It changes only the limits and version. Closing the PWA and deploying updates preserve the choice. A pause closes queued checks as skipped. Resuming requires a fresh owner action and covers new motion only. The previous single-recording mode returns to `off` on first use and can never start automatic monitoring.
 

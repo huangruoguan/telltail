@@ -240,7 +240,12 @@ details.analysis-info b{white-space:nowrap}
 .check-failures time{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .notice{width:100%;border-radius:18px;display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;gap:14px;padding:16px 22px;text-align:left;margin-bottom:16px}
 .notice.missed{background:var(--alert-wash);color:var(--alert);box-shadow:inset 0 0 0 1px #94493f26}
-.notice.gap{background:var(--accent-wash);color:var(--accent-hover)}
+.notice.gap{background:var(--accent-wash);color:var(--accent-hover);grid-template-columns:minmax(0,1fr) auto;padding:0;gap:0}
+.warning-body{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;padding:16px 22px;text-align:left;border-radius:inherit}
+.warning-body:has(+.dismiss-warning){padding-right:12px}
+.dismiss-warning{width:44px;height:44px;min-width:44px;margin-right:6px;border-radius:50%;position:relative}
+.dismiss-warning::before{content:'';position:absolute;inset:9px auto 9px -1px;width:1px;background:#80552d38}
+@media(hover:hover){.dismiss-warning:hover,.warning-body:is(button):hover{background:#80552d0d}}
 .notice b{display:block;text-wrap:balance}
 .notice small{color:inherit;line-height:1.4}
 button.notice:hover{filter:brightness(.98)}
@@ -339,6 +344,7 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
  .text-btn{font-size:14px}
  .schedule{padding:14px 16px 5px}
  .notice{gap:10px;padding:13px 14px;margin-bottom:14px;font-size:15px}
+ .warning-body{gap:10px;padding:13px 14px}
  .notice small{font-size:13px}
  .panel,.banner{border-radius:20px}
  .schedule h2{margin-bottom:6px}

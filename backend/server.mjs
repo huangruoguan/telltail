@@ -201,13 +201,21 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         await ring.refresh();
         return send(200,{ok:true});
       }
-      requireThat(path==='/api/v1/diary',404,'Page not found.');
-      const body = post ? await payload(req,diaryWriteBytes) : undefined;
+      const dismiss=jobs && post && path==='/api/v1/warnings/dismiss';
+      requireThat(dismiss || path==='/api/v1/diary',404,'Page not found.');
+      const edit=post && !dismiss;
+      const body=post?await payload(req,edit?diaryWriteBytes:undefined):undefined;
+      if(dismiss) {
+        requireThat(principal(sid)==='owner',403);
+        requireThat(body && Object.keys(body).length===1 && typeof body.id==='string' &&
+          /^[\w-]{43}$/.test(body.id) && query.has('day'),422);
+        checkDay(query.get('day'));
+      }
       const {diary,revision} = home ? home.read() : diaries.read(user);
       const now = clock();
-      const savingPlan=post && body?.command?.action==='preferences';
+      const savingPlan=edit && body?.command?.action==='preferences';
       const previous=jobs && savingPlan && {timeZone:diary.timeZone,schedule:diary.schedule,at:now};
-      if (post) {
+      if (edit) {
         requireThat(principal(sid)===user,401);
         requireThat(body?.revision===revision,409,'The diary changed. Refresh before saving.');
         change(diary,body?.command,now);
@@ -225,7 +233,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         analysisView=await jobs.display(diary,day,user==='owner',previous);
         display=monitoredDiary(diary,day,analysisView);
       }
-      const view = snapshot(display,revision+(post?1:0),requestedDay,now,demo);
+      const view = snapshot(display,revision+(edit?1:0),requestedDay,now,demo);
       if(analysisView) {
         view.monitoring=analysisView.monitoring;
         view.analysis=analysisView.analysis;
@@ -242,7 +250,10 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
           view.ringTest={linked:ring.status(diary).linked};
         } else view.ringTest=ring.status(diary);
       }
-      if (post) {
+      // Rebuild exactly what the owner can dismiss under the household lease.
+      // Leave the plan revision, monitoring settings and delivery claims alone.
+      analysisView?.overview(view,dismiss?body.id:undefined);
+      if (edit) {
         if(home) home.save(diary,revision);
         else diaries.save(user,diary,revision);
       }
