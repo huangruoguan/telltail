@@ -55,7 +55,7 @@ function diary(access,history={state:null,replaceState(value){this.state=value}}
       super();
       for(const [key,values] of Object.entries(target.fields)) for(const value of [values].flat()) this.append(key,value);
     }},
-    history,location,data,navigator,clearTimeout(){},setTimeout(){},setInterval(){}
+    history,location,data,navigator,MessageChannel,clearTimeout(){},setTimeout(){},setInterval(){}
   });
   const click=async action=>{await act(action);return app.innerHTML};
   const submit=()=>sheetHandlers.submit({preventDefault(){},target:form});
@@ -842,16 +842,64 @@ test('notifications have a single opt-in switch and never request permission on 
     const body=await click('notifications');
     assert.equal(body.match(/role="switch"/g)?.length,1);
     assert.match(body,/aria-label="Missed meals".*aria-checked="false"/);
-    assert.equal(body.includes('disabled'),role==='member');
+    assert.equal(/aria-checked="false" disabled/.test(body),role==='member');
+    assert.match(body,/data-action="testNotification"[^>]*disabled>.*Send test notification/);
     assert.equal(reads,role==='member'?0:1);
     assert.equal(asks,0);
     app.open=true;
     app.querySelector=()=>null;
+    await click('testNotification');
     await click('missed:on');
     assert.equal(asks,role==='member'?0:1);
     if(role==='owner') assert.match(app.innerHTML,/Allow notifications.*aria-checked="false" disabled/);
     assert.equal(reads,role==='member'?0:1);
   }
+});
+
+test('test notification checks the active worker and existing subscription before one explicit request',async()=>{
+  const {api,window,navigator,app,click}=diary('owner');
+  const label={},feedback={},error={},commands=[];
+  const send={disabled:false,isConnected:true,querySelector:()=>label};
+  app.querySelector=s=>s==='#error'?error:s==='#test-result'?feedback:send;
+  window.Notification={permission:'granted',requestPermission:()=>assert.fail('must not prompt')};
+  window.PushManager={};
+  let ready=false,sub=null,outcome='accepted';
+  navigator.serviceWorker={getRegistration:async()=>({
+    active:{postMessage(data,[port]){
+      assert.equal(data.type,'can-test-notification');
+      port.postMessage(ready?'ready':'unknown');
+    }},
+    pushManager:{getSubscription:async()=>sub}
+  })};
+  api.notifications=async command=>{
+    if(!command) return {enabled:true};
+    commands.push(JSON.stringify(command));
+    return {outcome};
+  };
+  const body=await click('notifications');
+  assert.match(body,/Meal watch is paused.*data-action="testNotification"[^>]*>.*Send test notification/);
+  assert.doesNotMatch(body,/disabled/);
+  app.open=true;
+  await click('testNotification');
+  assert.match(error.textContent,/Refresh Telltail/);
+  ready=true;
+  await click('testNotification');
+  assert.match(error.textContent,/reconnect this device/);
+  assert.deepEqual(commands,[]);
+  sub={endpoint:'never-sent-by-client',async unsubscribe(){sub=null}};
+  await Promise.all([click('testNotification'),click('testNotification')]);
+  assert.deepEqual(commands,['{"action":"test"}']);
+  assert.match(feedback.textContent,/Test sent/);
+  assert.equal(label.textContent,'Send test notification');
+  assert.equal(send.disabled,false);
+  for(const [status,reason] of [['authorization',/sign-in/],['rejected',/rejected/],['unconfirmed',/confirm/],['expired',/expired/]]) {
+    outcome=status;
+    await click('testNotification');
+    assert.match(error.textContent,reason);
+    assert.equal(feedback.textContent,'');
+  }
+  assert.equal(sub,null);
+  assert.match(app.innerHTML,/aria-checked="false".*data-action="testNotification"[^>]*disabled/);
 });
 
 test('members can inspect the selected Ring camera and sharing but cannot run a settings command',async()=>{

@@ -646,14 +646,18 @@ function pushSupport() {
     return 'Allow notifications for Telltail in your device settings.';
 }
 function notificationPanel(on,unavailable) {
-  const hint=unavailable || (state.monitoring==='auto'?
-    'Alert me on this device if no eating is detected by the deadline.':
-    'Turn on Meal watch to receive alerts on this device.');
+  const hint=unavailable || (on && state.monitoring!=='auto'?
+    'Meal watch is paused. You can still test this device.':
+    'Alert me on this device if no eating is detected by the deadline.');
   const toggle=button('missed:'+(on?'off':'on'),'<span aria-hidden="true"></span>','watch-switch',
     'role="switch" aria-label="Missed meals" aria-describedby="missed-hint" aria-checked="'+on+'" '+
     (isMember() || (unavailable && !on)?'disabled':''));
+  const test=button('testNotification',icon('bell',18)+'<span>Send test notification</span>','secondary wide test-notification',
+    'aria-describedby="test-result" '+(!on || unavailable || isMember()?'disabled':''));
   modal('Notifications','<div class="setting missed-row"><span><b>Missed meals</b>'+
-    '<small id="missed-hint">'+safe(hint)+'</small></span>'+toggle+'</div>');
+    '<small id="missed-hint">'+safe(hint)+'</small></span>'+toggle+'</div>'+
+    '<div>'+test+'<small role="status" id="test-result">'+
+    (!on && !unavailable?'Turn on Missed meals to send a test.':'')+'</small></div>');
 }
 async function openNotifications() {
   if(!inHousehold() || pending) return;
@@ -664,6 +668,66 @@ async function openNotifications() {
     const {enabled}=await api.notifications();
     if(id===turn) notificationPanel(enabled,pushSupport());
   } finally {pending=false}
+}
+async function supportsTest(worker) {
+  // A previous service worker would display a false missed-meal alert.
+  const {port1,port2}=new MessageChannel();
+  let timer;
+  try {
+    return await new Promise(resolve=>{
+      timer=setTimeout(()=>resolve(false),3000);
+      port1.onmessage=event=>resolve(event.data==='ready');
+      worker.postMessage({type:'can-test-notification'},[port2]);
+    });
+  } finally {clearTimeout(timer);port1.close()}
+}
+async function testNotification() {
+  const send=sheet.querySelector('[data-action="testNotification"]');
+  if(state?.access!=='owner' || pending || !sheet.open || !send || send.disabled) return;
+  const id=turn, label=send.querySelector('span'),feedback=sheet.querySelector('#test-result');
+  const current=()=>id===turn && sheet.open && send.isConnected;
+  pending=true;
+  send.disabled=true;
+  label.textContent='Sending…';
+  feedback.textContent='';
+  const error=sheet.querySelector('#error');
+  error.textContent='';
+  try {
+    const support=pushSupport();
+    if(support) {error.textContent=support;return}
+    const reg=await navigator.serviceWorker.getRegistration();
+    if(!reg?.active || !await supportsTest(reg.active)) {
+      error.textContent='Refresh Telltail to finish updating, then try again.';
+      return;
+    }
+    const subscription=await reg.pushManager.getSubscription();
+    if(window.Notification.permission!=='granted' || !subscription) {
+      error.textContent='Turn Missed meals off and back on to reconnect this device.';
+      return;
+    }
+    if(!current()) return;
+    const {outcome}=await api.notifications({action:'test'});
+    if(!current()) return;
+    if(outcome==='accepted') feedback.textContent='Test sent. Look for “Telltail test” on this device.';
+    else if(outcome==='expired') {
+      // Don't reuse a retired endpoint when the owner enables alerts again.
+      try {await subscription.unsubscribe()} catch { /* already retired by the push service */ }
+      if(!current()) return;
+      notificationPanel(false,pushSupport());
+      sheet.querySelector('#error').textContent='This device’s subscription expired. Turn Missed meals back on.';
+    } else if(outcome==='authorization') error.textContent='The push service rejected Telltail’s sign-in.';
+    else if(outcome==='rejected') error.textContent='The push service rejected this test. Try again later.';
+    else error.textContent='Couldn’t confirm the test. Check your notifications before trying again.';
+  } catch(e) {
+    if(!current()) return;
+    if(e.status===401) return boot();
+    if(e.status===410) notificationPanel(false,pushSupport());
+    sheet.querySelector('#error').textContent=e.status?e.message:'Couldn’t confirm the test. Check your notifications before trying again.';
+  } finally {
+    pending=false;
+    label.textContent='Send test notification';
+    send.disabled=false;
+  }
 }
 async function dropSubscription() {
   try {
@@ -1036,6 +1100,7 @@ async function act(action) {
       button('today','Go to today','text-btn'));
     case 'analysis':return analysisPanel();
     case 'notifications':return openNotifications();
+    case 'testNotification':return testNotification();
     case 'missed':return changeNotifications(arg==='on');
     case 'mode':return changeAnalysis({mode:arg});
     case 'household':return household();

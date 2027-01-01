@@ -12,7 +12,7 @@ export const deviceLifetime=180*86400;
 
 // All methods run under the existing household lease. Private state and the
 // numeric wake-up hint commit together with plan edits and camera changes.
-export function mealNotifications({home,ring,clock,read,write,jobs,push,request}) {
+export function mealNotifications({home,ring,clock,read,write,jobs,push,request,queueTest}) {
   let prefs;
   async function load() {
     prefs??=await read(notificationKey)??{devices:[],checks:{}};
@@ -62,6 +62,18 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request}
     const device=cookie && prefs.devices.find(d=>d.id===hash(cookie));
     if(command===undefined) return {body:{enabled:Boolean(device)}};
     const {action}=command??{};
+    if(action==='test') {
+      // The signed-in owner's device cookie is the only address selector.
+      // Reserve before delivery so double taps and lost replies can't fan out.
+      requireThat(Object.keys(command).length===1,422);
+      requireThat(device && prefs.keys,410,'Turn on Missed meals on this device first.');
+      const now=clock();
+      requireThat(!device.lastTest || now-device.lastTest>=10000,429,'Wait 10 seconds between tests.');
+      device.lastTest=now;
+      write(notificationKey,prefs);
+      queueTest({device,keys:prefs.keys,message:{type:'test',tag:randomBytes(24).toString('base64url')}});
+      return {body:{queued:true}};
+    }
     if(action==='disable') {
       await revoke(cookie);
       return {body:{enabled:false},cookie:''};
@@ -177,15 +189,33 @@ export async function runMealClock(transaction,push,origin,report=()=>{}) {
   const result=task.probe?await probeRing(task.probe,task.request):{};
   const deliveries=await transaction(n=>n.settle(task.tokens,result));
   if(!Array.isArray(deliveries)) throw Error();
+  await deliverNotifications(transaction,push,origin,report,deliveries);
+}
+
+// Scheduled alerts and explicit tests use the same Web Push transport.
+// A 2xx confirms acceptance by the push service, never a device receipt.
+export async function deliverNotifications(transaction,push,origin,report,deliveries) {
   const expired=[];
-  await Promise.all(deliveries.map(async ({device,message,keys})=>{
+  const outcomes=await Promise.all(deliveries.map(async ({device,message,keys})=>{
     try {
       const status=await push.send(origin,keys,device,message);
-      if(status===404 || status===410) expired.push(device.id);
-      else if(status===401 || status===403) report('push-authorization');
-      else if(!(status>=200 && status<300)) report('push-rejected');
-    } catch {report('push-unconfirmed')}
+      if(status>=200 && status<300) return 'accepted';
+      if(status===404 || status===410) {
+        expired.push(device.id);
+        return 'expired';
+      }
+      if(status===401 || status===403) {
+        report('push-authorization');
+        return 'authorization';
+      }
+      report('push-rejected');
+      return 'rejected';
+    } catch {
+      report('push-unconfirmed');
+      return 'unconfirmed';
+    }
   }));
   if(expired.length && (await transaction(n=>n.remove(expired)))?.statusCode===503)
     report('push-cleanup');
+  return outcomes;
 }

@@ -677,6 +677,91 @@ test('missed meals are off by default, private to each device and restricted to 
   assert.equal(h.hint(),0);
 });
 
+test('only the opted-in owner can test this device, even with Meal watch paused',async t=>{
+  const h=await clockPilot(t);
+  const send=(cookie,data={},from)=>h.post('notifications',cookie,{action:'test',...data},from);
+  assert.equal((await send('')).status,401);
+  assert.equal((await send(h.cookie)).status,410);
+  assert.equal(h.rows.has('NOTIFY#STATE'),false);
+  const phone=await h.subscribe();
+  const secondSub={...h.subscription,endpoint:'https://web.push.apple.com/second'};
+  const tablet=await h.subscribe(h.cookie,secondSub);
+  await h.post('household',h.cookie,{action:'share',email:second.email});
+  h.e.claims=second;
+  const member=await h.login();
+  assert.equal((await send(member+'; '+phone.split('; ').at(-1))).status,403);
+  assert.equal((await send(phone,{},'https://untrusted.invalid')).status,403);
+  assert.equal((await send(phone,{subscription:secondSub})).status,422);
+  assert.equal((await send(phone,{message:'Private text'})).status,422);
+  assert.equal(h.sent.length,0);
+  const before=h.calls.length;
+  const reply=await send(phone);
+  assert.equal(reply.status,200);
+  assert.deepEqual(reply.body,{outcome:'accepted'});
+  assert.equal(h.sent.length,1);
+  const {site,device,message}=h.sent[0];
+  assert.equal(site,origin);
+  assert.equal(device.endpoint,h.subscription.endpoint);
+  assert.deepEqual(Object.keys(message).sort(),['tag','type']);
+  assert.equal(message.type,'test');
+  assert.match(message.tag,/^[\w-]{32}$/);
+  assert.equal((await send(phone)).status,429);
+  assert.deepEqual((await send(tablet)).body,{outcome:'accepted'});
+  assert.equal(h.sent[1].device.endpoint,secondSub.endpoint);
+  assert.equal(h.sent.length,2);
+  assert.equal(h.calls.length,before);
+  assert.equal(h.hint(),0);
+  assert.equal(h.queue.length+h.count.get+h.count.paid,0);
+  assert.equal([...h.rows.keys()].some(key=>key==='ANALYSIS#STATE'||key.startsWith('DIARY#')),false);
+  h.e.now+=10000;
+  assert.equal((await send(phone)).status,200);
+  assert.notEqual(h.sent[2].message.tag,message.tag);
+  await h.post('notifications',phone,{action:'disable'});
+  assert.equal((await send(phone)).status,410);
+  assert.equal(h.sent.length,3);
+});
+
+test('a test waits for the commit and never changes a scheduled meal or its delivery claim',async t=>{
+  const h=await clockPilot(t);
+  const device=await h.subscribe();
+  const send=()=>h.post('notifications',device,{action:'test'});
+  await h.start();
+  await h.tickAt(0);
+  const next=h.hint(),ledger=h.rows.get('ANALYSIS#STATE');
+  h.e.failed=true;
+  assert.equal((await send()).status,503);
+  assert.equal(h.sent.length,0);
+  h.e.failed=false;
+  await h.tickAt(61.95);
+  assert.deepEqual((await send()).body,{outcome:'accepted'});
+  assert.equal(h.hint(),next);
+  assert.deepEqual(h.rows.get('ANALYSIS#STATE'),ledger);
+  await h.tickAt(62);
+  await h.tickAt(63);
+  assert.deepEqual(h.sent.map(s=>s.message.type??s.message.meal),['test','Breakfast']);
+  assert.equal(h.queue.length+h.count.paid,0);
+});
+
+test('failed tests report safe outcomes without retries and retire only an expired device',async t=>{
+  for(const [status,outcome] of [[404,'expired'],[410,'expired'],[401,'authorization'],
+    [403,'authorization'],[500,'rejected'],[0,'unconfirmed']]) {
+    const h=await clockPilot(t);
+    const phone=await h.subscribe();
+    const other=await h.subscribe(h.cookie,{...h.subscription,endpoint:'https://web.push.apple.com/other'});
+    h.e.pushStatus=status;
+    h.e.lostPush=!status;
+    const send=()=>h.post('notifications',phone,{action:'test'});
+    const r=await send();
+    assert.deepEqual(r.body,{outcome});
+    const gone=outcome==='expired';
+    assert.deepEqual(await h.status(phone),{enabled:!gone});
+    assert.deepEqual(await h.status(other),{enabled:true});
+    assert.equal((await send()).status,gone?410:429);
+    assert.equal(h.sent.length,1);
+    assert.doesNotMatch(JSON.stringify([r,h.e.reports]),/private-test|never-expose|lost reply/);
+  }
+});
+
 test('an opted-in snack without motion sends once after grace, without a Ring download or GPT request',async t=>{
   const h=await clockPilot(t);
   await h.subscribe();

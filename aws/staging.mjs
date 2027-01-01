@@ -5,7 +5,7 @@ import {vault} from '../backend/auth.mjs';
 import {verifiedNotification} from '../backend/ring.mjs';
 import {analysisJobs} from '../backend/analysis-jobs.mjs';
 import {clockKey} from '../backend/meal-clock.mjs';
-import {mealNotifications,runMealClock} from '../backend/notifications.mjs';
+import {deliverNotifications,mealNotifications,runMealClock} from '../backend/notifications.mjs';
 
 // Rehydrate one household's encrypted state and synchronous repositories
 // per invocation, including short-lived login continuations. No Lambda disk.
@@ -79,6 +79,7 @@ async function dispatch(app,method,url,headers,raw) {
 
 export function stagingHandler({origin,configuration,store,enqueue,clock=Date.now,push,report=()=>{}}) {
   const host=new URL(origin).host;
+  const notificationTask=task=>transaction({},task);
   return async function handle(event) {
     // API Gateway never passes the request body as a top-level envelope.
     // A disabled or idle timer costs only one strongly consistent tiny read.
@@ -87,7 +88,7 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
         const bytes=await store.read(clockKey);
         const at=bytes && Number(Buffer.from(bytes).toString('ascii'));
         if(Number.isSafeInteger(at) && at>0 && at<=clock())
-          await runMealClock(task=>transaction({},task),push,origin,report);
+          await runMealClock(notificationTask,push,origin,report);
         return {statusCode:204};
       } catch {report('clock-unavailable');return error(503)}
     }
@@ -141,7 +142,7 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
       const continuation=Object.fromEntries(maps.map(k=>[k,new Map((prior?.[k]??[]).filter(([,v])=>v.expires>clock()))]));
       continuation.restore=()=>restore(db,prior);
       const changes=new Map();
-      let jobs,context,notifications;
+      let jobs,context,notifications,testDelivery;
       const analysis=enqueue && ((home,ring)=>{
         context=key=>'telltail:analysis:v1:'+host+':'+home.id+':'+key;
         const options={home,ring,clock,enqueue,request:cfg.ringConfig.request,
@@ -153,7 +154,7 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
           write(key,value){changes.set(key,value)}
         };
         jobs=analysisJobs(options);
-        if(push) notifications=mealNotifications({...options,jobs,push});
+        if(push) notifications=mealNotifications({...options,jobs,push,queueTest:item=>{testDelivery=item}});
         return {...jobs,notifications};
       });
       app=createApp({...cfg,db,origin,clock,continuation,analysis});
@@ -180,6 +181,11 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
       });
       await store.finish(lock,sealed,updates);
       lock=undefined;
+      // Never send on a failed commit or hold the household lease during I/O.
+      if(testDelivery && result.statusCode===200) {
+        const [outcome]=await deliverNotifications(notificationTask,push,origin,report,[testDelivery]);
+        result.body=JSON.stringify({outcome});
+      }
       return result;
     } catch {
       // Never serialize upstream failures, raw headers, request URLs, credentials

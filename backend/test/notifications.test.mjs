@@ -73,4 +73,14 @@ test('the service worker shows a private missed meal and only opens the same app
   await event('notificationclick',{notification:{...alerts[1],close(){}}});
   assert.deepEqual(opened,['/#meal-'+day,'/']);
   assert.doesNotMatch(JSON.stringify(alerts),/Private text|evil/);
+  const replies=[];
+  handlers.message({data:{type:'can-test-notification'},ports:[{postMessage:value=>replies.push(value)}]});
+  assert.deepEqual(replies,['ready']);
+  await event('push',{data:{json:()=>({type:'test',tag,meal:'Snack',day,url:'https://evil.invalid'})}});
+  assert.equal(alerts[2].title,'Telltail test');
+  assert.equal(alerts[2].tag,tag);
+  assert.match(alerts[2].body,/this device/);
+  assert.doesNotMatch(JSON.stringify(alerts[2]),/snack|meal|https|2027/i);
+  await event('notificationclick',{notification:{...alerts[2],close(){}}});
+  assert.deepEqual(opened,['/#meal-'+day,'/','/']);
 });

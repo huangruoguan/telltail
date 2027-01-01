@@ -49,7 +49,13 @@ The starting rule accepts two distinct seconds of visible intake, or 20 seconds 
 
 GPT uses dry kibble clicks at the PETKIT to help interpret the images. Sound alone never counts as a meal. Water lapping can resemble chewing. These checks depend on the accuracy of the model’s observations and still need validation on fresh recordings.
 
-No verdict appears before a window opens or for unmonitored meals without a positive observation. At the deadline, an unfinished review holds the missed-meal decision. If a recording failed or the detector skipped part of the required interval, the diary shows **Monitoring interrupted** in place of a negative verdict and alert. Positive evidence still counts. Silence from a camera does not prove it was working. There is no background push delivery yet.
+No verdict appears before a window opens or for unmonitored meals without a positive observation. At the deadline, an unfinished review holds the missed-meal decision. A failed or skipped check during the required interval can prevent a missed-meal alert. Positive evidence still counts. Silence from a camera does not prove it was working.
+
+## Testing notifications on your phone
+
+Open Telltail from the Home Screen as the owner. Under **Settings → Notifications**, enable **Missed meals** on this device, then tap **Send test notification**. Look for **Telltail test**. “Test sent” means the push service accepted the request. Seeing the banner or finding it in Notification Center confirms delivery.
+
+The test works while Meal watch is paused. It uses no Ring footage or GPT calls and leaves your meal plan and diary alone. Wait 10 seconds between tests on the same device.
 
 ## Testing a missed meal
 

@@ -435,3 +435,7 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
 .build-info {text-align:center; font-size: .78rem; opacity: .75; margin: 1.4rem 0;}
 .sheet-inner .missed-row{grid-template-columns:minmax(0,1fr) auto;padding:4px 0 6px;gap:20px}
 .missed-row .watch-switch[aria-busy="true"]{opacity:.65;cursor:progress}
+.test-notification{color:var(--accent);padding-inline:10px}
+.test-notification:disabled{color:var(--muted);background:var(--wash);opacity:.7}
+#test-result{text-align:center;margin-top:10px}
+#test-result:empty{display:none}
