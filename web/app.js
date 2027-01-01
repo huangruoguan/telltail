@@ -5,7 +5,9 @@ const sheet = document.querySelector('#sheet');
 const toast = document.querySelector('#toast');
 const art = '<img class="art" src="/assets/mealtime.webp" width="960" height="640" alt="">';
 const photo = '<img class="avatar" src="/assets/portrait.webp" width="324" height="324" alt="">';
-const logo = '<span class="logo">'+photo+'<img class="wordmark" src="/assets/wordmark.webp" alt="Telltail"></span>';
+const tail = '<span class="tail" aria-hidden="true"><span><span></span></span></span>';
+const logo = '<span class="logo">'+photo+'<span class="wordmark">'+
+  '<img src="/assets/wordmark.webp" width="600" height="198" alt="Telltail">'+tail+'</span></span>';
 const icon = (name, size=20) => '<svg width="'+size+'" height="'+size+'" aria-hidden="true"><use href="/assets/icons.svg#'+name+'"></use></svg>';
 const safe = text => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const button = (action,label,cls='',attrs='') => '<button type="button" class="'+cls+'" data-action="'+action+'" '+attrs+'>'+label+'</button>';
@@ -872,6 +874,8 @@ async function changeNotifications(kind,on) {
 function draw(interactive=true) {
   resetPull();
   app.innerHTML=top()+'<main class="content" aria-label="'+tabs[section][0]+'">'+({overview,diary:journal,settings}[section]())+'</main>';
+  // Rebuilding the header on navigation should not restart the tail flick.
+  if(document.timeline) app.querySelector('.tail').style.setProperty('--phase',-document.timeline.currentTime+'ms');
   if(section==='overview') layoutVisits();
   if(section==='settings') showBuild();
   if (interactive) lockLater();

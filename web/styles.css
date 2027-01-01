@@ -27,7 +27,34 @@ p,small{color:var(--muted)}
 small{display:block;font-size:14px;font-weight:450;margin-top:3px}
 .logo{display:inline-flex;align-items:center;gap:1px;flex:none;font-size:50px}
 .logo .avatar{width:1em;height:1em}
-.wordmark{width:2.1em;height:auto}
+.wordmark{position:relative;width:2.1em}
+.wordmark img{display:block;width:100%;height:auto}
+@media(prefers-reduced-motion:no-preference){
+ /* Cut through the transparent gaps in the 600 × 198 wordmark. Keep the bottom stripe fixed. */
+ .brand .wordmark img{clip-path:polygon(0 0,88.3% 0,88.3% 74%,100% 74%,100% 100%,0 100%)}
+ .brand .tail{
+  --top:54%;--pivot:74%;--bend:10deg;--lag:0ms;pointer-events:none;
+  /* Match the centered image's pixel bounds by rounding the two equal margins together. */
+  height:calc(var(--bar-height) - round(var(--bar-height) - 100%,2px))
+ }
+ .brand .tail span{--top:33%;--pivot:54%;--bend:16deg;--lag:45ms}
+ .brand .tail span span{--top:0%;--pivot:33%;--bend:24deg;--lag:90ms}
+ /* Each stripe carries the next, so the tip follows the bend. */
+ .brand :is(.tail,.tail span){
+  position:absolute;inset:0;transform-origin:92.7% var(--pivot);
+  animation:tail-flick 5s ease-in-out calc(1s + var(--phase,0ms) + var(--lag)) infinite
+ }
+ .brand :is(.tail,.tail span)::before{
+  content:"";position:absolute;inset:0;background:url('/assets/wordmark.webp') center / 100% 100% no-repeat;
+  clip-path:inset(var(--top) 0 calc(100% - var(--pivot)) 88.3%)
+ }
+ @keyframes tail-flick{
+  0%,11%,100%{transform:rotate(0deg)}
+  3%{transform:rotate(var(--bend))}
+  6%{transform:rotate(-2deg)}
+  8.5%{transform:rotate(calc(var(--bend) * .25))}
+ }
+}
 /* Keep the portrait and mealtime painting warm against the paper. */
 .avatar{filter:hue-rotate(3deg) saturate(.92) contrast(.94) brightness(1.09)}
 .art{display:block;width:100%;height:auto;filter:hue-rotate(10deg) saturate(.73)}
