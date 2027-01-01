@@ -1,5 +1,6 @@
 import {hash} from './auth.mjs';
 import {windows} from './monitoring.mjs';
+import {coveredFromStart} from './watchers.mjs';
 import {localDay,previousDay} from './time.mjs';
 
 const minute=60000;
@@ -29,7 +30,6 @@ export function mealClock(diary,watch,prefs,now) {
       token:hash(JSON.stringify([watch.camera,issue.id,issue.checkAt,watch.cameraSignal]))});
   }
   if(watch?.mode!=='auto' || !Number.isSafeInteger(watch.since)) return result;
-  const earliest=watch.since;
   const today=localDay(now,diary.timeZone);
   const days=[previousDay(today),today,nextDay(today),nextDay(nextDay(today))];
   const schedule=(w,day,key,at,step,cutoff,record)=>{
@@ -40,9 +40,12 @@ export function mealClock(diary,watch,prefs,now) {
     }
   };
   for(const day of days) {
+    const prior=watch.watched?.day===day ? watch.watched.ranges : [];
     // Includes yesterday's deadline at midnight and a spring-forward skip.
     for(const w of windows({...diary,watchers:[]},day)) {
-      if(!w.mealName || !w.enabled || w.opens<Math.max(earliest,w.since)) continue;
+      // Keep the original camera and serving eligibility checks. Prior coverage
+      // can bridge a monitoring edit, never a new or retimed meal.
+      if(!w.mealName || !w.enabled || w.opens<w.since || !coveredFromStart(w,watch.since,prior,now)) continue;
       const key=day+'/'+w.id;
       const old=prefs.checks[key];
       if(old?.sent) continue;
@@ -84,13 +87,18 @@ export function skipPastDeadlines(prefs,diary,now) {
   const today=localDay(now,diary.timeZone);
   for(const day of [previousDay(today),today]) {
     for(const w of windows({...diary,watchers:[]},day)) {
-      if(w.deadline>now) continue;
       const key=day+'/'+w.id;
       const old=prefs.checks[key];
       if(!old || old.sent || old.opens!==w.opens) continue;
       const cutoff=Math.min(w.deadline,w.monitoringEnds);
-      if(old.deadline!==w.deadline || old.cutoff!==cutoff)
+      // A still-pending verification can change cutoff without changing its
+      // deadline. Do not turn that edit into a completed delivery.
+      if(w.deadline<=now && (old.deadline!==w.deadline || old.done!==undefined))
         prefs.checks[key]={...old,done:w.deadline,end:cutoff};
+      else if(old.online!==undefined) {
+        old.deadline=w.deadline;
+        old.cutoff=cutoff;
+      }
     }
   }
 }

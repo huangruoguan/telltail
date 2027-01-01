@@ -1445,6 +1445,96 @@ test('an opted-in snack without motion sends once after grace, without a Ring do
   assert.equal(h.hint(),eight+1470*minute);
 });
 
+test('monitoring edits after a completed non-meal review keep one push at the revised check time',async t=>{
+  for(const [initial,editAt,updated,verify] of [[5,2,15,12],[15,2,8,10],[15,11,20,12],[15,11,8,11]]) {
+    const h=await clockPilot(t);
+    await h.start();
+    await h.subscribe();
+    await h.savePlan(480,10,initial);
+    await h.tickAt(0);
+    h.e.noHistory=false;
+    h.e.visits=[];
+    await h.run(await h.motion(eight+20000));
+    assert.equal((await h.view()).analysis.last.complete,true);
+    h.e.now=eight+editAt*minute;
+    await h.savePlan(480,10,updated);
+    if(verify>editAt) await h.tickAt(verify-1);
+    assert.equal(h.sent.length,0);
+    await h.tickAt(verify);
+    const view=await h.view();
+    assert.equal(view.meals[0].alert,true);
+    assert.deepEqual(view.analysis.failedChecks,[]);
+    assert.equal(h.sent.length,1,initial+' to '+updated+' at +'+editAt);
+    await h.savePlan(480,10,15);
+    await h.tickAt(17);
+    assert.deepEqual(h.sent.map(s=>s.message.meal),['Snack']);
+    assert.equal(h.count.paid,1);
+  }
+});
+
+test('a queued non-meal check survives shortening and still sends once after further edits',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.subscribe();
+  await h.savePlan(480,5,15);
+  await h.tickAt(0);
+  h.e.noHistory=false;
+  h.e.visits=[];
+  const id=await h.motion(eight+20000);
+  await h.savePlan(480,10,10);
+  await h.run(id);
+  const v=await h.view();
+  assert.equal(v.analysis.last.complete,true);
+  assert.deepEqual(v.analysis.failedChecks,[]);
+  await h.tickAt(7);
+  assert.equal(h.sent.length,0);
+  h.e.now=eight+11*minute;
+  await h.savePlan(480,10,15);
+  await h.tickAt(12);
+  await h.tickAt(13);
+  assert.deepEqual(h.sent.map(s=>s.message.meal),['Snack']);
+  assert.equal(h.count.paid,1);
+});
+
+test('extending monitoring after a gap allows fresh motion but no backfill or false miss',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.subscribe();
+  await h.savePlan(480,10,3);
+  await h.tickAt(0);
+  await h.tickAt(5);
+  h.e.now=eight+6*minute;
+  await h.savePlan(480,10,15);
+  await h.event({at:eight+4*minute});
+  assert.equal(h.queue.length,0);
+  await h.tickAt(12);
+  const meal=(await h.view()).meals[0];
+  assert.equal(meal.monitored,false);
+  assert.equal(meal.alert,false);
+  assert.equal(h.sent.length,0);
+  h.e.noHistory=false;
+  await h.run(await h.motion(eight+13*minute));
+  assert.equal((await h.view()).meals[0].ate,true);
+  assert.equal(h.count.paid,1);
+});
+
+test('a delayed offline event from before a duration edit still blocks a false push',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.subscribe();
+  await h.savePlan(480,10,5);
+  await h.tickAt(0);
+  h.e.now=eight+2*minute;
+  await h.savePlan(480,10,15);
+  h.e.now+=minute;
+  await h.event({at:eight+minute,type:'device_offline'});
+  await h.tickAt(12);
+  const meal=(await h.view()).meals[0];
+  assert.equal(meal.cameraGap,true);
+  assert.equal(meal.alert,false);
+  assert.equal(h.sent.length,0);
+});
+
 test('a disconnect, opt-out, retime, or pause during Ring verification cancels the pending delivery',async t=>{
   for(const action of ['disconnect','disable','edit','pause']) {
     const h=await clockPilot(t);
@@ -2348,7 +2438,85 @@ test('large meal plans survive a second save without raising limits for unrelate
   assert.deepEqual(h.queue,[]);
 });
 
-test('grace does not control analysis, but camera or monitoring edits cancel outstanding work',async t=>{
+test('an eligible breakfast check survives a duration edit in the queue, during Ring readiness or during analysis',async t=>{
+  for(const stage of ['queued','waiting','downloading','processing']) {
+    const h=await clockPilot(t);
+    await h.start();
+    await h.subscribe();
+    await h.savePlan(480,10,10);
+    await h.tickAt(0);
+    h.e.noHistory=false;
+    h.e.now=h.e.at=eight+20000;
+    await h.event();
+    const [id]=h.queue;
+    const extend=()=>h.savePlan(480,10,15);
+    if(stage==='queued') {
+      h.e.now=eight+minute;
+      await extend();
+    } else if(stage==='waiting') {
+      h.e.readiness=[425,425,425,303];
+      h.e.waiting=async()=>{
+        if(h.e.now>=eight+2*minute) await extend();
+      };
+    } else h.e[stage]=extend;
+    h.e.now=eight+95000;
+    await h.run(id);
+    await h.run(id);
+    await h.tickAt(12);
+    const v=await h.view();
+    assert.equal(v.schedule.monitoring,15,stage);
+    assert.equal(v.meals[0].ate,true,stage);
+    assert.deepEqual(v.analysis.failedChecks,[],stage);
+    assert.equal(v.analysis.attempts,1);
+    assert.equal(h.count.paid,1);
+    assert.equal(h.sent.length,0);
+  }
+});
+
+test('a queued recording stays inside both windows across repeated edits, with no backfill',async t=>{
+  for(const initial of [1,15]) {
+    const h=await clockPilot(t);
+    await h.start();
+    await h.subscribe();
+    await h.savePlan(480,10,initial);
+    await h.tickAt(0);
+    h.e.noHistory=false;
+    h.e.visits=[];
+    h.e.now=h.e.at=eight+30000;
+    h.e.length=45000;
+    await h.event();
+    h.e.now=eight+40000;
+    await h.savePlan(480,10,1);
+    h.e.now=eight+50000;
+    await h.savePlan(480,10,15);
+    h.e.now=eight+105000;
+    await h.run(h.queue[0]);
+    assert.equal(h.e.download.timestamp,eight+31000);
+    assert.equal(h.e.download.duration,27000);
+    assert.equal(h.count.paid,1);
+    await h.tickAt(12);
+    assert.equal(h.sent.length,0,'the recording continued beyond the approved minute');
+    assert.equal((await h.view()).analysis.failedChecks[0].code,'incomplete');
+  }
+});
+
+test('shortening the window during a download prevents uploading excluded footage, even after re-extension',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.savePlan(480,10,15);
+  h.e.noHistory=false;
+  const job=await h.motion(eight+40000);
+  h.e.downloading=async()=>{
+    await h.savePlan(480,10,1);
+    await h.savePlan(480,10,15);
+  };
+  await h.run(job);
+  assert.equal(h.count.get,1);
+  assert.equal(h.count.uploads+h.count.paid,0);
+  assert.equal((await h.view()).analysis.mode,'auto');
+});
+
+test('grace does not control analysis, but a camera change or excluded motion cancels outstanding work',async t=>{
   for(const edit of ['grace','camera','monitoring','revoke']) {
     const h=await pilot(t);
     await h.start();

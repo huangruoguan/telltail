@@ -77,11 +77,19 @@ export function coverageFailure({w,cutoff,record,step},result,grant,watch) {
   if(!record.online || !result.online || !result.events) return 'coverageUnknown';
   // History IDs are different from webhook IDs. Match the same recording
   // digest used by the analysis worker, plus a signed receipt in its range.
-  const seen=new Set(watch.seen.map(s=>s.key));
+  const seen=new Map(watch.seen.map(s=>[s.key,s]));
   const receipts=grant.receipts.filter(r=>r.source===hash(w.camera) && w.opens<=r.at && r.at<cutoff);
   const events=result.events.filter(e=>e.start<cutoff && e.end>w.opens);
   const contains=(e,r)=>e.start<=r.at && r.at<=e.end;
-  if(events.some(e=>!seen.has(hash(JSON.stringify([w.source,e.id]))) || !receipts.some(r=>contains(e,r))))
-    return 'motionMissing';
+  for(const e of events) {
+    const entry=seen.get(hash(JSON.stringify([w.source,e.id])));
+    if(!entry || !receipts.some(r=>contains(e,r))) return 'motionMissing';
+    // An edit can expose more of a recording than the original check was
+    // allowed to review. Its deduplication key alone cannot cover that time.
+    const {bounds}=entry;
+    if(!bounds && watch.since>w.opens) return 'coverageUnknown';
+    if(bounds && (bounds.opens>Math.max(w.opens,e.start) ||
+        bounds.monitoringEnds<Math.min(cutoff,e.end))) return 'incomplete';
+  }
   if(receipts.some(r=>!events.some(e=>contains(e,r)))) return 'coverageUnknown';
 }

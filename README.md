@@ -45,6 +45,8 @@ For an 8 AM serving with 30 minutes of monitoring and 60 minutes of grace, analy
 
 Saving the plan recalculates every meal for today from the household’s saved visits. For example, if you move breakfast from 6 AM to 8 AM at 8:05, an 8:01 eating observation still counts. Saving does not fetch recordings or call GPT. Removing a meal leaves its visits in the diary. Earlier dates load individually when you open them and use the current plan.
 
+You can change the monitoring period during a meal. A queued check stays eligible for the part of that serving covered by both plans. An edit that excludes the motion or cuts into footage already requested cancels that check. New motion follows the revised plan. Missed-meal notifications still require continuous coverage, so extending a window after monitoring stopped cannot fill a gap.
+
 The middle canned food bowl and nearest metal water bowl never count as meals. A drink during an eligible event can appear in the diary. There is no all-day water count.
 
 The starting rule accepts two distinct seconds of visible intake, or 20 seconds in a feeding posture with her head inside the same food bowl during any 60 seconds of one visit. She can look up and return. Only sampled head-down time inside the meal window counts. Pauses, unsampled seconds, separate visits and other bowls add no time. For example, 12 seconds down, 10 up and 8 down qualify. Waiting, drinking, definite sniffing, the dispenser running and licking an empty bowl are excluded. A hidden mouth at a known bowl can qualify. An unknown bowl cannot.

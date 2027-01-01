@@ -5,7 +5,7 @@ const check=ok=>requireThat(ok,422,'Cannot verify this recording.');
 
 // Resolve one stored receipt against the first page of device history. Do not
 // guess from proximity, follow pagination links or fetch an adjacent event.
-export async function resolveRecording({store,receiptId,request,clock=Date.now,analysisSince}) {
+export async function resolveRecording({store,receiptId,request,clock=Date.now,analysisSince,analysisUntil=Infinity}) {
   const grant=store.getGrant();
   const receipt=grant?.receipts.find(r=>r.id===receiptId);
   const {diary,revision}=store.read();
@@ -52,7 +52,7 @@ export async function resolveRecording({store,receiptId,request,clock=Date.now,a
   const {id,attributes:{start,end}}=matches[0];
   check(typeof id==='string' && id.length>0);
   const bounds={opens:Math.max(start,window.opens,window.since,grant.linkedAt,analysisSince),
-    monitoringEnds:Math.min(end,window.monitoringEnds)};
+    monitoringEnds:Math.min(end,window.monitoringEnds,analysisUntil)};
   // Leave room for Ring's independent start and duration rounding. Never
   // shorten an eligible recording to fit the spending safeguard.
   const pad=bounds.monitoringEnds-bounds.opens>=10000?1000:0;

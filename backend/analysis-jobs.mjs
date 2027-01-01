@@ -37,6 +37,11 @@ function coverage(diary,receipt) {
     day:localDay(receipt.at,diary.timeZone)};
 }
 
+function sameServing(job,scope) {
+  return scope && scope.meal===job.meal && scope.day===job.day &&
+    scope.source===job.source && scope.opens===job.opens;
+}
+
 // Keep just the elapsed monitoring intervals from today's earlier plans in
 // the active session. These can support an absence check, never a download.
 function elapsedCoverage(diary,previous,day,since,earlier) {
@@ -104,9 +109,11 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
   };
   async function cameraGap(at,code) {
     const {diary}=home.read();
+    const day=localDay(at,diary.timeZone);
+    const earlier=state.watched?.day===day && state.watched.ranges.some(([from,to])=>from<=at && at<to);
     const w=activeMeal(diary,diary.link?.selected,at);
-    if(state.mode==='auto' && at>=state.since && w && at<w.deadline)
-      await recordGap({day:localDay(at,diary.timeZone),w,cutoff:at+1},code,at);
+    if(state.mode==='auto' && (at>=state.since || earlier) && w && at<w.deadline)
+      await recordGap({day,w,cutoff:at+1},code,at);
   }
   async function recordGap({day,w,cutoff},code,from=w.opens) {
     const page=await getDay(day);
@@ -251,24 +258,38 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     const automatic=state.mode==='auto' && !usage.blocked;
     const since=()=>stamp(Math.max(Date.parse(diary.trackingSince),state.since));
     if(previous && state.mode!=='off') {
-      // Keep coverage and queued work for unchanged meals. A shared timing
-      // change affects every window. Names and grace never authorize footage.
+      // Names and grace never authorize footage. A duration change applies to
+      // every meal, but the original receipt can still be in the same serving.
       const before=new Map(mealPlan(previous.schedule).map(m=>[m.id,m.start]));
       const plan=mealPlan(diary.schedule);
       const kept=new Set(plan.filter(m=>before.get(m.id)===m.start).map(m=>m.id));
       const changed=kept.size!==plan.length || kept.size!==before.size;
-      const reset=previous.timeZone!==diary.timeZone || previous.schedule.monitoring!==diary.schedule.monitoring ||
-        (!diary.schedule.meals && changed);
-      if(changed || reset) {
+      const reset=previous.timeZone!==diary.timeZone || (!diary.schedule.meals && changed);
+      const resized=previous.schedule.monitoring!==diary.schedule.monitoring;
+      if(changed || reset || resized) {
         if(automatic && previous.timeZone===diary.timeZone)
           state.watched=elapsedCoverage(diary,previous,day,since(),state.watched);
         else delete state.watched;
-        if(reset) state.since=previous.at;
+        const grant=resized && home.getGrant();
+        const keep=job=>{
+          if(reset || !kept.has(job.meal)) return false;
+          if(!resized) return true;
+          const scope=coverage(diary,grant?.receipts.find(r=>r.id===job.receipt));
+          if(!sameServing(job,scope)) return false;
+          // Never widen a queued recording or change an already requested
+          // range. Older pending retries may have only the range digest.
+          if(job.range && (job.bounds?.monitoringEnds??job.end)>scope.end) return false;
+          job.analysisSince??=state.since;
+          job.end=Math.min(job.end,scope.end);
+          return true;
+        };
         state.pending=state.pending.filter(job=>{
-          if(!reset && kept.has(job.meal)) return true;
+          if(keep(job)) return true;
           if(job.day===day) recordFailure(page,job,'schedule');
           return false;
         });
+        if(state.active && !keep(state.active)) state.active.failure??='cancelled';
+        if(reset || resized) state.since=previous.at;
         save();
       }
     }
@@ -299,17 +320,17 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     const {diary}=home.read(),grant=home.getGrant();
     if(received.online!==undefined) {
       const {at,online}=received;
-      if(at<state.since) return;
       // A delayed outage still invalidates that meal, even if a more recent
-      // successful check already established that the camera recovered.
+      // edit or successful check superseded the old camera signal.
       if(!online) await cameraGap(at,'cameraOffline');
-      connection.signal(received);
+      if(at>=state.since) connection.signal(received);
       return;
     }
     const receipt=grant.receipts.find(r=>r.id===received.id);
     const scope=coverage(diary,receipt);
-    if(!scope || receipt.at<state.since) return;
+    if(!scope) return;
     let job=state.pending.find(j=>j.receipt===receipt.id);
+    if(receipt.at<(job?.analysisSince??state.since)) return;
     if(received.duplicate && (!job || job.sent)) return;
     if(!job) {
       const page=await getDay(scope.day);
@@ -353,8 +374,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     const grant=home.getGrant(),{diary}=home.read();
     if(!grant || state.camera!==camera(diary,grant)) return false;
     const scope=coverage(diary,grant.receipts.find(r=>r.id===job.receipt));
-    return scope && scope.meal===job.meal && scope.day===job.day && scope.source===job.source &&
-      scope.opens===job.opens && scope.end===job.end;
+    return sameServing(job,scope) && job.end<=scope.end;
   }
 
   function discard(job) {
@@ -396,7 +416,8 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
         return wait;
       }
       access='history';
-      info=await resolveRecording({store:home,receiptId:job.receipt,request,clock,analysisSince:state.since});
+      info=await resolveRecording({store:home,receiptId:job.receipt,request,clock,
+        analysisSince:job.analysisSince??state.since,analysisUntil:job.end});
       job.unavailable=info.unavailable?'history':undefined;
       if(info.wait) return wait;
       if(info.failure) return fail(job,info.failure);
@@ -414,6 +435,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       const range=hash(JSON.stringify([key,info.at,info.limit]));
       if(job.range && job.range!==range) return fail(job,'camera','camera');
       job.range=range;
+      job.bounds=info.bounds;
       access='configuration';
       if(!await privacyOK(info,request)) return fail(job,'privacy','privacy');
       access='status';
@@ -424,7 +446,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       if(!authorized(job)) return fail(job,'cancelled');
       if(job.expires<=clock()) return fail(job,'expired');
       if(!reserveAttempt(state,clock())) return fail(job,allowance().blocked||'busy');
-      state.seen.push({key,until:clock()+7*dayMs});
+      state.seen.push({key,until:clock()+7*dayMs,bounds:info.bounds});
     } catch(error) {
       if(error.status===422) return fail(job,job.unavailable?'unavailable':'camera','camera');
       connection.problem('cameraUnavailable',{history:access==='history',configuration:access==='configuration'});

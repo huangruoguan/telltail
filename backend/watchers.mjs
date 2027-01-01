@@ -26,6 +26,15 @@ export function inWindow(w,t) {
   return w.opens<=t && t<w.monitoringEnds;
 }
 
+// A duration edit can move the start of the current plan past the serving.
+// Both the diary and the clock need continuous coverage up to that edit,
+// or only through the required portion of an already closed window.
+export function coveredFromStart(w,since,priorCoverage,now) {
+  if(since<=w.opens) return true;
+  const through=Math.min(now,since,w.monitoringEnds,w.deadline);
+  return now>=w.opens && priorCoverage.some(([from,to])=>from<=w.opens && to>=through);
+}
+
 // Activity recognition is the default evidence policy. A detector can supply
 // a stricter test such as the accumulated feeding time at a particular station.
 function observed(visit,opens,end,now) {
@@ -43,8 +52,7 @@ export function evaluate(w,{visits,gaps,evidenceFrom,priorCoverage=[]},now,evide
   // A negative decision needs continuous monitoring through the earlier of
   // the deadline and the window end. A saved observation can stand on its own.
   const cutoff=Math.min(now,w.monitoringEnds,w.deadline);
-  const monitored=w.enabled!==false && (since<=w.opens || (started &&
-    priorCoverage.some(([from,to])=>from<=w.opens && to>=Math.min(cutoff,since))));
+  const monitored=w.enabled!==false && coveredFromStart(w,since,priorCoverage,now);
   const from=evidenceFrom??Math.max(since,w.opens);
   for(const visit of visits) {
     if(visit.activity!==w.activity) continue;
