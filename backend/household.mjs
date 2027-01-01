@@ -2,6 +2,9 @@ import {randomUUID} from 'node:crypto';
 import {requireThat,sessions} from './auth.mjs';
 import {accounts} from './diary.mjs';
 
+// One owner plus seven places, including people who have not signed in yet.
+const householdLimit=8;
+
 // This adapter owns the single-home SQLite layout. In Lambda the same tables
 // are restored and committed together under the existing staging lease.
 export function householdStore({db,crypto,realm,restore}) {
@@ -28,6 +31,15 @@ export function householdStore({db,crypto,realm,restore}) {
     if(!rows.length) return;
     const row=rows[0], home=crypto.open(row.body,'household:'+row.id);
     check(home.id===row.id && home.realm===realm);
+    // Keep the existing grant ID and Google binding so sessions and devices
+    // continue to work. Persist the list on the next normal household write.
+    if(home.member) {
+      check(!home.members);
+      home.members=[home.member];
+      delete home.member;
+    }
+    home.members??=[];
+    check(Array.isArray(home.members) && home.members.length<householdLimit);
     return home;
   }
 
@@ -90,10 +102,12 @@ export function householdStore({db,crypto,realm,restore}) {
   };
 }
 
-// The configured Google owner can share this home with one Gmail account.
 // Only the server chooses a role. Member cookies never enter the owner realm.
 export function householdAccess({store,crypto,ownerEmail,clock}) {
   const admin=ownerEmail.toLowerCase();
+  // Dotted variants cannot take a second place. Sign-in still requires the
+  // exact primary address returned by Google and its original subject.
+  const mailbox=email=>email.replaceAll('.','');
   function signIn({sub,email}) {
     const home=store.loadHome();
     const subject=crypto.account(home.realm+':'+sub);
@@ -102,46 +116,54 @@ export function householdAccess({store,crypto,ownerEmail,clock}) {
       if(!home.owner) store.updateHome({...home,owner:subject});
       return store.owners.create(subject,clock());
     }
-    const member=home.member;
-    requireThat(home.owner && member && member.email===email && home.owner!==subject &&
-      (!member.subject || member.subject===subject),401);
-    if(!member.subject) store.updateHome({...home,member:{...member,subject}});
+    const member=home.members.find(m=>m.email===email);
+    requireThat(home.owner && member && home.owner!==subject &&
+      (!member.subject || member.subject===subject) &&
+      !home.members.some(m=>m!==member && m.subject===subject),401);
+    if(!member.subject) {
+      member.subject=subject;
+      store.updateHome(home);
+    }
     return store.members.create(member.id,clock());
   }
-  function role(sid) {
+  function session(sid,home) {
     if(!sid) return;
-    const home=store.loadHome();
-    if(home.owner && store.owners.get(sid,clock())===home.owner) return 'owner';
-    if(home.member?.subject && store.members.get(sid,clock())===home.member.id) return 'member';
+    home??=store.loadHome();
+    if(home.owner && store.owners.get(sid,clock())===home.owner) return {role:'owner',recipient:home.owner};
+    const id=store.members.get(sid,clock());
+    if(id && home.members.some(m=>m.id===id && m.subject)) return {role:'member',recipient:id};
   }
   function sharing(sid,command) {
-    const user=role(sid);
-    if(user==='member' && command===undefined) {
-      // Only the address this person signed in with, never the grant ID.
-      return {member:{email:store.loadHome().member.email}};
-    }
-    requireThat(user==='owner',403);
     const home=store.loadHome();
+    const user=session(sid,home);
+    if(user?.role==='member' && command===undefined) {
+      // Only the address this person signed in with, never the grant ID.
+      const member=home.members.find(m=>m.id===user.recipient);
+      return {member:{email:member.email}};
+    }
+    requireThat(user?.role==='owner',403);
     if(command!==undefined) {
       if(command?.action==='share') {
         const email=typeof command.email==='string'?command.email.trim().toLowerCase():'';
         requireThat(email.length<=254 && /^[a-z0-9]+(?:\.[a-z0-9]+)*@gmail\.com$/.test(email) &&
-          email.replaceAll('.','')!==admin.replaceAll('.',''),422,'Enter the other person’s primary Gmail address.');
-        requireThat(!home.member,409,'This diary is already shared.');
-        home.member={email,id:randomUUID()};
+          mailbox(email)!==mailbox(admin),422,'Enter the other person’s primary Gmail address.');
+        requireThat(!home.members.some(m=>mailbox(m.email)===mailbox(email)),409,'This person already has access.');
+        requireThat(home.members.length+1<householdLimit,409,'This household already has '+householdLimit+' people.');
+        home.members.push({email,id:randomUUID()});
       } else {
-        requireThat(command?.action==='remove' && home.member && command.id===home.member.id,
+        const index=home.members.findIndex(m=>m.id===command?.id);
+        requireThat(command?.action==='remove' && index>=0,
           409,'Sharing has changed. Reopen household settings.');
         // A new grant always gets a new ID, including for a re-added address.
-        delete home.member;
+        home.members.splice(index,1);
       }
       store.updateHome(home);
     }
-    return {member:home.member?{id:home.member.id,email:home.member.email}:null};
+    return {limit:householdLimit,members:home.members.map(({id,email})=>({id,email}))};
   }
   function revoke(sid) {
     store.owners.revoke(sid);
     store.members.revoke(sid);
   }
-  return {signIn,role,sharing,revoke};
+  return {signIn,session,sharing,revoke};
 }

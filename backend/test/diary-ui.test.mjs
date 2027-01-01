@@ -55,9 +55,9 @@ function diary(access,history={state:null,replaceState(value){this.state=value}}
       super();
       for(const [key,values] of Object.entries(target.fields)) for(const value of [values].flat()) this.append(key,value);
     }},
-    history,location,data,navigator,clearTimeout(){},setTimeout(){},setInterval(){},...timers
+    history,location,data,navigator,atob,clearTimeout(){},setTimeout(){},setInterval(){},...timers
   });
-  const click=async action=>{await act(action);return app.innerHTML};
+  const click=async (action,trigger)=>{await act(action,trigger);return app.innerHTML};
   const submit=()=>sheetHandlers.submit({preventDefault(){},target:form});
   return {click,boot,app,api,history,location,window,navigator,handlers,hint,content,meter,data,form,submit,preview};
 }
@@ -369,7 +369,7 @@ test('a paused owner can resume directly, with one action and separate failures 
   assert.deepEqual(sent,[['auto','v1',8]]);
 });
 
-test('Meal watch is disabled for members in either state and owners cannot start while busy, unready or blocked',async()=>{
+test('Meal watch is hidden for members in either state and owners cannot start while busy, unready or blocked',async()=>{
   const {click,data,api}=diary('owner');
   api.analysis=()=>assert.fail('disabled switch cannot start watching');
   for(const condition of [{ready:false},{busy:true},{blocked:'burst'},{blocked:'daily'},{blocked:'budget'}]) {
@@ -381,10 +381,10 @@ test('Meal watch is disabled for members in either state and owners cannot start
   const member=diary('member');
   member.data.analysis={mode:'off',ready:true,paused:true};
   member.api.analysis=()=>assert.fail('a member cannot change Meal watch');
-  assert.match(await member.click('tab:settings'),/Meal watch.*role="switch".*aria-checked="false" disabled.*AI settings/);
+  assert.doesNotMatch(await member.click('tab:settings'),/Meal watch|watch-row|mode:auto/);
   await member.click('mode:auto');
   member.data.analysis.mode='auto';
-  assert.match(await member.click('tab:settings'),/role="switch".*aria-checked="true" disabled/);
+  assert.doesNotMatch(await member.click('tab:settings'),/Meal watch|watch-row|mode:off/);
   await member.click('mode:off');
 });
 
@@ -448,13 +448,13 @@ test('AI settings show real totals and save only versioned limits, independently
   member.api.limits=()=>assert.fail('members cannot configure usage');
   Object.assign(member.form,{fields:form.fields,dataset:form.dataset});
   await member.submit();
-  assert.match(await member.click('tab:settings'),/Meal watch.*AI settings.*Astra/);
+  assert.match(await member.click('tab:settings'),/AI settings.*Astra/);
   const readOnly=await member.click('analysis');
   assert.match(readOnly,/Today.*4 \/ 15.*\$0\.60.*Last 7 days.*28.*\$4\.54.*Last 30 days.*83.*\$10\.45 \/ \$80/);
   assert.match(readOnly,/Last 4 hours.*3 \/ 12.*\$0\.42/);
-  assert.match(readOnly,/<fieldset class="view-only" disabled>.*name="burst".*name="daily".*name="weekWarnUSD".*name="warnUSD".*name="cutoffUSD".*Save limits.*<\/fieldset>/);
+  assert.match(readOnly,/<fieldset class="view-only" disabled>.*name="burst".*name="daily".*name="weekWarnUSD".*name="warnUSD".*name="cutoffUSD".*<\/fieldset>/);
   assert.match(readOnly,/Only the owner can change these limits.*What counts as eating.*Costs and privacy/);
-  assert.doesNotMatch(readOnly,/Other events|Last result|Failed checks|Skipped checks|undefined|NaN/);
+  assert.doesNotMatch(readOnly,/Save limits|Other events|Last result|Failed checks|Skipped checks|undefined|NaN/);
 });
 
 test('a burst block displays the release time for the owner and retains skipped history when capacity returns',async()=>{
@@ -584,6 +584,7 @@ test('owner dismissal changes only amber Overview cards, never the meal detail o
   api.dismissWarning=async(day,id)=>{
     sent.push([day,id]);
     if(id==='checks') return {...data,overview:{hidden:['meal:breakfast'],actions:{system:'limits'}}};
+    // A response from the previous release must not recreate the extra section.
     return {...data,overview:{hidden:['meal:breakfast','daily','week'],actions:{}},
       analysis:{...data.analysis,dismissedWarnings:[
         {at,kind:'checks',name:'Breakfast',count:2},
@@ -605,7 +606,7 @@ test('owner dismissal changes only amber Overview cards, never the meal detail o
   assert.match(await click('meal:breakfast'),/Some checks failed.*wasn’t checked.*Couldn’t download.*Daily check limit reached/);
   const ai=await click('analysis');
   assert.match(ai,/7-day spending warning.*daily limit resets.*Failed checks.*wasn’t checked.*Couldn’t download.*Skipped checks.*Daily check limit reached/);
-  assert.match(ai,/Dismissed warnings.*Dec 31.*7-day spending warning.*Daily limit reached.*2 checks failed for Breakfast/);
+  assert.doesNotMatch(ai,/Dismissed warnings|2 checks failed for Breakfast|Dismissal only hides/);
 });
 
 test('members see shared dismissals after refresh, without controls or private history',async()=>{
@@ -859,7 +860,8 @@ test('Settings lists the relevant controls, with privacy still reachable from th
       const body=html.slice(html.indexOf('<main'));
       assert.equal(body.match(/<section class="panel/g).length,1);
       const rows=[...body.matchAll(/<b>([^<]+)<\/b>/g)].map(m=>m[1]);
-      assert.deepEqual(rows,['Meal plan','Notifications','Ring camera','Meal watch','AI settings','Household','Sign out']);
+      assert.deepEqual(rows,['Meal plan','Notifications','Ring camera',...(role==='owner'?['Meal watch']:[]),'AI settings','Household','Sign out']);
+      assert.match(body,/class="ring-launch"/);
       for(const destination of ['preferences','notifications','camera','analysis','household','logout']) {
         const entry=body.match(new RegExp('<button[^>]*data-action="'+destination+'"[^>]*>'))[0];
         assert.doesNotMatch(entry,/disabled/);
@@ -870,22 +872,80 @@ test('Settings lists the relevant controls, with privacy still reachable from th
     }
     assert.match(await click('account'),/Account &amp; privacy.*Sign out/);
     if(role==='owner') {
-      api.household=async()=>({member:null});
+      api.household=async()=>({members:[],limit:8});
       const household=await click('household');
-      assert.match(household,/read full cat visit descriptions and view settings.*camera names, AI usage and limits.*Other events stay private/);
-      assert.doesNotMatch(household,/Tuanz/);
+      assert.match(household,/read cat visits.*selected camera, AI usage and limits.*Other events stay private.*1 of 8.*Review access/);
+      assert.doesNotMatch(household,/Tuanz|Stop sharing/);
     } else {
       api.household=async command=>{
         assert.equal(command,undefined);
         return {member:{email:'member@example.test'}};
       };
-      assert.match(await click('household'),/Shared with.*member@example.test.*disabled>Stop sharing/);
+      const household=await click('household');
+      assert.match(household,/Shared with.*member@example.test/);
+      assert.doesNotMatch(household,/Stop sharing|Review access|data-form="share"/);
       assert.doesNotMatch(await click('account'),/edit its meal plan/);
     }
   }
 });
 
-test('both people can opt in from a tap and only the owner sees the household switch',async()=>{
+test('the owner reviews the exact person selected in a full household and can refill a vacancy',async()=>{
+  const {api,app,click,form,submit}=diary('owner');
+  const members=Array.from({length:7},(_,i)=>({id:'id-'+i,email:'person'+i+'@gmail.com'}));
+  const writes=[];
+  api.household=async command=>{
+    if(command) {
+      writes.push({...command});
+      if(command.action==='remove') members.splice(members.findIndex(m=>m.id===command.id),1);
+      else members.push({id:'fresh',email:command.email});
+    }
+    return {members,limit:8};
+  };
+  const full=await click('household');
+  assert.match(full,/8 of 8.*person0@gmail.com.*person6@gmail.com.*household is full/);
+  assert.equal(full.match(/data-action="stopSharing:/g).length,7);
+  assert.doesNotMatch(full,/Review access|Their Gmail address/);
+  const row={closest:()=>({querySelector:()=>({textContent:members[3].email})})};
+  const review=await click('stopSharing:id-3',row);
+  assert.match(review,/person3@gmail.com.*name="id" value="id-3".*Remove access.*Cancel/);
+  assert.doesNotMatch(review,/person0@gmail.com/);
+  await click('household');
+  assert.deepEqual(writes,[]);
+  await click('stopSharing:id-3',row);
+  app.open=true;
+  form.dataset.form='household';
+  form.fields={id:'id-3'};
+  await submit();
+  assert.match(app.innerHTML,/Access removed.*7 of 8.*Review access/);
+  assert.doesNotMatch(app.innerHTML,/person3@gmail.com|household is full/);
+  form.fields={email:'new@gmail.com'};
+  form.dataset.form='share';
+  await submit();
+  assert.match(app.innerHTML,/Share this diary.*new@gmail.com.*Share diary/);
+  assert.equal(writes.length,1);
+  form.dataset.form='household';
+  await submit();
+  assert.match(app.innerHTML,/Diary shared.*8 of 8.*new@gmail.com/);
+  assert.deepEqual(writes,[{action:'remove',id:'id-3'},{action:'share',email:'new@gmail.com'}]);
+});
+
+test('a stale sharing request refreshes the roster and never repeats the write',async()=>{
+  const {api,app,form,submit}=diary('owner');
+  const commands=[];
+  api.household=async command=>{
+    commands.push(command?.action);
+    if(command) throw Object.assign(Error('This person already has access.'),{status:409});
+    return {limit:8,members:[{id:'fresh',email:'person@gmail.com'}]};
+  };
+  app.open=true;
+  form.dataset.form='household';
+  form.fields={email:'person@gmail.com'};
+  await submit();
+  assert.deepEqual(commands,['share',undefined]);
+  assert.match(app.innerHTML,/already has access.*2 of 8.*person@gmail.com.*Review access/);
+});
+
+test('everyone can opt in from a tap and only the owner sees the household switch and test button',async()=>{
   for(const role of ['owner','member']) {
     const {api,window,navigator,click,app}=diary(role);
     let reads=0,asks=0;
@@ -903,7 +963,8 @@ test('both people can opt in from a tap and only the owner sees the household sw
     assert.equal(body.includes('Household alerts'),role==='owner');
     assert.match(body,/aria-label="Missed meals"[^>]*aria-checked="false" >/);
     assert.doesNotMatch(body,/Only the household owner/);
-    assert.match(body,/data-action="testNotification"[^>]*disabled>.*Send test notification/);
+    if(role==='owner') assert.match(body,/data-action="testNotification"[^>]*disabled>.*Send test notification/);
+    else assert.doesNotMatch(body,/testNotification|send a test|Send test notification|test-result/);
     assert.equal(reads,1);
     assert.equal(asks,0);
     app.open=true;
@@ -917,36 +978,138 @@ test('both people can opt in from a tap and only the owner sees the household sw
   }
 });
 
-test('a second browser shows the personal choice without subscribing or changing device permissions',async()=>{
+test('blocking OS notifications still lets an enrolled device release its slot',async()=>{
+  const {api,window,navigator,app,click}=diary('member');
+  const commands=[];
+  api.notifications=async command=>{
+    if(command) commands.push(command.action);
+    return {registered:!command,missedMeals:!command,deviceCount:command?0:1};
+  };
+  window.Notification={permission:'denied',requestPermission:()=>assert.fail('unexpected prompt')};
+  window.PushManager={};
+  navigator.serviceWorker={getRegistration:async()=>undefined};
+  app.open=true;
+  app.querySelector=()=>null;
+  const initial=await click('notifications');
+  assert.match(initial,/aria-label="Missed meals"[^>]*aria-checked="true" >.*Allow notifications/);
+  await click('missed:off');
+  assert.match(app.innerHTML,/aria-checked="false" disabled/);
+  await click('missed:on');
+  assert.deepEqual(commands,['disable']);
+});
+
+test('an enrolled member sees the device toggle without test prompts, even when paused',async()=>{
+  const {api,window,navigator,app,click,data}=diary('member');
+  api.notifications=async command=>{
+    assert.equal(command,undefined);
+    return {missedMeals:true,registered:true,deviceCount:1,paused:false};
+  };
+  window.Notification={permission:'granted'};
+  window.PushManager={};
+  navigator.serviceWorker={getRegistration:async()=>({pushManager:{getSubscription:async()=>({})}})};
+  app.open=true;
+  for(const mode of ['off','auto']) {
+    data.monitoring=mode;
+    const html=await click('notifications');
+    assert.match(html,/aria-label="Missed meals"[^>]*aria-checked="true"/);
+    assert.doesNotMatch(html,/test|Household alerts|Enable on this device/i);
+    await click('testNotification');
+  }
+});
+
+test('one switch enrolls and removes only this browser for both owner and member',async()=>{
   for(const role of ['owner','member']) {
     const {api,window,navigator,click,app}=diary(role);
+    // A pre-upgrade server may still report an account preference on a new device.
     const commands=[],prefs={missedMeals:true,registered:false,deviceCount:1,householdAlerts:true};
     api.notifications=async command=>{
       if(command) {
         commands.push(JSON.parse(JSON.stringify(command)));
-        if(command.action==='personal') prefs.missedMeals=command.enabled;
+        if(command.action==='prepare') return {publicKey:'AQI'};
+        if(command.action==='enable') prefs.registered=true;
+        if(command.action==='disable') prefs.registered=false;
         if(command.action==='household') prefs.householdAlerts=command.enabled;
       }
       return prefs;
     };
-    window.Notification={permission:'default',requestPermission:()=>assert.fail('unexpected prompt')};
+    let asks=0,subscribes=0,removals=0,sub=null;
+    window.Notification={permission:'default',async requestPermission(){
+      asks++;
+      assert.deepEqual(commands,[]);
+      return this.permission='granted';
+    }};
     window.PushManager={};
-    navigator.serviceWorker={};
+    const pushManager={
+      getSubscription:async()=>sub,
+      async subscribe({userVisibleOnly,applicationServerKey}) {
+        subscribes++;
+        assert.equal(userVisibleOnly,true);
+        assert.deepEqual([...applicationServerKey],[1,2]);
+        return sub={options:{applicationServerKey},toJSON:()=>({endpoint:'synthetic'}),
+          async unsubscribe(){removals++;sub=null}};
+      }
+    };
+    navigator.serviceWorker={getRegistration:async()=>({active:{},pushManager})};
     const html=await click('notifications');
-    assert.match(html,/aria-label="Missed meals"[^>]*aria-checked="true".*Enable on this device/);
-    assert.doesNotMatch(html,/Send test notification/);
+    assert.match(html,/Alert me on this device.*aria-label="Missed meals"[^>]*aria-checked="false"/);
+    assert.doesNotMatch(html,/Enable on this device|Reconnect this device|Disconnect this device|personal:/);
+    assert.equal(asks+subscribes+commands.length,0);
     app.open=true;
     app.querySelector=()=>null;
+    await Promise.all([click('missed:on'),click('missed:on')]);
+    assert.deepEqual(commands.splice(0),[{action:'prepare'},{action:'enable',publicKey:'AQI',subscription:{endpoint:'synthetic'}}]);
+    assert.equal(asks,1);
+    assert.equal(subscribes,1);
+    assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="true"/);
+    assert.doesNotMatch(app.innerHTML,/Enable on this device|Reconnect this device|Disconnect this device/);
+    assert.equal(app.innerHTML.includes('Send test notification'),role==='owner');
     if(role==='owner') {
       await click('householdAlerts:off');
       assert.deepEqual(commands.shift(),{action:'household',enabled:false});
       assert.match(app.innerHTML,/aria-label="Household alerts"[^>]*aria-checked="false".*aria-label="Missed meals"[^>]*aria-checked="true"/);
     }
-    await click('personal:off');
+    await click('missed:off');
     assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="false"/);
-    await click('personal:on');
-    assert.deepEqual(commands,[{action:'personal',enabled:false},{action:'personal',enabled:true}]);
+    assert.deepEqual(commands.splice(0),[{action:'disable'}]);
+    assert.equal(removals,1);
+    assert.equal(sub,null);
+    await click('missed:on');
+    assert.equal(asks,1);
+    assert.equal(subscribes,2);
+    assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="true"/);
+    assert.equal(prefs.householdAlerts,role!=='owner');
   }
+});
+
+test('a missing local subscription can be repaired with the same switch and failed enrollment leaves it off',async()=>{
+  const {api,window,navigator,click,app}=diary('member');
+  let created=0,removed=0;
+  const commands=[];
+  api.notifications=async command=>{
+    if(!command) return {registered:true,missedMeals:true};
+    commands.push(command.action);
+    if(command.action==='prepare') return {publicKey:'AQI'};
+    throw Object.assign(Error('Turn off Missed meals on another device.'),{status:409});
+  };
+  window.Notification={permission:'granted',requestPermission:()=>assert.fail('already granted')};
+  window.PushManager={};
+  navigator.serviceWorker={getRegistration:async()=>({active:{},pushManager:{
+    getSubscription:async()=>null,async subscribe(){
+      created++;
+      return {toJSON:()=>({endpoint:'synthetic'}),async unsubscribe(){removed++}};
+    }
+  }})};
+  const html=await click('notifications');
+  assert.match(html,/aria-label="Missed meals"[^>]*aria-checked="false".*Turn on Missed meals again/);
+  assert.equal(commands.length+created,0);
+  app.open=true;
+  app.querySelector=()=>null;
+  await click('missed:on');
+  assert.deepEqual(commands,['prepare','enable']);
+  assert.equal(created,1);
+  assert.equal(removed,1);
+  assert.match(app.textContent,/Turn off Missed meals on another device/);
+  assert.match(app.innerHTML,/aria-checked="false"/);
 });
 
 test('a notification test upgrades the existing worker and checks the subscription before one explicit request',async()=>{
@@ -956,7 +1119,7 @@ test('a notification test upgrades the existing worker and checks the subscripti
   app.querySelector=s=>s==='#error'?error:s==='#test-result'?feedback:send;
   window.Notification={permission:'granted',requestPermission:()=>assert.fail('must not prompt')};
   window.PushManager={};
-  let upgrade=false,sub=null,outcome='accepted',requests=0;
+  let upgrade=false,sub={},outcome='accepted',requests=0;
   const reg={
     active:{scriptURL:location.origin+'/sw.js',state:'activated'},
     pushManager:{getSubscription:async()=>sub}
@@ -980,6 +1143,7 @@ test('a notification test upgrades the existing worker and checks the subscripti
   assert.match(body,/data-action="testNotification"[^>]*>.*Send test notification.*Meal watch is paused/);
   assert.doesNotMatch(body,/disabled/);
   app.open=true;
+  sub=null;
   await click('testNotification');
   assert.match(error.textContent,/No test was sent/);
   assert.equal(send.disabled,false);
@@ -994,7 +1158,7 @@ test('a notification test upgrades the existing worker and checks the subscripti
   reg.active.state='activated';
   reg.active.dispatchEvent(new Event('statechange'));
   await preparing;
-  assert.match(app.innerHTML,/Reconnect this device/);
+  assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="false".*Turn on Missed meals again/);
   assert.deepEqual(commands,[]);
   sub={endpoint:'never-sent-by-client',async unsubscribe(){sub=null}};
   await click('notifications');
@@ -1020,7 +1184,7 @@ test('a notification test upgrades the existing worker and checks the subscripti
   }
   assert.equal(sub,null);
   assert.equal(requests,2);
-  assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="true".*Enable on this device/);
+  assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="false".*testNotification"[^>]*disabled/);
 });
 
 test('a delayed worker cannot send a test after timeout or after leaving Notifications',async()=>{
@@ -1039,6 +1203,8 @@ test('a delayed worker cannot send a test after timeout or after leaving Notific
     navigator.serviceWorker={getRegistration:async()=>reg};
     api.notifications=async command=>{if(command)sent++;return {missedMeals:true,registered:true,deviceCount:1,householdAlerts:true}};
     await click('notifications');
+    assert.equal(read,1);
+    read=0;
     app.open=true;
     const preparing=click('testNotification');
     await new Promise(resolve=>setImmediate(resolve));
@@ -1070,10 +1236,15 @@ test('members can inspect the selected Ring camera and sharing but cannot run a 
     return {member:{email:'member@example.test'}};
   };
   const camera=await click('camera');
-  assert.match(camera,/Ring connected.*Meal watch on.*<fieldset class="view-only" disabled>.*value="cam" checked.*Tuanz Cam.*Example &lt;Door&gt;.*None.*Save selection.*<\/fieldset>/);
-  assert.match(camera,/disabled>Manage access in Ring.*data-action="refreshRing"[^>]*disabled>Refresh shared cameras/);
-  assert.doesNotMatch(camera,/href="https:|Last motion|<Door>/);
-  assert.match(await click('household'),/member@example.test.*disabled>Stop sharing/);
+  assert.match(camera,/Ring camera.*selected-camera.*Tuanz Cam/);
+  assert.doesNotMatch(camera,/form|input|Example|None|Save selection|Manage access|Refresh shared|refreshRing|Last motion|Meal watch/);
+  data.selectedCamera=null;
+  const none=await click('camera');
+  assert.match(none,/No camera selected/);
+  assert.doesNotMatch(none,/Tuanz Cam|Example|Manage access|Refresh shared/);
+  const shared=await click('household');
+  assert.match(shared,/member@example.test/);
+  assert.doesNotMatch(shared,/Stop sharing|Review access/);
   for(const action of ['confirmRing:forged','cancelRing','refreshRing','mode:auto','mode:off','stopSharing:forged'])
     await click(action);
   for(const name of ['preferences','limits','camera','share','household']) {
@@ -1091,12 +1262,17 @@ test('Meal plan preserves the existing name and the owner and member permission 
     const {click,data,api,form,submit}=diary(role);
     data.name='Saved profile';
     const html=await click('preferences');
-    assert.match(html,/>Meal plan<\/h2>.*Breakfast.*Lunch.*Monitoring period.*Grace period.*Save changes/);
+    assert.match(html,/>Meal plan<\/h2>.*Breakfast.*Lunch.*Monitoring period.*Grace period/);
     assert.equal(html.match(/>Meal plan</g).length,1);
     assert.doesNotMatch(html,/Saved profile|Cat’s name|name="name"|Profile/);
     assert.match(html,/Home time zone.*name="timeZone".*America\/Los_Angeles/);
-    if(role==='member') assert.match(html,/<fieldset class="view-only" disabled>.*Home time zone.*Add meal.*Save changes.*<\/fieldset>/);
-    else assert.doesNotMatch(html,/view-only/);
+    if(role==='member') {
+      assert.match(html,/<fieldset class="view-only" disabled>.*Home time zone.*View only.*schedule-preview.*<\/fieldset>/);
+      assert.doesNotMatch(html,/schedule-note|Saving updates|Only the owner can edit|GPT costs|Save changes|Add meal|Remove meal/);
+    } else {
+      assert.doesNotMatch(html,/view-only/);
+      assert.match(html,/schedule-note.*Saving updates.*GPT costs.*Save changes/);
+    }
     let saved;
     api.settings=async(day,revision,command)=>{saved=structuredClone(command);return data};
     Object.assign(form.fields,{name:'Unwanted edit',timeZone:'UTC',mealTime:['08:00','14:15'],monitoring:'90',grace:'45'});
@@ -1126,11 +1302,12 @@ test('each serving has its own editable row and keeps monitoring separate from g
     assert.equal(pickers.length,2);
     for(const [,choices] of pickers)
       assert.deepEqual([...choices.matchAll(/<option[^>]*>([^<]+)<\/option>/g)].map(m=>m[1]),['Breakfast','Lunch','Supper','Snack']);
-    assert.match(html,/Meal type 1.*selected>Breakfast.*Meal time 1.*06:00.*Remove meal 1.*selected>Lunch.*13:00.*Add meal/);
+    assert.match(html,/Meal type 1.*selected>Breakfast.*Meal time 1.*06:00.*selected>Lunch.*13:00/);
+    if(role==='owner') assert.match(html,/Remove meal 1.*Remove meal 2.*Add meal/);
     assert.match(preview.innerHTML,/Breakfast.*6–11 AM.*7:00 AM.*Lunch.*1–6 PM.*2:00 PM/);
     if(role==='member') {
       assert.equal(form.input,undefined);
-      assert.equal(form.save.disabled,true);
+      assert.equal(form.save.disabled,undefined);
       await click('addMeal');
       await click('removeMeal:0');
       assert.equal(form.rows.innerHTML,undefined);

@@ -8,7 +8,7 @@ import {activeMeal,mealForCheck,mealPlan,windows} from './monitoring.mjs';
 import {resolveRecording} from './recording.mjs';
 import {downloadTarget,timingToleranceMs} from './ring-download.mjs';
 import {checkDay,localDay} from './time.mjs';
-import {diaryFull,overviewWarnings} from './warnings.mjs';
+import {diaryFull,diaryPage,overviewWarnings} from './warnings.mjs';
 
 const minute=60000,dayMs=86400000;
 const ledgerKey='ANALYSIS#STATE';
@@ -99,7 +99,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
   const allowance=()=>balance(state.charges,clock(),state.limits);
   const getDay=async day=>{
     checkDay(day);
-    return await read('DIARY#'+day)??{visits:[],gaps:[]};
+    return diaryPage(await read('DIARY#'+day));
   };
   // Reuse the existing encrypted claim. Only fixed codes, never provider
   // messages, identifiers, file URLs or scene descriptions, reach the UI.

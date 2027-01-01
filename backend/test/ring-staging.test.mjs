@@ -315,6 +315,7 @@ test('device withdrawal pauses selection, refresh rotates the token, unlink clea
 });
 
 const second={sub:'second',email:'fixture.member@gmail.com',email_verified:true};
+const guest=n=>({sub:'guest-'+n,email:'guest'+n+'@gmail.com',email_verified:true});
 const share={action:'share',email:second.email};
 const schedule={breakfast:480,lunch:1080,monitoring:300,grace:60};
 const legacyContext='telltail:pilot:v1:test.example.org';
@@ -391,7 +392,7 @@ test('ambiguous or mismatched legacy state stays untouched',async t=>{
   assert.equal(h.calls.length,0);
 });
 
-test('members see camera names and plan but cannot move the webhook window, even with a cached schedule editor',async t=>{
+test('members see only the selected camera and cannot move the webhook window, even with a cached editor',async t=>{
   const secret=randomBytes(32).toString('base64'),key=vault(secret);
   const h=harness(t,{secret},true);
   h.env.devices=structuredClone(devices);
@@ -407,8 +408,9 @@ test('members see camera names and plan but cannot move the webhook window, even
   const shared=await h.diary(member);
   assert.equal(shared.access,'member');
   assert.deepEqual(shared.meals,before.meals);
-  assert.deepEqual(shared.cameras.map(c=>c.name),before.cameras.map(c=>c.name));
-  assert.deepEqual(shared.cameras.map(c=>c.id===shared.selectedCamera),[true,false,false]);
+  assert.equal(before.cameras.length,3);
+  assert.deepEqual(shared.cameras,[{id:shared.selectedCamera,name:'Device 0'}]);
+  assert.doesNotMatch(JSON.stringify(shared),/Device [12]/);
   assert.deepEqual(shared.ringTest,{linked:true});
   assert.doesNotMatch(JSON.stringify(shared),/example.org|gmail.com|ava1.ring|"food"\s*[,}]|"yard"|"front"|lastMotion/);
   const edit={revision:shared.revision,command:{action:'schedule',schedule,name:'Different',timeZone:'UTC',device:'yard'}};
@@ -435,6 +437,13 @@ test('members see camera names and plan but cannot move the webhook window, even
   assert.equal(state.ring_staging[0].owner,id);
   assert.doesNotMatch(JSON.stringify(state),/fixture.member|gmail.com|access-private/);
   assert.equal(h.calls.length,5);
+  assert.equal((await h.choose(owner,'yard')).status,200);
+  const changed=await h.diary(member);
+  assert.deepEqual(changed.cameras,[{id:shared.selectedCamera,name:'Device 1'}]);
+  assert.equal((await h.choose(owner,null)).status,200);
+  const none=await h.diary(member);
+  assert.deepEqual(none.cameras,[]);
+  assert.equal(none.selectedCamera,null);
 });
 
 test('members cannot change cameras, profile or sharing, or inspect or approve a pending Ring link',async t=>{
@@ -446,14 +455,14 @@ test('members cannot change cameras, profile or sharing, or inspect or approve a
     assert.equal((await h.post('household',owner,{...share,email})).status,422);
   const result=await h.post('household',owner,share);
   assert.equal(result.status,200);
-  assert.equal((await h.post('household',owner,{...share,email:'third@gmail.com'})).status,409);
+  assert.equal((await h.post('household',owner,{...share,email:'third@gmail.com'})).status,200);
   h.env.claims=second;
   const member=await h.login();
   assert.ok(member);
   const sharing=await h.send('/api/v1/household',{cookie:member});
   assert.equal(sharing.status,200);
   assert.deepEqual(sharing.body,{member:{email:second.email}});
-  assert.equal((await h.post('household',member,{action:'remove',id:result.body.member.id})).status,403);
+  assert.equal((await h.post('household',member,{action:'remove',id:result.body.members[0].id})).status,403);
   assert.equal((await h.post('household',member,share)).status,403);
   for(const action of ['preferences','schedule','camera','log'])
     assert.equal((await h.post('diary',member,{revision:0,command:{action}})).status,403);
@@ -469,12 +478,50 @@ test('members cannot change cameras, profile or sharing, or inspect or approve a
   assert.equal(h.calls.length,2);
 });
 
+test('the owner and seven distinct invitations fill a household even before anyone joins',async t=>{
+  const h=harness(t,{},true),owner=await h.login();
+  const add=email=>h.post('household',owner,{action:'share',email});
+  const roster=async()=>(await h.send('/api/v1/household',{cookie:owner})).body;
+  assert.deepEqual(await roster(),{limit:8,members:[]});
+  assert.equal((await add('  FIXTURE.MEMBER@gmail.com ')).status,200);
+  for(const duplicate of [second.email,'fixturemember@gmail.com','f.ixture.member@gmail.com'])
+    assert.equal((await add(duplicate)).status,409);
+  for(let n=2;n<=7;n++) assert.equal((await add(guest(n).email)).status,200);
+  const full=await roster();
+  assert.equal(full.members.length,7);
+  assert.equal(new Set(full.members.map(m=>m.id)).size,7);
+  assert.equal((await add(guest(8).email)).status,409);
+  assert.deepEqual(await roster(),full);
+  h.env.claims=guest(8);
+  assert.equal(await h.login(),null);
+  h.env.claims=second;
+  const first=await h.login();
+  h.env.claims={...guest(2),sub:second.sub};
+  assert.equal(await h.login(),null);
+  h.env.claims=guest(2);
+  const next=await h.login();
+  assert.ok(first && next);
+  assert.deepEqual(await roster(),full);
+  for(const [cookie,email] of [[first,second.email],[next,guest(2).email]]) {
+    const view=await h.send('/api/v1/household',{cookie});
+    assert.deepEqual(view.body,{member:{email}});
+    assert.equal((await h.post('household',cookie,{action:'remove',id:full.members[2].id})).status,403);
+  }
+  const remove={action:'remove',id:full.members[1].id};
+  assert.equal((await h.post('household',owner,remove)).status,200);
+  assert.equal((await h.session(first)).signedIn,true);
+  assert.equal((await h.session(next)).signedIn,false);
+  assert.equal((await add(guest(8).email)).status,200);
+  assert.equal((await h.post('household',owner,remove)).status,409);
+  assert.deepEqual((await roster()).members.slice(0,-1),full.members.filter(m=>m.id!==remove.id));
+});
+
 test('only the verified primary address can join and removing access invalidates all existing sessions',async t=>{
   const h=harness(t,{},true);
   const owner=await h.login();
   h.env.claims=second;
   assert.equal(await h.login(),null);
-  const {member}=(await h.post('household',owner,share)).body;
+  const {members:[member]}=(await h.post('household',owner,share)).body;
   for(const patch of [{email_verified:false},{email:'fixturemember@gmail.com'},{email:undefined},{sub:'subject'}]){
     h.env.claims={...second,...patch};
     assert.equal(await h.login(),null);
@@ -648,9 +695,11 @@ async function clockPilot(t,override={}) {
       schedule:{monitoring,grace,meals:[{id:'breakfast',name:'Snack',start}]}}});
     assert.equal(res.status,200);
   };
-  const invite=async()=>{
-    const {member}=(await h.post('household',h.cookie,share)).body;
-    e.claims=second;
+  const invite=async(identity=second)=>{
+    const added=await h.post('household',h.cookie,{action:'share',email:identity.email});
+    assert.equal(added.status,200);
+    const member=added.body.members.find(m=>m.email===identity.email);
+    e.claims=identity;
     const cookie=await h.login();
     assert.ok(cookie);
     return {cookie,id:member.id};
@@ -660,7 +709,109 @@ async function clockPilot(t,override={}) {
   return {...h,subscribe,subscription,sent,status,hint,tickAt:tick,savePlan,invite,opt,endpoint};
 }
 
-test('missed meals start off per user and enrolling a phone does not enroll any other browser',async t=>{
+test('an existing single-member home keeps its grant, signed-in devices, alerts, camera and plan',async t=>{
+  const secret=randomBytes(32).toString('base64'),key=vault(secret);
+  const h=await clockPilot(t,{secret});
+  await h.start();
+  const first=await h.invite(),phone=await h.subscribe(first.cookie);
+  const before=await h.view(),prefs=await h.status(phone),next=h.hint();
+  const snapshot=homeState(key,h.e.blob),row=snapshot.household[0];
+  const context='household:'+row.id;
+  const {members,...home}=key.open(Buffer.from(row.body,'base64'),context);
+  row.body=key.seal({...home,member:members[0]},context).toString('base64');
+  h.e.blob=Buffer.concat([h.e.blob.subarray(0,8),key.seal(snapshot,'telltail:home:v1:test.example.org')]);
+  assert.deepEqual(await h.status(phone),prefs);
+  assert.deepEqual((await h.send('/api/v1/household',{cookie:first.cookie})).body,{member:{email:second.email}});
+  const added=await h.invite(guest(2));
+  assert.deepEqual(await h.status(phone),prefs);
+  assert.equal((await h.status(added.cookie)).missedMeals,false);
+  assert.equal(h.hint(),next);
+  assert.deepEqual(await h.view(),before);
+  const saved=homeState(key,h.e.blob).household[0];
+  const after=key.open(Buffer.from(saved.body,'base64'),context);
+  assert.equal(after.member,undefined);
+  assert.deepEqual(after.members[0],members[0]);
+  assert.equal(after.members[1].id,added.id);
+  assert.equal((await h.diary(first.cookie)).access,'member');
+  assert.equal(h.sent.length,0);
+});
+
+test('eight personal subscriptions receive one alert each and keep independent controls',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  const phones=[await h.subscribe()];
+  const endpoints=[h.subscription.endpoint],invites=[];
+  for(let n=1;n<=7;n++) {
+    const person=await h.invite(guest(n)),endpoint=h.endpoint('phone-'+n);
+    invites.push(person);
+    assert.equal((await h.status(person.cookie)).missedMeals,false);
+    phones.push(await h.subscribe(person.cookie,endpoint));
+    endpoints.push(endpoint.endpoint);
+  }
+  for(const phone of phones) assert.equal((await h.status(phone)).deviceCount,1);
+  const stolen=invites[0].cookie+'; '+phones[2].split('; ').at(-1);
+  assert.equal((await h.status(stolen)).registered,false);
+  assert.equal((await h.opt(stolen,'personal',false)).status,403);
+  assert.equal((await h.post('notifications',stolen,{action:'disable'})).status,403);
+  assert.equal((await h.post('notifications',invites[0].cookie,{action:'enable',publicKey:'public',
+    subscription:h.endpoint('phone-2')})).status,409);
+  await h.tickAt(0);
+  await h.tickAt(62);
+  assert.deepEqual(h.sent.map(d=>d.device.endpoint),endpoints);
+  assert.equal((await h.post('notifications',phones[3],{action:'disable'})).status,200);
+  await h.tickAt(300);
+  assert.equal((await h.post('household',h.cookie,{action:'remove',id:invites[4].id})).status,200);
+  assert.equal((await h.session(phones[5])).signedIn,false);
+  assert.equal((await h.status(phones[4])).enabled,true);
+  await h.tickAt(362);
+  assert.deepEqual(h.sent.slice(8).map(d=>d.device.endpoint),endpoints.filter((_,i)=>i!==3 && i!==5));
+  assert.equal(h.count.paid+h.queue.length,0);
+});
+
+test('a sixth device needs a free slot for that person and switching members drops only the old device',async t=>{
+  const h=await clockPilot(t);
+  const a=await h.invite(),otherSession=await h.login();
+  const b=await h.invite(guest(2));
+  const phone=await h.subscribe(a.cookie,h.endpoint('phone'));
+  const devices=[];
+  for(let i=1;i<5;i++) devices.push(await h.subscribe(a.cookie,h.endpoint('device-'+i)));
+  const full=await h.post('notifications',a.cookie,{action:'enable',publicKey:'public',
+    subscription:h.endpoint('extra')});
+  assert.equal(full.status,409);
+  assert.match(full.body.error,/5 devices.*Turn off Missed meals on another device/);
+  for(const device of [phone,...devices]) assert.equal((await h.status(device)).enabled,true);
+  const other=await h.subscribe(b.cookie,h.endpoint('another'));
+  const off=await h.post('notifications',devices[1],{action:'disable'});
+  assert.equal(off.body.deviceCount,4);
+  assert.match(off.headers['Set-Cookie'],/__Host-telltail-push=;.*Max-Age=0/);
+  const sixth=await h.subscribe(a.cookie,h.endpoint('extra'));
+  assert.equal((await h.status(sixth)).deviceCount,5);
+  assert.equal((await h.status(devices[1])).enabled,false);
+  assert.equal((await h.status(devices[2])).enabled,true);
+  const switched=await h.login(phone);
+  assert.equal((await h.session(a.cookie)).signedIn,false);
+  assert.equal((await h.status(switched)).registered,false);
+  assert.equal((await h.status(otherSession)).deviceCount,4);
+  assert.equal((await h.status(other)).deviceCount,1);
+  assert.equal((await h.status(other)).enabled,true);
+});
+
+test('an unreachable device frees its slot after 180 days without disabling newer devices',async t=>{
+  const h=await clockPilot(t);
+  await h.subscribe();
+  h.e.now+=minute;
+  for(let i=1;i<5;i++) await h.subscribe(h.cookie,h.endpoint('device-'+i));
+  h.e.now+=180*86400000-minute-1;
+  const fresh=await h.login();
+  assert.equal((await h.status(fresh)).deviceCount,5);
+  h.e.now++;
+  assert.equal((await h.status(fresh)).deviceCount,4);
+  const sixth=await h.subscribe(fresh,h.endpoint('sixth'));
+  assert.equal((await h.status(sixth)).deviceCount,5);
+  assert.equal((await h.status(sixth)).enabled,true);
+});
+
+test('missed meals start off per device and enrolling a phone does not enroll any other browser',async t=>{
   const h=await clockPilot(t);
   await h.start();
   const off={enabled:false,missedMeals:false,registered:false,deviceCount:0};
@@ -674,14 +825,14 @@ test('missed meals start off per user and enrolling a phone does not enroll any 
   assert.equal((await h.post('notifications',member,{action:'prepare'})).status,200);
   const device=await h.subscribe();
   assert.deepEqual(await h.status(device),{enabled:true,registered:true,missedMeals:true,deviceCount:1,householdAlerts:true});
-  assert.deepEqual(await h.status(h.cookie),{...off,deviceCount:1,missedMeals:true,householdAlerts:true});
+  assert.deepEqual(await h.status(h.cookie),{...off,deviceCount:1,householdAlerts:true});
   assert.deepEqual(await h.status(member),{...off,paused:false});
   assert.equal(h.hint(),eight);
   for(const blob of [h.e.blob,h.rows.get('NOTIFY#STATE'),JSON.stringify(await h.view())])
     assert.doesNotMatch(blob.toString(),/never-expose|push.apple.com|private-test/);
   assert.equal((await h.post('notifications',device,{action:'disable'})).status,200);
   assert.equal(h.hint(),0);
-  assert.deepEqual(await h.status(device),{...off,missedMeals:true,householdAlerts:true});
+  assert.deepEqual(await h.status(device),{...off,householdAlerts:true});
   const secondDevice=await h.subscribe();
   const logout=await h.send('/auth/logout',{cookie:secondDevice,headers:{origin,'x-telltail':'1'},raw:'{}'});
   assert.equal(logout.status,200);
@@ -740,30 +891,61 @@ test('members can test only their device and cannot alter other subscriptions or
   assert.equal((await h.post('analysis',phone,{mode:'auto'})).status,403);
 });
 
-test('a personal pause affects the same person on two devices while a member still gets one alert',async t=>{
+test('a device can opt out mid-meal without silencing another device or another person',async t=>{
   const h=await clockPilot(t);
   await h.start();
   const phone=await h.subscribe(),laptop=await h.subscribe(h.cookie,h.endpoint('laptop'));
   const member=await h.subscribe((await h.invite()).cookie,h.endpoint('member'));
   await h.tickAt(0);
-  assert.equal((await h.opt(laptop,'personal',false)).status,200);
-  const stale={action:'enable',publicKey:'public',subscription:h.endpoint('third')};
-  assert.equal((await h.post('notifications',h.cookie,stale)).status,409);
-  assert.equal((await h.status(phone)).missedMeals,false);
-  assert.equal((await h.status(phone)).registered,true);
+  for(const enabled of [false,true]) {
+    const stale=await h.opt(laptop,'personal',enabled);
+    assert.equal(stale.status,422);
+    assert.match(stale.body.error,/Refresh Telltail/);
+  }
+  assert.equal((await h.status(laptop)).enabled,true);
+  assert.equal((await h.post('notifications',laptop,{action:'disable'})).status,200);
+  assert.equal((await h.status(laptop)).missedMeals,false);
+  assert.equal((await h.status(phone)).missedMeals,true);
+  assert.equal((await h.status(phone)).deviceCount,1);
   assert.equal((await h.status(member)).enabled,true);
   await h.tickAt(62);
-  assert.deepEqual(h.sent.map(s=>s.device.endpoint),[h.endpoint('member').endpoint]);
-  await h.opt(phone,'personal',true);
-  assert.equal((await h.status(laptop)).enabled,true);
-  await h.post('notifications',laptop,{action:'disable'});
+  assert.deepEqual(h.sent.map(s=>s.device.endpoint),[h.subscription.endpoint,h.endpoint('member').endpoint]);
+  const reconnected=await h.subscribe(h.cookie,h.endpoint('laptop'));
+  assert.equal((await h.status(reconnected)).enabled,true);
   assert.equal((await h.status(laptop)).registered,false);
   assert.equal((await h.status(phone)).enabled,true);
-  await h.opt(member,'personal',false);
+  await h.post('notifications',member,{action:'disable'});
   await h.tickAt(300);
   await h.tickAt(362);
-  assert.deepEqual(h.sent.map(s=>s.device.endpoint),[h.endpoint('member').endpoint,h.subscription.endpoint]);
+  assert.deepEqual(h.sent.slice(2).map(s=>s.device.endpoint),[h.subscription.endpoint,h.endpoint('laptop').endpoint]);
   assert.equal(h.count.paid+h.queue.length,0);
+});
+
+test('old account pauses stay off on every device until each explicitly opts in',async t=>{
+  const secret=randomBytes(32).toString('base64'),key=vault(secret);
+  const h=await clockPilot(t,{secret});
+  await h.start();
+  const phone=await h.subscribe(),laptop=await h.subscribe(h.cookie,h.endpoint('laptop'));
+  const person=await h.invite(),member=await h.subscribe(person.cookie,h.endpoint('member'));
+  const context='telltail:analysis:v1:test.example.org:'+homeState(key,h.e.blob).household[0].id+':NOTIFY#STATE';
+  const old=key.open(h.rows.get('NOTIFY#STATE'),context);
+  old.missedMeals={[old.devices[0].recipient]:false,[person.id]:true};
+  h.rows.set('NOTIFY#STATE',key.seal(old,context));
+  assert.equal((await h.status(phone)).enabled,false);
+  assert.equal((await h.status(laptop)).deviceCount,0);
+  assert.equal((await h.status(member)).enabled,true);
+  assert.equal((await h.post('notifications',laptop,{action:'test'})).status,410);
+  await h.tickAt(0);
+  await h.tickAt(62);
+  assert.deepEqual(h.sent.map(s=>s.device.endpoint),[h.endpoint('member').endpoint]);
+  const active=await h.subscribe(h.cookie);
+  assert.equal((await h.status(active)).deviceCount,1);
+  assert.equal((await h.status(laptop)).enabled,false);
+  assert.equal((await h.status(phone)).enabled,false);
+  assert.equal(key.open(h.rows.get('NOTIFY#STATE'),context).missedMeals,undefined);
+  await h.tickAt(300);
+  await h.tickAt(362);
+  assert.deepEqual(h.sent.slice(1).map(s=>s.device.endpoint),[h.endpoint('member').endpoint,h.subscription.endpoint]);
 });
 
 test('reconnecting the same push endpoint preserves its test cooldown',async t=>{
@@ -778,7 +960,7 @@ test('reconnecting the same push endpoint preserves its test cooldown',async t=>
 test('the owner can stop the backend clock during verification and resume at the next full meal',async t=>{
   const h=await clockPilot(t);
   await h.start();
-  const owner=await h.subscribe(),member=await h.subscribe((await h.invite()).cookie,h.endpoint('member'));
+  const owner=await h.subscribe(),guest=await h.invite(),member=await h.subscribe(guest.cookie,h.endpoint('member'));
   await h.tickAt(0);
   const ledger=h.rows.get('ANALYSIS#STATE');
   h.e.duringStatus=async()=>{
@@ -797,8 +979,9 @@ test('the owner can stop the backend clock during verification and resume at the
   assert.equal(h.calls.length,calls);
   assert.deepEqual(h.rows.get('ANALYSIS#STATE'),ledger);
   assert.equal((await h.post('notifications',member,{action:'test'})).body.outcome,'accepted');
-  await h.opt(member,'personal',false);
-  await h.opt(member,'personal',true);
+  await h.post('notifications',member,{action:'disable'});
+  const reconnected=await h.subscribe(guest.cookie,h.endpoint('member'));
+  assert.equal((await h.status(reconnected)).paused,true);
   assert.equal(h.hint(),0);
   await h.opt(owner,'household',true);
   assert.equal(h.hint(),eight+300*minute);
@@ -826,7 +1009,7 @@ test('repeat sign-in retains a device, switching users or logging out revokes on
   h.e.claims=second;
   const back=await h.login();
   assert.equal((await h.status(back)).deviceCount,0);
-  assert.equal((await h.status(back)).missedMeals,true);
+  assert.equal((await h.status(back)).missedMeals,false);
   await h.tickAt(0);
   await h.tickAt(62);
   assert.deepEqual(h.sent.map(s=>s.device.endpoint),[h.subscription.endpoint]);
@@ -855,7 +1038,7 @@ test('revoking sharing removes the member from a check in flight and a new invit
     const saved=key.open(h.rows.get('NOTIFY#STATE'),context);
     assert.equal(saved.devices.length,1);
     assert.equal(saved.devices[0].endpoint,h.subscription.endpoint);
-    assert.equal(Object.hasOwn(saved.missedMeals,member.id),false);
+    assert.equal(saved.missedMeals,undefined);
     assert.equal((await h.post('notifications',phone,{action:'test'})).status,401);
     const fresh=await h.invite();
     assert.notEqual(fresh.id,member.id);
@@ -1987,20 +2170,28 @@ test('dismissing a household warning preserves the encrypted evidence, skips, li
   assert.deepEqual(result.body.overview,{hidden:['meal:breakfast'],actions:{system}});
   assert.deepEqual(result.body.meals,before.meals);
   assert.equal(result.body.revision,before.revision);
-  assert.deepEqual(result.body.analysis.failedChecks,before.analysis.failedChecks);
+  assert.deepEqual(result.body.analysis,before.analysis);
+  // Simulate a dismissal saved by the previous release. Reading the diary
+  // must preserve its visibility without rewriting the encrypted item.
+  const first=key.open(h.rows.get(day),context);
+  const legacy=key.seal({...first,dismissals:[{id:first.dismissals[0],kind:'checks',
+    name:'Breakfast',count:1,at:new Date(eight+4*minute).toISOString()}]},context);
+  h.rows.set(day,legacy);
   const shared=await h.diary(member.cookie);
   assert.deepEqual(shared.overview,{hidden:['meal:breakfast']});
   assert.deepEqual(shared.meals,before.meals);
   assert.doesNotMatch(JSON.stringify(shared),/dismissedWarnings|failedChecks|incomplete|actions/);
+  assert.deepEqual((await h.view()).analysis,before.analysis);
+  assert.deepEqual(h.rows.get(day),legacy);
   assert.equal((await h.post(dismissPath,h.cookie,{id:system})).status,200);
   const after=await h.view();
   assert.deepEqual(after.overview,{hidden:['daily','meal:breakfast'],actions:{}});
-  const {dismissedWarnings,...analysis}=after.analysis;
-  assert.deepEqual(analysis,before.analysis);
-  assert.deepEqual(dismissedWarnings.map(f=>f.kind),['checks','daily']);
+  assert.deepEqual(after.analysis,before.analysis);
   const {dismissals,...evidence}=key.open(h.rows.get(day),context);
   assert.deepEqual(evidence,original);
   assert.equal(dismissals.length,2);
+  assert.ok(dismissals.includes(first.dismissals[0]));
+  assert.ok(dismissals.every(flag=>typeof flag==='string' && flag!==id && flag!==system));
   assert.equal(h.rows.size,stored.size);
   for(const [k,v] of stored) if(k!==day) assert.deepEqual(h.rows.get(k),v);
   assert.deepEqual(h.count,counts);
@@ -2009,7 +2200,7 @@ test('dismissing a household warning preserves the encrypted evidence, skips, li
   assert.equal((await h.post(dismissPath,h.cookie,{id})).status,409);
   assert.deepEqual(h.rows.get(day),saved);
   h.reads.length=0;
-  assert.deepEqual((await h.view()).analysis.dismissedWarnings,dismissedWarnings);
+  assert.deepEqual((await h.view()).overview,after.overview);
   assert.deepEqual(h.reads,['ANALYSIS#STATE','DIARY#2026-12-30']);
   assert.equal(await h.limits(defaultLimits),200);
   await h.tickAt(62);
@@ -2018,11 +2209,11 @@ test('dismissing a household warning preserves the encrypted evidence, skips, li
   assert.equal(cleared.meals[0].gap,true);
   assert.equal(cleared.meals[0].alert,false);
   assert.equal(h.sent.length,0);
-  assert.deepEqual(cleared.analysis.dismissedWarnings,dismissedWarnings);
+  assert.equal(cleared.analysis.dismissedWarnings,undefined);
   assert.deepEqual(cleared.analysis.failedChecks,before.analysis.failedChecks);
 });
 
-test('only the displayed failures are dismissible and their history survives new evidence and plan edits',async t=>{
+test('only the displayed failures are dismissible and original checks survive new evidence and plan edits',async t=>{
   const h=await pilot(t);
   await h.start();
   h.e.length=180000;
@@ -2042,14 +2233,15 @@ test('only the displayed failures are dismissible and their history survives new
   assert.equal((await h.view()).overview.actions['meal:breakfast'],latest);
   const saved=await h.post(dismissPath,h.cookie,{id:latest});
   assert.equal(saved.status,200);
-  const history=saved.body.analysis.dismissedWarnings;
-  assert.equal(history[0].count,2);
+  assert.deepEqual(saved.body.overview.hidden,['meal:breakfast']);
+  assert.deepEqual(saved.body.analysis,second.analysis);
+  assert.deepEqual(saved.body.analysis.failedChecks.map(f=>f.code),['duration','incomplete']);
   h.e.omitted=0;
   h.e.historyID='late-breakfast';
   await h.run(await h.motion(eight+6*minute));
   assert.equal((await h.view()).meals[0].ate,true);
   const edited=await savePlan(h,[{start:780,name:'Snack'}]);
-  assert.deepEqual(edited.analysis.dismissedWarnings,history);
+  assert.equal(edited.analysis.dismissedWarnings,undefined);
   assert.deepEqual(edited.analysis.failedChecks.map(f=>f.code),['duration','incomplete']);
   const previous=await h.send('/api/v1/diary?day=2026-12-29',{cookie:h.cookie});
   assert.equal(previous.body.analysis.dismissedWarnings,undefined);

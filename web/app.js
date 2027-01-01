@@ -404,18 +404,17 @@ function ringShortcut() {
   return '<a class="ring-launch" '+destination+' aria-label="'+label+'" title="'+label+'" rel="noopener noreferrer">'+
     '<img src="/assets/ring.jpg" width="36" height="36" alt=""></a>';
 }
+const selectedCameraName=()=>state.cameras.find(c=>c.id===state.selectedCamera)?.name;
 function cameraSetting() {
-  const selected=state.cameras.find(c=>c.id===state.selectedCamera);
-  const picker=setting('camera','video','Ring camera',(state.demo?'Sample · ':'')+(selected?.name || 'None selected'));
+  const picker=setting('camera','video','Ring camera',(state.demo?'Sample · ':'')+(selectedCameraName() || 'None selected'));
   if(!inHousehold()) return picker;
   return '<div class="camera-row">'+picker+ringShortcut()+'</div>';
 }
 function ringStatus() {
   const ring=state.ringTest;
-  if(!ring.linked) return isMember()?'No Ring account is connected.':'Open Telltail in the Ring Appstore to connect your account.';
+  if(!ring.linked) return 'Open Telltail in the Ring Appstore to connect your account.';
   if(!state.cameras.length) return 'No compatible camera is shared.';
-  if(!state.selectedCamera) return isMember()?'No camera selected.':'Select your Ring camera.';
-  if(isMember()) return 'Ring connected.';
+  if(!state.selectedCamera) return 'Select your Ring camera.';
   if(!ring.lastMotion) return 'Waiting for motion during a meal window.';
   return 'Last motion during a meal window · '+(dateOf(ring.lastMotion)===state.today?'Today':'Yesterday')+
     ' at '+clock(ring.lastMotion)+'.';
@@ -449,19 +448,22 @@ async function ringAction(action,challenge) {
   } finally {pending=false}
 }
 function cameraPicker() {
+  if(isMember()) {
+    return modal('Ring camera','<p class="selected-camera">'+icon('video')+
+      '<span>'+safe(selectedCameraName() || 'No camera selected.')+'</span></p>');
+  }
   const ring=state.ringTest;
   const manageLabel='Manage access in Ring '+icon('arrow-up-right',16);
-  const manage=ring?.linked?'<p>'+(isMember()?'<button type="button" class="text-btn" disabled>'+manageLabel+'</button>':
-    '<a class="text-btn" href="https://account.ring.com/account/integrations" target="_blank" rel="noopener noreferrer">'+manageLabel+'</a>')+'</p>'+
-    button('refreshRing','Refresh shared cameras','secondary wide',isMember()?'disabled':''):'';
+  const manage=ring?.linked?'<p><a class="text-btn" href="https://account.ring.com/account/integrations" target="_blank" rel="noopener noreferrer">'+manageLabel+'</a></p>'+
+    button('refreshRing','Refresh shared cameras','secondary wide'):'';
   if(ring && !state.cameras.length) return modal('Ring camera','<p>'+safe(ringStatus())+'</p>'+manage);
   if (!state.cameras.length) return modal('Ring camera','<p>No Ring account is linked to this diary.</p>');
   const options = state.cameras.map(c=>'<label class="camera"><input type="radio" name="device" value="'+safe(c.id)+'" '+
     (c.id===state.selectedCamera?'checked':'')+'>'+icon('video')+safe(c.name)+'</label>').join('');
-  modal('Ring camera','<p>'+(ring?safe(ringStatus())+' '+analysisLabel()+'.':isMember()?'Shared camera selection.':
+  modal('Ring camera','<p>'+(ring?safe(ringStatus())+' '+analysisLabel()+'.':
     'These are sample cameras. Choose one camera for meal monitoring. Events from other cameras are ignored.')+'</p>'+
-    '<form data-form="camera">'+settingsFields(options+'<label class="camera"><input type="radio" name="device" value="" '+
-    (state.selectedCamera?'':'checked')+'>'+icon('cloud-off')+'None</label>'+submit('Save selection'))+'</form>'+manage);
+    '<form data-form="camera">'+options+'<label class="camera"><input type="radio" name="device" value="" '+
+    (state.selectedCamera?'':'checked')+'>'+icon('cloud-off')+'None</label>'+submit('Save selection')+'</form>'+manage);
 }
 const usd=amount=>'$'+(amount/1e6).toFixed(2);
 const defaultBurst=12;
@@ -484,20 +486,21 @@ const canStart=a=>a.mode==='off' && a.ready && !a.busy && !a.blocked;
 function watchSettings() {
   const a=state.analysis;
   if(!inHousehold() || !a) return '';
-  const on=a.mode==='auto';
-  const hint=!a.ready?(isMember()?'Waiting for a camera':'Choose Tuanz Cam first'):a.blocked?'Limit reached · See AI settings':
-    !on && a.busy?'Finishing the current check':a.reason || a.needsReview?'Paused · Review AI settings':
-    'Sends video and audio to OpenAI';
-  const toggle=button(on?'mode:off':'mode:auto','<span aria-hidden="true"></span>','watch-switch',
-    'role="switch" aria-label="Meal watch" aria-describedby="watch-hint" aria-checked="'+on+'" '+
-    (isMember() || (!on && !canStart(a))?'disabled':''));
   const spending=spendingWarnings(a);
   const usage=a.blocked==='budget'?'30-day cutoff reached':a.blocked==='burst'?'4-hour limit reached':
     spending.length>1?'7-day and 30-day spending warnings':
     spending[0]??'Astra · Usage and limits';
+  const aiSettings=setting('analysis','notebook-pen','AI settings',usage);
+  if(isMember()) return aiSettings;
+  const on=a.mode==='auto';
+  const hint=!a.ready?'Choose Tuanz Cam first':a.blocked?'Limit reached · See AI settings':
+    !on && a.busy?'Finishing the current check':a.reason || a.needsReview?'Paused · Review AI settings':
+    'Sends video and audio to OpenAI';
+  const toggle=button(on?'mode:off':'mode:auto','<span aria-hidden="true"></span>','watch-switch',
+    'role="switch" aria-label="Meal watch" aria-describedby="watch-hint" aria-checked="'+on+'" '+
+    (!on && !canStart(a)?'disabled':''));
   return '<div class="setting watch-row">'+icon('clock-3',23)+'<span><b>Meal watch</b>'+
-    '<small id="watch-hint">'+hint+'</small></span>'+toggle+'</div>'+
-    setting('analysis','notebook-pen','AI settings',usage);
+    '<small id="watch-hint">'+hint+'</small></span>'+toggle+'</div>'+aiSettings;
 }
 function usageSummary(a) {
   const row=(period,attempts,amount)=>'<tr><th scope="row">'+period+'</th><td>'+safe(attempts)+'</td><td>'+safe(amount)+'</td></tr>';
@@ -525,7 +528,7 @@ function limitEditor(limits) {
     '<small role="alert" id="limit-error"></small>'+
     '<small>Each attempt counts for 4 hours. The daily count resets at midnight Pacific. Warnings don’t pause Meal watch.'+
       (isMember()?' Only the owner can change these limits.':'')+'</small>'+
-    submit('Save limits'))+'</form>';
+    (isMember()?'':submit('Save limits')))+'</form>';
 }
 function limitNotice(a) {
   if(a.blocked==='budget') return 'Less than $1 remains in the rolling 30-day budget.';
@@ -535,28 +538,6 @@ function limitNotice(a) {
   const next=Math.ceil(a.burstNextAt/1000)*1000;
   const day=dateOf(next)===state.today?'':' tomorrow';
   return '4-hour limit reached. The next attempt becomes available'+day+' at '+clock(next,true)+'.';
-}
-function dismissedWarnings(items,reasons) {
-  if(state.access!=='owner' || !items?.length) return '';
-  const description=item=>{
-    switch(item.kind) {
-      case 'checks':return checkTitle(item.name,item.count);
-      case 'clock':return 'The clock change skipped '+new Intl.ListFormat('en-US').format(item.names)+'.';
-      case 'pause':return 'Meal watch paused for review. '+(reasons[item.reason]??'');
-      case 'camera':return 'No Ring camera selected';
-      case 'week':case 'month':return (item.kind==='week'?'7':'30')+'-day spending warning · $'+item.limit;
-      case 'budget':return limitLabel(item.kind)+' · $'+item.limit;
-      case 'daily':case 'burst':return limitLabel(item.kind)+' · '+item.limit+' attempts';
-      default:return 'Warning';
-    }
-  };
-  return '<details class="analysis-info"><summary>Dismissed warnings · '+pretty(state.day,'short')+
-    ' ('+items.length+')</summary><p>Dismissal only hides a warning from the household’s Overview.</p>'+
-    '<ul class="check-failures">'+items.toReversed().map(item=>{
-      const day=dateOf(item.at);
-      return '<li><time>'+(day!==state.day?pretty(day,'short')+'<br>':'')+clock(item.at)+'</time>'+
-        '<span>'+safe(description(item))+'</span></li>';
-    }).join('')+'</ul></details>';
 }
 function analysisPanel() {
   const a=state.analysis;
@@ -598,7 +579,6 @@ function analysisPanel() {
     result+
     checkHistory('Failed checks',checks.filter(f=>!skipped(f)))+
     checkHistory('Skipped checks',checks.filter(skipped))+
-    dismissedWarnings(a.dismissedWarnings,reasons)+
     '<details class="analysis-info"><summary>What counts as eating?</summary>'+
     '<p>During a meal window, a visit to the PETKIT tray counts if she takes bites or licks of dry food in at least two different seconds.</p>'+
     (rule?'<p>It also counts if she spends at least <b>'+safe(rule.seconds)+' seconds</b> total with her head down in the tray within any <b>'+
@@ -607,7 +587,7 @@ function analysisPanel() {
     '<details class="analysis-info"><summary>Costs and privacy</summary>'+
     '<p>Telltail reserves $1 per model request. Estimates include outstanding reservations. Actual OpenAI charges may differ.</p>'+
     '<p>One retry is allowed for a temporary sign-in failure or an explicit rate or capacity rejection. Each model request counts toward the 4-hour, daily and spending limits.</p>'+
-    '<p>'+(a.ready?'<b>Tuanz Cam</b> · ':'')+
+    '<p>'+(a.ready && selectedCameraName()?'<b>'+safe(selectedCameraName())+'</b> · ':'')+
     (state.meals.length?new Intl.ListFormat('en-US').format(state.meals.map(windowLabel)):'No monitoring windows on this date')+
     '<small>'+safe(state.timeZone)+'</small></p>'+
     '<p>Only new motion during monitoring can send up to 150 seconds of video and audio to OpenAI. Longer recordings fail before upload. Audio can include conversations. Telltail requests deletion and keeps a text diary.</p>'+
@@ -666,7 +646,7 @@ function settings() {
     (inHousehold()?setting('notifications','bell','Notifications','Missed meals'):'')+
     cameraSetting()+
     watchSettings()+
-    (inHousehold()?setting('household','user-round','Household',isMember()?'Shared with you':'Share this diary with one person'):'')+
+    (inHousehold()?setting('household','user-round','Household',isMember()?'Shared with you':'Manage diary access'):'')+
     setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section>'+
     (localOnly?'':'<p class="build-info" id="build-info"></p>');
 }
@@ -687,30 +667,35 @@ function notificationSwitch(action,label,hint,on,disabled=false) {
   return '<div class="setting missed-row"><span><b>'+label+'</b>'+
     '<small id="'+action+'-hint">'+safe(hint)+'</small></span>'+toggle+'</div>';
 }
-function notificationPanel(prefs,reconnect=false) {
-  const {missedMeals:on,deviceCount,registered,householdAlerts}=prefs;
+async function needsPushSetup(prefs) {
+  if(!prefs.registered || !prefs.missedMeals || pushSupport()) return false;
+  if(window.Notification.permission!=='granted') return true;
+  try {
+    const reg=await navigator.serviceWorker.getRegistration();
+    return !await reg?.pushManager.getSubscription();
+  } catch {
+    // A temporary browser error shouldn't prevent disabling a saved device.
+    return false;
+  }
+}
+function notificationPanel(prefs,needsSetup=false) {
+  const {registered,missedMeals,householdAlerts}=prefs;
+  const on=registered && missedMeals && !needsSetup;
   const unavailable=pushSupport();
   const paused=householdAlerts===false || prefs.paused;
   const household=isMember()?'':notificationSwitch('householdAlerts','Household alerts',
     'Run missed-meal checks for everyone who opts in.',householdAlerts);
-  const connect=on && (!registered || reconnect || window.Notification?.permission!=='granted');
-  const hint=deviceCount>1?'Alert me on all '+deviceCount+' connected devices.':
-    deviceCount===1 && !registered?'Applies to your other connected device.':
-    'Alert me if no eating is detected by the deadline.';
-  const personal=notificationSwitch(!on && !deviceCount?'missed':'personal','Missed meals',hint,on,
-    !on && !deviceCount && unavailable);
-  const status=unavailable || (paused?'Automatic alerts are paused for the household.':
-    on && state.monitoring!=='auto'?(connect?'Meal watch is paused.':'Meal watch is paused. You can still test this device.'):
-    !on?'Turn on Missed meals to send a test.':'');
-  const test=button('testNotification',icon('bell',18)+'<span>Send test notification</span>','secondary wide test-notification',
+  const personal=notificationSwitch('missed','Missed meals',
+    'Alert me on this device if no eating is detected by the deadline.',on,!on && unavailable);
+  const status=unavailable || (needsSetup?'Turn on Missed meals again to reconnect this device.':
+    paused?'Automatic alerts are paused for the household.':
+    on && state.monitoring!=='auto'?(isMember()?'Meal watch is paused.':'Meal watch is paused. You can still test this device.'):
+    !on && !isMember()?'Turn on Missed meals to send a test.':'');
+  const test=isMember()?'':button('testNotification',icon('bell',18)+'<span>Send test notification</span>','secondary wide test-notification',
     'aria-describedby="test-result" '+(!on || unavailable?'disabled':''));
-  const action=connect?button('missed:on',registered?'Reconnect this device':'Enable on this device',
-    'secondary wide test-notification',unavailable?'disabled':''):test;
-  const disconnect=registered && (deviceCount>1 || !on)?
-    button('missed:off','Disconnect this device','text-btn'):'';
   modal('Notifications','<div class="notification-choices">'+household+personal+'</div>'+
-    '<div>'+action+'<small id="notification-hint">'+safe(status)+'</small>'+
-    '<small role="status" id="test-result"></small></div>'+disconnect);
+    (test || status?'<div>'+test+'<small id="notification-hint">'+safe(status)+'</small>'+
+      (test?'<small role="status" id="test-result"></small>':'')+'</div>':''));
 }
 async function openNotifications() {
   if(!inHousehold() || pending) return;
@@ -718,7 +703,8 @@ async function openNotifications() {
   pending=true;
   try {
     const prefs=await api.notifications();
-    if(id===turn) notificationPanel(prefs);
+    const needsSetup=await needsPushSetup(prefs);
+    if(id===turn) notificationPanel(prefs,needsSetup);
   } finally {pending=false}
 }
 // Keep the existing scope and push subscription. The original /sw.js treated
@@ -755,7 +741,7 @@ async function testRegistration() {
 }
 async function testNotification() {
   const send=sheet.querySelector('[data-action="testNotification"]');
-  if(!inHousehold() || pending || !sheet.open || !send || send.disabled) return;
+  if(state?.access!=='owner' || pending || !sheet.open || !send || send.disabled) return;
   const id=turn, label=send.querySelector('span'),feedback=sheet.querySelector('#test-result');
   const current=()=>id===turn && sheet.open && send.isConnected;
   pending=true;
@@ -794,8 +780,8 @@ async function testNotification() {
       try {await subscription.unsubscribe()} catch { /* already retired by the push service */ }
       const prefs=await api.notifications();
       if(!current()) return;
-      notificationPanel(prefs,true);
-      sheet.querySelector('#error').textContent='This device’s subscription expired. Reconnect it to receive alerts.';
+      notificationPanel(prefs);
+      sheet.querySelector('#error').textContent='This device’s subscription expired. Turn on Missed meals again.';
     } else if(outcome==='authorization') error.textContent='The push service rejected Telltail’s sign-in.';
     else if(outcome==='rejected') error.textContent='The push service rejected this test. Try again later.';
     else error.textContent='Couldn’t confirm the test. Check your notifications before trying again.';
@@ -832,20 +818,21 @@ async function changeNotifications(kind,on) {
   toggle?.setAttribute('aria-busy','true');
   try {
     let prefs;
-    if(kind==='householdAlerts' || kind==='personal') {
-      prefs=await api.notifications({action:kind==='personal'?'personal':'household',enabled:on});
+    if(kind==='householdAlerts') {
+      prefs=await api.notifications({action:'household',enabled:on});
     } else if(connecting) {
       // Request permission in the user's tap handler, before any network I/O.
-      const allowed=await window.Notification.requestPermission();
+      const allowed=window.Notification.permission==='granted'?'granted':await window.Notification.requestPermission();
       if(id!==turn || !sheet.open) return;
       if(allowed!=='granted') {
         const current=await api.notifications();
-        if(id===turn && sheet.open) notificationPanel(current);
+        if(id===turn && sheet.open) notificationPanel(current,current.registered);
         return;
       }
       const {publicKey}=await api.notifications({action:'prepare'});
       const registration=await navigator.serviceWorker.getRegistration();
       if(!registration?.active) throw Error();
+      if(id!==turn || !sheet.open) return;
       const key=Uint8Array.from(atob(publicKey.replaceAll('-','+').replaceAll('_','/')+'='),c=>c.charCodeAt(0));
       const manager=registration.pushManager;
       let sub=await manager.getSubscription();
@@ -853,15 +840,24 @@ async function changeNotifications(kind,on) {
         const old=new Uint8Array(sub.options?.applicationServerKey??[]);
         if(old.length!==key.length || old.some((b,i)=>b!==key[i])) {await sub.unsubscribe();sub=null}
       }
+      if(id!==turn || !sheet.open) return;
+      const created=!sub;
       sub??=await manager.subscribe({userVisibleOnly:true,applicationServerKey:key});
       if(id!==turn || !sheet.open) return;
-      prefs=await api.notifications({action:'enable',publicKey,subscription:sub.toJSON()});
+      try {
+        prefs=await api.notifications({action:'enable',publicKey,subscription:sub.toJSON()});
+      } catch(e) {
+        // Roll back a newly created subscription only on a definitive rejection.
+        if(created && [409,422].includes(e.status)) await sub.unsubscribe().catch(()=>{});
+        throw e;
+      }
     } else {
       prefs=await api.notifications({action:'disable'});
       await dropSubscription();
     }
+    const needsSetup=kind==='householdAlerts' && await needsPushSetup(prefs);
     if(id===turn && sheet.open) {
-      notificationPanel(prefs);
+      notificationPanel(prefs,needsSetup);
       const label=kind==='householdAlerts'?'Household alerts':'Missed meals';
       sheet.querySelector('[role="switch"][aria-label="'+label+'"]')?.focus();
     }
@@ -896,26 +892,43 @@ async function household(command) {
   const id=turn;
   pending=true;
   try {
-    const {member}=await api.household(command);
+    let result,status='';
+    try {
+      result=await api.household(command);
+      if(command) status=command.action==='share'?'Diary shared':'Access removed';
+    } catch(e) {
+      if(id!==turn || (command && !sheet.open)) return;
+      if(!command || e.status!==409) throw e;
+      // Refresh stale membership without resubmitting an invitation or removal.
+      result=await api.household();
+      status=e.message;
+    }
     if(id!==turn || (command && !sheet.open)) return;
-    const details=isMember()?'<p>You can read cat visits, view household settings and manage your own notifications.</p>':
-      '<p>One other person can read full cat visit descriptions and view settings, including camera names, AI usage and limits. They can manage their own notifications. Other events stay private.</p>';
-    const prompt=member?
-      '<p class="shared-address">Shared with <b>'+safe(member.email)+'</b></p>'+
-      (isMember()?'<button type="button" class="secondary wide" disabled>Stop sharing</button>':
-        button('stopSharing:'+member.id,'Stop sharing','secondary wide')):
-      isMember()?'':'<form data-form="share">'+input('Their Gmail address','email','email','',
+    if(isMember()) return modal('Household',
+      '<p>You can read cat visits, view household settings and manage your own notifications.</p>'+
+      '<p class="shared-address">Shared with <b>'+safe(result.member.email)+'</b></p>');
+    const {members,limit}=result;
+    const count=members.length+1;
+    const people='<div><div class="plan-head"><b>People</b><span>'+count+' of '+limit+'</span></div>'+
+      '<ul class="household-people"><li><b>You</b><small>Owner</small></li>'+
+      members.map(({email,id})=>'<li><span class="shared-address">'+safe(email)+'</span>'+
+        button('stopSharing:'+safe(id),'Stop sharing','text-btn','aria-label="Stop sharing with '+safe(email)+'"')+
+        '</li>').join('')+'</ul></div>';
+    const prompt=count>=limit?'<p>This household is full. Remove someone to share with another person.</p>':
+      '<form data-form="share">'+input('Their Gmail address','email','email','',
         'maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"')+
       '<small>Use their primary Gmail address exactly as it appears at sign-in. No invitation email is sent.</small>'+
       submit('Review access')+'</form>';
-    modal('Household',details+(command?'<b role="status">'+(member?'Diary shared':'Access removed')+'</b>':'')+prompt);
+    modal('Household',(status?'<b role="status">'+safe(status)+'</b>':'')+
+      '<p>Members can read cat visits, see the meal plan, selected camera, AI usage and limits, and manage their own notifications. Other events stay private.</p>'+
+      people+prompt);
   } finally {pending=false}
 }
 function reviewSharing({email,id}) {
   if(state?.access!=='owner') return;
   modal(id?'Stop sharing?':'Share this diary?',
     '<p><b>'+safe(email)+'</b> '+(id?'will lose access and stop receiving alerts on all devices. The diary and Ring connection will stay in place.':
-      'will be able to read cat visits, receive meal alerts and view settings, including camera names, AI usage and limits. Other events stay private. You can remove access here anytime.')+'</p>'+
+      'will be able to read cat visits, receive meal alerts and see the meal plan, selected camera, AI usage and limits. Other events stay private. You can remove access here anytime.')+'</p>'+
     '<form data-form="household"><input type="hidden" name="'+(id?'id':'email')+'" value="'+safe(id||email)+'">'+
     submit(id?'Remove access':'Share diary')+'</form>'+button('household','Cancel','secondary wide'));
 }
@@ -936,7 +949,7 @@ function mealInputs(meals) {
     '<input type="hidden" name="mealId" value="'+safe(id??'')+'">'+
     mealPicker(name,i)+
     '<input name="mealTime" aria-label="Meal time '+(i+1)+'" type="time" required value="'+(Number.isInteger(start)?inputTime(start):'')+'">'+
-    button('removeMeal:'+i,icon('x',18),'remove-meal','aria-label="Remove meal '+(i+1)+'"'+(meals.length===1?' disabled':''))+
+    (isMember()?'':button('removeMeal:'+i,icon('x',18),'remove-meal','aria-label="Remove meal '+(i+1)+'"'+(meals.length===1?' disabled':'')))+
     '</li>').join('');
 }
 function scheduleFrom(form) {
@@ -979,7 +992,7 @@ function schedulePreview(form,schedule=scheduleFrom(form)) {
   // Keep the focused row still while typing. Preview and save in time order.
   meals.sort((a,b)=>a.start-b.start);
   const problem=planProblem(schedule);
-  form.querySelector('button[type="submit"]').disabled=isMember() || Boolean(problem);
+  if(!isMember()) form.querySelector('button[type="submit"]').disabled=Boolean(problem);
   if(problem) {
     p.innerHTML='<p class="plan-problem">'+safe(problem)+'</p>';
     return;
@@ -1002,13 +1015,13 @@ function preferences() {
     '<label>Home time zone<select name="timeZone">'+zones.map(z=>'<option>'+safe(z)+'</option>').join('')+'</select></label>'+
     '<div class="plan-editor"><div class="plan-head"><b>Meals</b><span>'+(member?'View only':'Sorted by time when saved')+'</span></div>'+
     '<ol class="meal-times">'+mealInputs(plan)+'</ol>'+
-    button('addMeal',icon('plus',18)+'Add meal','add-meal')+'</div>'+
+    (member?'':button('addMeal',icon('plus',18)+'Add meal','add-meal'))+'</div>'+
     '<div class="periods">'+
     periodField('monitoring','Monitoring period','How long to watch for motion after dispensing.',s.monitoring)+
     periodField('grace','Grace period','How long to wait after dispensing before flagging a missed meal.',s.grace)+'</div>'+
     '<div class="schedule-preview" aria-live="polite"></div>'+
-    '<small class="schedule-note">'+(member?'Only the owner can edit the meal plan.':'Saving updates today’s meals using visits already in the diary. More meals or longer monitoring can increase GPT costs.')+'</small>'+
-    submit('Save changes'))+'</form>');
+    (member?'':'<small class="schedule-note">Saving updates today’s meals using visits already in the diary. More meals or longer monitoring can increase GPT costs.</small>'+
+      submit('Save changes')))+'</form>');
   const form=sheet.querySelector('form');
   // Disabled controls are not included in FormData. Preview the saved values.
   if(member) return schedulePreview(form,{meals:plan,monitoring:s.monitoring,grace:s.grace});
@@ -1179,7 +1192,7 @@ async function dismissWarning(id) {
     if(current!==turn) return;
     state=updated;
     draw();
-    notify('Dismissed for this household. History is in AI settings.');
+    notify('Dismissed for the household.');
     broadcast?.postMessage('update');
   } catch(e) {
     if(current!==turn) return;
@@ -1188,7 +1201,7 @@ async function dismissWarning(id) {
     notify(e.message);
   } finally {pending=false}
 }
-async function act(action) {
+async function act(action,trigger) {
   const [kind,arg]=action.split(':');
   switch(kind) {
     case 'confirmRing':case 'cancelRing':case 'refreshRing':return ringAction(kind,arg);
@@ -1214,12 +1227,12 @@ async function act(action) {
     case 'analysis':return analysisPanel();
     case 'notifications':return openNotifications();
     case 'testNotification':return testNotification();
-    case 'householdAlerts':case 'personal':case 'missed':return changeNotifications(kind,arg==='on');
+    case 'householdAlerts':case 'missed':return changeNotifications(kind,arg==='on');
     case 'mode':return changeAnalysis({mode:arg});
     case 'household':return household();
     case 'stopSharing':
-      if(state.access!=='owner') return;
-      return reviewSharing({id:arg,email:sheet.querySelector('.shared-address b').textContent});
+      if(state.access!=='owner' || !trigger) return;
+      return reviewSharing({id:arg,email:trigger.closest('li').querySelector('.shared-address').textContent});
     case 'preferences': return preferences();
     case 'addMeal': return editMeals();
     case 'removeMeal': return editMeals(Number(arg));
@@ -1241,7 +1254,7 @@ document.addEventListener('click',e=>{
   const button=e.target.closest('[data-action]');
   if (button && !button.matches(':disabled') && !pending) {
     lockLater();
-    act(button.dataset.action).catch(failure);
+    act(button.dataset.action,button).catch(failure);
   }
 });
 sheet.addEventListener('click',e=>{if(e.target===sheet) sheet.close()});
@@ -1281,8 +1294,7 @@ sheet.addEventListener('submit',e=>{
     }
     case 'share':return reviewSharing({email:data.email.trim().toLowerCase()});
     case 'household':
-      household(data.id?{action:'remove',id:data.id}:{action:'share',email:data.email}).catch(failure);
-      return;
+      return household(data.id?{action:'remove',id:data.id}:{action:'share',email:data.email}).catch(failure);
     case 'camera':command={action,device:data.device||null};break;
     case 'calendar':read(data.day).catch(failure);return;
     case 'preferences': {

@@ -9,13 +9,14 @@ The household uses one linked Ring account. A Telltail Google sign-in and the Ri
 3. The status shows the latest accepted motion from the selected camera during a meal window, using receipts from the last 24 hours. This is evidence of event delivery only. With analysis off, a motion receipt creates no diary entry and causes no media request.
 4. To analyze recordings, the owner separately chooses a [meal analysis mode](Analysis-Staging.md#separate-recording-approval). The current worker requires the selected camera to be uniquely named **Tuanz Cam**. If the camera or its authorization changes, check the saved selection and mode before you expect new results.
 
-Both accounts can use the icon beside **Ring camera** to open Ring. On phones it requests `ring://`. Desktop browsers use the Ring website. Only the owner can use **Manage access in Ring** inside the picker to open the account integrations page. Neither link carries a camera ID or a timestamp.
+Anyone in the household can use the icon beside **Ring camera** to open Ring. On phones it requests `ring://`. Desktop browsers use the Ring website. Only the owner can use **Manage access in Ring** inside the picker to open the account integrations page. Neither link carries a camera ID or a timestamp.
 
 ## Share the household diary
 
-- Sign in as the configured owner. In **Settings → Household**, enter the other person’s exact primary Gmail address, choose **Review access**, check the address and choose **Share diary**. This enables access immediately. No invitation is sent.
-- The other person signs in through Google on their own phone. Both accounts see the same cat visits. The member can view the meal plan, Ring camera names and selection, Meal watch status, AI usage and limits, and their sharing address. They can open Ring, manage their own **Missed meals** notifications and sign out. Only the owner controls **Household alerts** and other household settings or sees **Other events** and individual check results.
-- **Stop sharing → Remove access** removes that member’s notification preference and devices and invalidates their sessions on the next request. An open screen can show previously loaded data until refresh. Sharing again requires a fresh login and a new notification opt-in.
+- The household can have eight people, including the owner. In **Settings → Household**, the owner enters a person’s exact primary Gmail address, chooses **Review access**, checks the address and chooses **Share diary**. This reserves a place immediately, even before the person signs in. Telltail sends no email.
+- Members sign in with Google. Everyone sees the same cat visits, meal plan, selected camera, AI usage and limits. Members can see only their own sharing address, open Ring, manage their own **Missed meals** notifications and sign out. Only the owner sees the list of members, other cameras, the **Meal watch** switch, **Household alerts**, the test button, **Other events** and individual check results.
+- Each device starts with **Missed meals** off. Turning it on registers that device. Turning it off frees one of the person’s five slots and leaves their other devices alone.
+- Choose **Stop sharing** next to a person, verify their email and choose **Remove access**. This removes only that person’s notification registrations and invalidates their sessions on the next request. An open screen can show previously loaded data until refresh. Sharing again requires a fresh login and a new notification opt-in.
 - The server checks the signed, verified email and binds the member to a keyed identifier for that Google account. Membership stays encrypted with the household. The Ring account holder and the Telltail owner may be different people.
 
 ## Verify delivery

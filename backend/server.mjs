@@ -64,7 +64,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
   // The standalone preview and Google-only server retain per-user diaries.
   const diaries = !home && accounts(db,crypto);
   const logins = access || sessions(db);
-  const principal=sid=>access?access.role(sid):logins.get(sid,clock());
+  const principal=sid=>access?access.session(sid)?.role:logins.get(sid,clock());
   const google = demo ? null : googleLogin({clientID,clientSecret,origin,requireEmail:Boolean(ring),
     flow:continuation?.google,clock},googleRequest);
   const server=createServer({maxHeaderSize:16384,requestTimeout:15000},async (req,res) => {
@@ -126,7 +126,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         } catch(e) {
           if(!(e instanceof RequestError) || e.status!==401) throw e;
         }
-        const changed=jar[deviceName] && await jobs?.notifications?.switchAccount(jar[deviceName],principal(next));
+        const changed=jar[deviceName] && await jobs?.notifications?.switchAccount(jar[deviceName],access.session(next));
         const clearDevice=changed?[cookie(deviceName,'',0)]:[];
         if(!next) {
           res.setHeader('Set-Cookie',[clear,cookie(cookieName,'',0),cookie(linkName,'',0),...clearDevice]);
@@ -151,7 +151,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         return go('/');
       }
       if (post && path==='/auth/logout') {
-        if(jar[deviceName]) await jobs?.notifications?.revoke(jar[deviceName],user);
+        if(jar[deviceName]) await jobs?.notifications?.revoke(jar[deviceName],access.session(sid));
         logins.revoke(sid);
         if(user==='owner') ring?.cancel(jar[linkName]);
         res.setHeader('Set-Cookie',[cookie(cookieName,'',0),cookie(flowName,'',0),cookie(linkName,'',0),
@@ -166,8 +166,9 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       requireThat(user,401,'Sign in to view your diary.');
       if(jobs?.notifications && path==='/api/v1/notifications') {
         const command=post?await payload(req):undefined;
-        requireThat(principal(sid)===user,403);
-        const result=await jobs.notifications.settings(user,jar[deviceName],command);
+        const person=access.session(sid);
+        requireThat(person?.role===user,403);
+        const result=await jobs.notifications.settings(person,jar[deviceName],command);
         if(result.cookie!==undefined)
           res.setHeader('Set-Cookie',cookie(deviceName,result.cookie,result.cookie?deviceLifetime:0));
         return send(200,result.body);
@@ -242,11 +243,11 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       if(ring) {
         view.access=user;
         if(member) {
-          // Display options use local keys only. The Ring identifiers and
-          // the last motion time stay on the owner side of this boundary.
-          const selected=view.cameras.findIndex(c=>c.id===view.selectedCamera);
-          view.cameras=view.cameras.map(({name},i)=>({id:'option-'+i,name}));
-          view.selectedCamera=view.cameras[selected]?.id??null;
+          // Share only the selected name. The local key reveals neither a
+          // Ring device ID nor the size or order of the owner's camera list.
+          const selected=view.cameras.find(c=>c.id===view.selectedCamera);
+          view.cameras=selected?[{id:'selected',name:selected.name}]:[];
+          view.selectedCamera=selected?'selected':null;
           view.ringTest={linked:ring.status(diary).linked};
         } else view.ringTest=ring.status(diary);
       }

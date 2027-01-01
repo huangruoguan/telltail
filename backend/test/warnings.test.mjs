@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {hash} from '../auth.mjs';
 import {defaultLimits} from '../budget.mjs';
-import {diaryFull,overviewWarnings} from '../warnings.mjs';
+import {diaryFull,diaryPage,overviewWarnings} from '../warnings.mjs';
 
 const now=Date.parse('2027-01-01T05:12:00Z'),day='2026-12-31';
 function fixture() {
@@ -17,30 +18,48 @@ function fixture() {
   return {context,initial,show};
 }
 
-test('the grouped amber card records each cause for its day even after the original conditions clear',()=>{
+test('a grouped amber dismissal stores only opaque visibility flags, without a card history',()=>{
   const {show,initial,context}=fixture();
   initial.skippedMeals=[{id:'breakfast',name:'Breakfast'}];
   Object.assign(initial.analysis,{reason:'privacy',weekWarning:true,warning:true,blocked:'burst'});
   const id=show().overview.actions.system;
   const result=show(id);
   assert.deepEqual(result.overview.actions,{});
-  const records=result.analysis.dismissedWarnings;
-  assert.deepEqual(records.map(item=>item.kind),['clock','pause','burst','week','month']);
-  assert.equal(records[1].reason,'privacy');
-  assert.equal(records[2].limit,12);
-  assert.deepEqual(records[0].names,['Breakfast']);
-  assert.ok(records.every(item=>Date.parse(item.at)===now && !item.id));
+  assert.deepEqual(result.overview.hidden,['clock','pause','burst','week','month']);
+  assert.deepEqual(result.analysis,initial.analysis);
+  const flags=context.page.dismissals;
+  assert.equal(new Set(flags).size,5);
+  assert.ok(flags.every(flag=>typeof flag==='string' && /^[a-zA-Z0-9_-]{43}$/.test(flag)));
+  assert.ok(!flags.includes(id));
+  assert.deepEqual(show().overview,result.overview);
   const member=show(undefined,{access:'member',analysis:{}});
   assert.deepEqual(member.overview,{hidden:['clock']});
   assert.equal(member.analysis.dismissedWarnings,undefined);
   assert.throws(()=>show(id,{access:'member'}),{status:403});
   const old=show(undefined,{today:'2027-01-01',skippedMeals:[],analysis:{}});
-  assert.deepEqual(old.analysis.dismissedWarnings,records);
+  assert.deepEqual(old.analysis,{});
   assert.equal(old.overview,undefined);
   // A later incident can share the same error code.
   context.ledger.since=now;
   assert.ok(show().overview.actions.system);
-  assert.deepEqual(show().analysis.dismissedWarnings,records);
+  assert.deepEqual(show().analysis,initial.analysis);
+});
+
+test('legacy dismissals still hide the same warning without copying its description or time',()=>{
+  const {show,initial,context}=fixture();
+  const opens='2027-01-01T04:00:00Z',key='meal:meal_1';
+  initial.meals=[{id:'meal_1',name:'Snack',opens,gap:true,checkFailed:true}];
+  context.checks=[{meal:'meal_1',id:'a',code:'motionMissing'},{meal:'meal_1',id:'b',code:'download'}];
+  const id=hash(JSON.stringify([day,key,[opens,[['a','motionMissing'],['b','download']]]]));
+  const legacy={...context.page,dismissals:[{id,kind:'checks',name:'Snack',count:2,at:new Date(now).toISOString()}]};
+  context.page=diaryPage(legacy);
+  assert.deepEqual(context.page.dismissals,[id]);
+  assert.equal(legacy.dismissals[0].count,2);
+  assert.deepEqual(show().overview,{hidden:[key],actions:{}});
+  assert.deepEqual(show(undefined,{access:'member',analysis:{}}).overview,{hidden:[key]});
+  assert.deepEqual(show().analysis,initial.analysis);
+  context.checks.push({meal:'meal_1',id:'c',code:'download'});
+  assert.ok(show().overview.actions[key]);
 });
 
 test('a stale group cannot dismiss another condition, even if both use the same Overview card',()=>{
@@ -72,20 +91,20 @@ test('an additional failed recording is visible without changing the earlier dis
   const updated=show();
   assert.ok(updated.overview.actions['meal:meal_1']);
   assert.notEqual(updated.overview.actions['meal:meal_1'],id);
-  assert.deepEqual(updated.analysis.dismissedWarnings,result.analysis.dismissedWarnings);
+  assert.deepEqual(updated.analysis,result.analysis);
   assert.equal(context.checks.length,3);
 });
 
-test('a full dismissal history never deletes old entries, consumes the evidence allowance or hides a new card',()=>{
+test('full visibility storage preserves existing flags, evidence space and the new warning',()=>{
   const {show,initial,context}=fixture();
   initial.analysis.reason='interrupted';
-  const history=Array.from({length:200},(_,i)=>({kind:'checks',name:'Snack',count:1,id:String(i).padStart(43,'0'),at:now}));
-  context.page.dismissals=history;
+  const flags=Array.from({length:347},(_,i)=>hash(String(i)));
+  context.page.dismissals=flags;
   context.page.visits.push({summary:'a'.repeat(329000)});
   assert.equal(diaryFull(context.page),false);
   const id=show().overview.actions.system;
   assert.throws(()=>show(id),{status:409});
-  assert.equal(context.page.dismissals,history);
+  assert.equal(context.page.dismissals,flags);
   assert.equal(show().overview.actions.system,id);
   context.page.visits.push({summary:'b'.repeat(1024)});
   assert.equal(diaryFull(context.page),true);

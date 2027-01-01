@@ -20,13 +20,13 @@ Each sign-in attempt requests a five-minute AWS identity token. The AWS request 
 
 ## AI settings
 
-Under **Settings → AI settings**, both accounts see GPT-6.3 Astra, usage limits and a table of attempts and estimated cost. Only the owner can edit limits and review individual checks. Today follows Pacific time. The last 4 hours, 7 days and 30 days are rolling windows calculated from the same encrypted ledger. Changing the date in Overview changes the owner’s displayed check history. The usage table always shows current usage.
+Under **Settings → AI settings**, everyone sees GPT-6.3 Astra, usage limits and a table of attempts and estimated cost. Only the owner can edit limits and review individual checks. Today follows Pacific time. The last 4 hours, 7 days and 30 days are rolling windows calculated from the same encrypted ledger. Changing the date in Overview changes the owner’s displayed check history. The usage table always shows current usage.
 
 **Attempts per 4 hours** defaults to 12. Each model submission, including a retry, counts for exactly four hours. The limit applies across all meals and through midnight. As each attempt expires, Meal watch can check new motion again if the other limits allow it. The owner can see when the next attempt becomes available once the current check finishes. With a daily cap of 25, twelve attempts between 8 and 9 AM leave room for twelve more at 1 PM and one spare, assuming no other usage and enough budget.
 
 **Attempts per day** defaults to 15 and resets at midnight Pacific. The owner can set each attempt limit independently from 1 to 60. Existing households keep their saved daily and spending limits. The rolling 30-day cutoff defaults to $80 and accepts $2–$80. The two spending warnings default to $12 over 7 days and $50 over 30 days. Each warning accepts a whole dollar amount from $1 up to $1 below the cutoff.
 
-Warnings appear in AI settings for both accounts and in the owner’s current-day Overview when estimated spending reaches either amount. Each clears when its rolling total falls below the threshold. Warnings leave Meal watch running. Both attempt limits and the 30-day cutoff can block new requests. The cutoff message takes priority over both warnings.
+Warnings appear in AI settings for everyone and in the owner’s current-day Overview when estimated spending reaches either amount. Each clears when its rolling total falls below the threshold. Warnings leave Meal watch running. Both attempt limits and the 30-day cutoff can block new requests. The cutoff message takes priority over both warnings.
 
 Overview shows a limit notice only while that limit blocks new requests. **Skipped checks** keeps the selected day's checks blocked by a local limit or pause, even after the limit changes. **Failed checks** keeps technical errors, including provider rate limits. Checks outside the current meal plan remain in this history. Raising a limit never replays a recording or fills in missing evidence.
 

@@ -5,41 +5,37 @@ import {monitoredDiary,snapshot} from './diary.mjs';
 import {alertDevices,clockKey,mealClock,notificationKey,pruneChecks,settleMs,skipPastDeadlines} from './meal-clock.mjs';
 import {coverageFailure,probeRing} from './ring-coverage.mjs';
 import {subscription} from './web-push.mjs';
-import {diaryFull} from './warnings.mjs';
+import {diaryFull,diaryPage} from './warnings.mjs';
 
 const minute=60000;
 const stamp=at=>new Date(at).toISOString();
 export const deviceLifetime=180*86400;
+const devicesPerPerson=5;
 
 // All methods run under the existing household lease. Private state and the
 // numeric wake-up hint commit together with plan edits and camera changes.
 export function mealNotifications({home,ring,clock,read,write,jobs,push,request,queueTest}) {
   let prefs;
-  function recipient(role) {
-    const info=home.loadHome();
-    if(role==='owner') return info.owner;
-    // The invitation ID changes even if the same email is invited again.
-    if(role==='member' && info.member?.subject) return info.member.id;
-  }
   async function load(create=true) {
     prefs??=await read(notificationKey);
     if(!prefs && !create) return;
     prefs??={devices:[],checks:{}};
     prefs.householdAlerts??=true;
-    prefs.missedMeals??={};
-    const owner=recipient('owner'),member=recipient('member');
-    const allowed=new Set([owner,member].filter(Boolean));
+    const {owner,members}=home.loadHome();
+    // Each grant has its own ID, including a fresh ID after re-inviting.
+    const allowed=new Set(members.filter(m=>m.subject).map(m=>m.id));
+    if(owner) allowed.add(owner);
     prefs.devices=prefs.devices.filter(d=>{
       if(!(d.until>clock())) return false;
       // Before personal preferences, only the owner could enroll a device.
-      if(d.recipient===undefined && owner) {
-        d.recipient=owner;
-        prefs.missedMeals[owner]??=true;
-      }
-      return allowed.has(d.recipient);
+      if(d.recipient===undefined && owner) d.recipient=owner;
+      // Older accounts could pause every device without removing them.
+      // Never revive those endpoints when one device opts in again.
+      return allowed.has(d.recipient) &&
+        (prefs.missedMeals===undefined || prefs.missedMeals?.[d.recipient]===true);
     });
-    for(const id of Object.keys(prefs.missedMeals))
-      if(!allowed.has(id)) delete prefs.missedMeals[id];
+    // From now on, each live registration is its own opt-in.
+    delete prefs.missedMeals;
     return prefs;
   }
   async function current() {
@@ -81,21 +77,21 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     prefs.devices=prefs.devices.filter(d=>!ids.includes(d.id));
     if(before!==prefs.devices.length) await save();
   }
-  async function revoke(cookie,role) {
+  async function revoke(cookie,session) {
     if(!cookie || !await load(false)) return;
     const device=prefs.devices.find(d=>d.id===hash(cookie));
-    if(device && (!role || device.recipient===recipient(role))) await remove([device.id]);
+    if(device && (!session || device.recipient===session.recipient)) await remove([device.id]);
   }
-  async function switchAccount(cookie,role) {
+  async function switchAccount(cookie,session) {
     if(!cookie) return false;
     await load();
     const device=prefs.devices.find(d=>d.id===hash(cookie));
-    if(device && device.recipient===recipient(role)) return false;
+    if(device && device.recipient===session?.recipient) return false;
     if(device) await remove([device.id]);
     return true;
   }
-  async function settings(role,cookie,command) {
-    const person=recipient(role);
+  async function settings(session,cookie,command) {
+    const {role,recipient:person}=session;
     requireThat(person,403);
     await load();
     const owns=d=>d.recipient===person;
@@ -103,24 +99,21 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     const status=id=>{
       const mine=prefs.devices.filter(owns);
       const registered=mine.some(d=>d.id===id);
-      const missedMeals=prefs.missedMeals[person]===true;
-      return {enabled:registered && missedMeals,missedMeals,registered,deviceCount:mine.length,
+      return {enabled:registered,missedMeals:registered,registered,deviceCount:mine.length,
         ...(role==='owner'?{householdAlerts:prefs.householdAlerts}:{paused:!prefs.householdAlerts})};
     };
     if(command===undefined) return {body:status(device?.id)};
     const {action}=command??{};
     requireThat(!device || owns(device),403);
-    if(action==='household' || action==='personal') {
-      const household=action==='household';
-      requireThat(!household || role==='owner',403);
+    // A cached client cannot change account-wide consent or opt in by mistake.
+    requireThat(action!=='personal',422,'Refresh Telltail to change alerts on this device.');
+    if(action==='household') {
+      requireThat(role==='owner',403);
       requireThat(Object.keys(command).length===2 && typeof command.enabled==='boolean',422);
-      const wasOn=household?prefs.householdAlerts:prefs.missedMeals[person]===true;
-      if(command.enabled!==wasOn) {
-        if(household) prefs.householdAlerts=command.enabled;
-        else prefs.missedMeals[person]=command.enabled;
+      if(command.enabled!==prefs.householdAlerts) {
+        prefs.householdAlerts=command.enabled;
         // Resuming mid-window never announces a meal missed during a pause.
-        if(command.enabled)
-          for(const d of prefs.devices) if(household || owns(d)) d.since=clock();
+        if(command.enabled) for(const d of prefs.devices) d.since=clock();
         await save();
       }
       return {body:status(device?.id)};
@@ -129,7 +122,7 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     if(action==='test') {
       // The signed-in person's device cookie is the only address selector.
       // Reserve before delivery so double taps and lost replies can't fan out.
-      requireThat(device && prefs.keys && prefs.missedMeals[person]===true,410,'Turn on Missed meals on this device first.');
+      requireThat(device && prefs.keys,410,'Turn on Missed meals on this device first.');
       const now=clock();
       requireThat(!device.lastTest || now-device.lastTest>=10000,429,'Wait 10 seconds between tests.');
       device.lastTest=now;
@@ -138,7 +131,7 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
       return {body:{queued:true}};
     }
     if(action==='disable') {
-      await revoke(cookie,role);
+      await revoke(cookie,session);
       return {body:status(),cookie:''};
     }
     if(action==='prepare') {
@@ -153,16 +146,13 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     const previous=prefs.devices.find(d=>d.endpoint===sub.endpoint);
     requireThat(!previous || owns(previous),409,
       'This device needs to reconnect. Sign out and try again.');
-    // A stale enrollment screen must not undo a pause on another device.
-    requireThat(prefs.missedMeals[person]===true || !prefs.devices.some(owns),409,
-      'Your notification settings changed. Reopen Notifications and try again.');
     const remaining=prefs.devices.filter(d=>d!==device && d.endpoint!==sub.endpoint);
-    requireThat(remaining.length<5,409,'Disconnect another device first.');
+    requireThat(remaining.filter(owns).length<devicesPerPerson,409,
+      'You have '+devicesPerPerson+' devices connected. Turn off Missed meals on another device, then try again.');
     const token=randomBytes(32).toString('base64url');
     const since=device?.endpoint===sub.endpoint?device.since:clock();
     const id=hash(token);
     prefs.devices=[...remaining,{...sub,id,recipient:person,since,lastTest:previous?.lastTest,until:clock()+deviceLifetime*1000}];
-    prefs.missedMeals[person]=true;
     await save();
     return {body:status(id),cookie:token};
   }
@@ -190,7 +180,7 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
   async function gap(task,code) {
     const {w,cutoff,day}=task;
     const key='DIARY#'+day;
-    const page=await read(key)??{visits:[],gaps:[]};
+    const page=diaryPage(await read(key));
     if(page.gaps.length>=100 || diaryFull(page)) return;
     page.gaps.push({id:hash(task.token),source:w.source,watchers:[w.id],code,
       start:stamp(w.opens),end:stamp(cutoff)});

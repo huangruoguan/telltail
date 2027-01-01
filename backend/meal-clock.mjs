@@ -16,7 +16,7 @@ export const notificationKey='NOTIFY#STATE';
 // browser subscription. Use the same recipients to schedule and deliver.
 export function alertDevices(prefs) {
   if(!prefs || prefs.householdAlerts===false) return [];
-  return prefs.devices.filter(d=>prefs.missedMeals?.[d.recipient]===true);
+  return prefs.devices;
 }
 
 // Each task refers to an occurrence in household time. Keep the meal's stable

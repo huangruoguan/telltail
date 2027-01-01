@@ -204,6 +204,11 @@ dialog::backdrop{background:#342e2466;backdrop-filter:blur(4px)}
 .sheet-head h2{font-size:24px}
 .sheet-head button{background:#f0eee5;border:0;width:36px;height:36px}
 .sheet-inner p{line-height:1.6;overflow-wrap:anywhere}
+.household-people{list-style:none;margin:6px 0 0;padding:0}
+.household-people li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-height:48px;font-size:15px}
+.household-people li+li{border-top:1px solid var(--line)}
+.household-people .text-btn{min-height:44px;font-size:14px}
+.household-people .shared-address{overflow-wrap:anywhere;padding:10px 0;line-height:1.35}
 .sheet-inner .visit-row{display:block;padding:14px}
 .sheet-inner .entry-title{display:flex;align-items:baseline;gap:12px}
 .sheet-inner .entry-copy{display:block;font-size:14px;margin-top:6px}
@@ -258,6 +263,8 @@ label{gap:6px;font-weight:600;font-size:14px}
 .meal-edit{display:grid;grid-template-columns:26px minmax(0,1fr) 8rem 38px;gap:8px;align-items:center;position:relative}
 .meal-edit::before{content:"";position:absolute;left:12px;top:50%;height:calc(100% + 10px);border-left:2px dotted #ac8a655c}
 .meal-edit:last-child::before{height:calc(50% + 31px)}
+.view-only .meal-edit{grid-template-columns:26px minmax(0,1fr) 8rem}
+.view-only .meal-edit:last-child::before{display:none}
 .meal-index,.add-meal svg{position:relative;display:grid;place-items:center;border-radius:50%;width:26px;height:26px;background:var(--accent-wash);color:var(--accent);font-weight:600;font-size:13px}
 .meal-edit :is(input,select){min-inline-size:0;max-width:100%;padding:9px 10px}
 .meal-edit :is(input,select):focus-visible{outline-width:2px;outline-offset:1px}
@@ -390,6 +397,7 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
 @media(max-width:359px){
  .visit-totals>span{gap:2px}
  .meal-edit{grid-template-columns:26px minmax(0,1fr) 38px}
+ .view-only .meal-edit{grid-template-columns:26px minmax(0,1fr)}
  .meal-index,.remove-meal{grid-row:1 / span 2}
  .remove-meal{grid-column:3}
  .meal-edit input[type="time"]{grid-column:2}
@@ -425,14 +433,14 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
 .camera{cursor:pointer;padding:14px 16px;border:1px solid var(--line);border-radius:14px;display:flex;align-items:center;gap:12px;font-size:16px}
 .camera:has(:checked){background:var(--accent-wash);border-color:var(--accent)}
 .camera input{accent-color:var(--accent);margin:0 0 0 auto;order:2;flex:none;width:18px;height:18px;min-height:0;padding:0}
+.selected-camera{display:flex;align-items:center;gap:12px}
+.selected-camera svg{flex:none;color:var(--accent)}
 /* Preserve the form layout and the legibility of saved values on iOS. */
 .view-only{display:grid;gap:inherit;min-inline-size:0;padding:0;margin:0;border:0}
-.view-only :is(input,select):disabled,.view-only .camera{
+.view-only :is(input,select):disabled{
  background:#eeede9;color:#625f5b;-webkit-text-fill-color:currentColor;
  border-color:#d8d6d0;opacity:1;cursor:default
 }
-.view-only .camera:has(:checked){background:#e3e1dc;border-color:#a6a39d}
-.view-only .camera input{accent-color:#77746f}
 [data-readonly] button:disabled:not(.square){color:#797671;opacity:1;filter:grayscale(1)}
 [data-readonly] button.wide:disabled{background:#e7e5e1;border:1px solid #d8d6d0;box-shadow:none;color:#686560}
 [data-readonly] .watch-switch:disabled span{background:#d8d6d1}
