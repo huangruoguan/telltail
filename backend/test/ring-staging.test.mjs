@@ -501,8 +501,8 @@ test('only the verified primary address can join and removing access invalidates
 });
 
 // Synthetic first-party boundaries. No live access, recordings, keys or SDK.
-async function pilot(t) {
-  const h=harness(t,{},'analysis'),e=h.env;
+async function pilot(t,override={}) {
+  const h=harness(t,override,'analysis'),e=h.env;
   e.devices=structuredClone(devices);
   e.devices.data[0].attributes.name='Tuanz Cam';
   const cookie=await h.link();
@@ -602,8 +602,8 @@ async function pilot(t) {
   return {...h,e,cookie,view:diary,mode,start,limits,motion,run,count};
 }
 
-async function clockPilot(t) {
-  const h=await pilot(t),{e}=h;
+async function clockPilot(t,override={}) {
+  const h=await pilot(t,override),{e}=h;
   const sent=[],probe=e.recording;
   e.reports=[];
   e.report=code=>e.reports.push(code);
@@ -630,7 +630,9 @@ async function clockPilot(t) {
     assert.deepEqual(prepared.body,{publicKey:'public'});
     const pref=await h.post('notifications',cookie,{action:'enable',subscription:sub,publicKey:prepared.body.publicKey});
     assert.equal(pref.status,200);
-    assert.deepEqual(pref.body,{enabled:true});
+    assert.equal(pref.body.enabled,true);
+    assert.equal(pref.body.missedMeals,true);
+    assert.equal(pref.body.registered,true);
     assert.match(pref.headers['Set-Cookie'],/^__Host-telltail-push=.+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure/);
     return cookie+'; '+pref.headers['Set-Cookie'].split(';')[0];
   };
@@ -646,38 +648,224 @@ async function clockPilot(t) {
       schedule:{monitoring,grace,meals:[{id:'breakfast',name:'Snack',start}]}}});
     assert.equal(res.status,200);
   };
-  return {...h,subscribe,subscription,sent,status,hint,tickAt:tick,savePlan};
+  const invite=async()=>{
+    const {member}=(await h.post('household',h.cookie,share)).body;
+    e.claims=second;
+    const cookie=await h.login();
+    assert.ok(cookie);
+    return {cookie,id:member.id};
+  };
+  const opt=(cookie,action,enabled)=>h.post('notifications',cookie,{action,enabled});
+  const endpoint=name=>({...subscription,endpoint:'https://web.push.apple.com/'+name});
+  return {...h,subscribe,subscription,sent,status,hint,tickAt:tick,savePlan,invite,opt,endpoint};
 }
 
-test('missed meals are off by default, private to each device and restricted to the owner',async t=>{
+test('missed meals start off per user and enrolling a phone does not enroll any other browser',async t=>{
   const h=await clockPilot(t);
   await h.start();
-  assert.deepEqual(await h.status(h.cookie),{enabled:false});
+  const off={enabled:false,missedMeals:false,registered:false,deviceCount:0};
+  assert.deepEqual(await h.status(h.cookie),{...off,householdAlerts:true});
   assert.equal(h.hint(),0);
   assert.equal(h.rows.has('NOTIFY#STATE'),false);
   assert.equal((await h.post('notifications','',{action:'prepare'})).status,401);
   assert.equal((await h.post('notifications',h.cookie,{action:'prepare'},'https://untrusted.invalid')).status,403);
-  await h.post('household',h.cookie,{action:'share',email:second.email});
-  h.e.claims=second;
-  const member=await h.login();
-  assert.equal((await h.send('/api/v1/notifications',{cookie:member})).status,403);
-  assert.equal((await h.post('notifications',member,{action:'prepare'})).status,403);
+  const {cookie:member}=await h.invite();
+  assert.deepEqual(await h.status(member),{...off,paused:false});
+  assert.equal((await h.post('notifications',member,{action:'prepare'})).status,200);
   const device=await h.subscribe();
-  assert.deepEqual(await h.status(device),{enabled:true});
-  assert.deepEqual(await h.status(h.cookie),{enabled:false});
+  assert.deepEqual(await h.status(device),{enabled:true,registered:true,missedMeals:true,deviceCount:1,householdAlerts:true});
+  assert.deepEqual(await h.status(h.cookie),{...off,deviceCount:1,missedMeals:true,householdAlerts:true});
+  assert.deepEqual(await h.status(member),{...off,paused:false});
   assert.equal(h.hint(),eight);
   for(const blob of [h.e.blob,h.rows.get('NOTIFY#STATE'),JSON.stringify(await h.view())])
     assert.doesNotMatch(blob.toString(),/never-expose|push.apple.com|private-test/);
   assert.equal((await h.post('notifications',device,{action:'disable'})).status,200);
   assert.equal(h.hint(),0);
-  assert.deepEqual(await h.status(device),{enabled:false});
+  assert.deepEqual(await h.status(device),{...off,missedMeals:true,householdAlerts:true});
   const secondDevice=await h.subscribe();
   const logout=await h.send('/auth/logout',{cookie:secondDevice,headers:{origin,'x-telltail':'1'},raw:'{}'});
   assert.equal(logout.status,200);
   assert.equal(h.hint(),0);
 });
 
-test('only the opted-in owner can test this device, even with Meal watch paused',async t=>{
+test('legacy subscriptions remain with the owner even when a member visits Notifications first',async t=>{
+  const secret=randomBytes(32).toString('base64'),key=vault(secret);
+  const h=await clockPilot(t,{secret});
+  await h.start();
+  const owner=await h.subscribe();
+  const context='telltail:analysis:v1:test.example.org:'+homeState(key,h.e.blob).household[0].id+':NOTIFY#STATE';
+  const old=key.open(h.rows.get('NOTIFY#STATE'),context);
+  delete old.devices[0].recipient;
+  delete old.missedMeals;
+  delete old.householdAlerts;
+  h.rows.set('NOTIFY#STATE',key.seal(old,context));
+  const member=await h.invite();
+  assert.equal((await h.status(member.cookie)).missedMeals,false);
+  assert.equal((await h.status(owner)).enabled,true);
+  assert.equal((await h.status(owner)).householdAlerts,true);
+  const phone=await h.subscribe(member.cookie,h.endpoint('second'));
+  assert.equal((await h.status(phone)).deviceCount,1);
+  const saved=key.open(h.rows.get('NOTIFY#STATE'),context);
+  assert.deepEqual(saved.keys,old.keys);
+  assert.equal(saved.devices[0].id,old.devices[0].id);
+  assert.equal(saved.devices[0].since,old.devices[0].since);
+  assert.equal(saved.devices[1].recipient,member.id);
+  assert.doesNotMatch(JSON.stringify(saved),/@gmail|@example/);
+  await h.tickAt(0);
+  await h.tickAt(62);
+  await h.tickAt(63);
+  assert.deepEqual(h.sent.map(x=>x.device.endpoint),[h.subscription.endpoint,h.endpoint('second').endpoint]);
+  assert.equal(h.count.history,1);
+});
+
+test('members can test only their device and cannot alter other subscriptions or the household switch',async t=>{
+  const h=await clockPilot(t);
+  const owner=await h.subscribe(),member=await h.invite();
+  const phone=await h.subscribe(member.cookie,h.endpoint('member'));
+  const forged=member.cookie+'; '+owner.split('; ').at(-1);
+  assert.equal((await h.status(forged)).registered,false);
+  assert.equal((await h.opt(phone,'household',false)).status,403);
+  assert.equal((await h.opt(owner,'household',1)).status,422);
+  assert.equal((await h.post('notifications',phone,{action:'personal',enabled:false,recipient:'owner'})).status,422);
+  for(const action of ['test','disable','prepare'])
+    assert.equal((await h.post('notifications',forged,{action})).status,403);
+  assert.equal((await h.post('notifications',phone,{action:'enable',publicKey:'public',subscription:h.subscription})).status,409);
+  assert.equal((await h.post('notifications',phone,{action:'test'},'https://untrusted.invalid')).status,403);
+  assert.deepEqual(await h.status(phone),{enabled:true,missedMeals:true,registered:true,deviceCount:1,paused:false});
+  assert.deepEqual((await h.post('notifications',phone,{action:'test'})).body,{outcome:'accepted'});
+  assert.equal((await h.post('notifications',phone,{action:'test'})).status,429);
+  assert.deepEqual(h.sent.map(x=>x.device.endpoint),[h.endpoint('member').endpoint]);
+  assert.equal((await h.status(owner)).enabled,true);
+  assert.equal((await h.status(owner)).householdAlerts,true);
+  assert.equal((await h.post('analysis',phone,{mode:'auto'})).status,403);
+});
+
+test('a personal pause affects the same person on two devices while a member still gets one alert',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  const phone=await h.subscribe(),laptop=await h.subscribe(h.cookie,h.endpoint('laptop'));
+  const member=await h.subscribe((await h.invite()).cookie,h.endpoint('member'));
+  await h.tickAt(0);
+  assert.equal((await h.opt(laptop,'personal',false)).status,200);
+  const stale={action:'enable',publicKey:'public',subscription:h.endpoint('third')};
+  assert.equal((await h.post('notifications',h.cookie,stale)).status,409);
+  assert.equal((await h.status(phone)).missedMeals,false);
+  assert.equal((await h.status(phone)).registered,true);
+  assert.equal((await h.status(member)).enabled,true);
+  await h.tickAt(62);
+  assert.deepEqual(h.sent.map(s=>s.device.endpoint),[h.endpoint('member').endpoint]);
+  await h.opt(phone,'personal',true);
+  assert.equal((await h.status(laptop)).enabled,true);
+  await h.post('notifications',laptop,{action:'disable'});
+  assert.equal((await h.status(laptop)).registered,false);
+  assert.equal((await h.status(phone)).enabled,true);
+  await h.opt(member,'personal',false);
+  await h.tickAt(300);
+  await h.tickAt(362);
+  assert.deepEqual(h.sent.map(s=>s.device.endpoint),[h.endpoint('member').endpoint,h.subscription.endpoint]);
+  assert.equal(h.count.paid+h.queue.length,0);
+});
+
+test('reconnecting the same push endpoint preserves its test cooldown',async t=>{
+  const h=await clockPilot(t);
+  const phone=await h.subscribe();
+  assert.equal((await h.post('notifications',phone,{action:'test'})).status,200);
+  const reconnected=await h.subscribe();
+  assert.equal((await h.post('notifications',reconnected,{action:'test'})).status,429);
+  assert.equal(h.sent.length,1);
+});
+
+test('the owner can stop the backend clock during verification and resume at the next full meal',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  const owner=await h.subscribe(),member=await h.subscribe((await h.invite()).cookie,h.endpoint('member'));
+  await h.tickAt(0);
+  const ledger=h.rows.get('ANALYSIS#STATE');
+  h.e.duringStatus=async()=>{
+    delete h.e.duringStatus;
+    assert.equal((await h.opt(owner,'household',false)).status,200);
+  };
+  await h.tickAt(62);
+  assert.equal(h.sent.length,0);
+  assert.equal(h.hint(),0);
+  assert.equal((await h.status(owner)).householdAlerts,false);
+  assert.deepEqual(await h.status(member),{enabled:true,missedMeals:true,registered:true,deviceCount:1,paused:true});
+  const calls=h.calls.length;
+  h.reads.length=0;
+  await h.tickAt(63);
+  assert.deepEqual(h.reads,['NOTIFY#NEXT']);
+  assert.equal(h.calls.length,calls);
+  assert.deepEqual(h.rows.get('ANALYSIS#STATE'),ledger);
+  assert.equal((await h.post('notifications',member,{action:'test'})).body.outcome,'accepted');
+  await h.opt(member,'personal',false);
+  await h.opt(member,'personal',true);
+  assert.equal(h.hint(),0);
+  await h.opt(owner,'household',true);
+  assert.equal(h.hint(),eight+300*minute);
+  await h.tickAt(300);
+  await h.tickAt(362);
+  assert.deepEqual(h.sent.map(s=>s.message.type??s.message.meal),['test','Lunch','Lunch']);
+});
+
+test('repeat sign-in retains a device, switching users or logging out revokes only that installation',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  const owner=await h.subscribe(),member=await h.invite();
+  const phone=await h.subscribe(member.cookie,h.endpoint('member'));
+  const laptop=await h.subscribe(member.cookie,h.endpoint('laptop'));
+  const again=await h.login(phone);
+  const same=again+'; '+phone.split('; ').at(-1);
+  assert.equal((await h.status(same)).registered,true);
+  const logout=await h.send('/auth/logout',{cookie:laptop,headers:{origin,'x-telltail':'1'},raw:'{}'});
+  assert.equal(logout.status,200);
+  assert.equal((await h.status(same)).deviceCount,1);
+  h.e.claims={email:google,email_verified:true};
+  const switched=await h.login(same);
+  assert.equal((await h.status(switched)).registered,false);
+  assert.equal((await h.status(owner)).registered,true);
+  h.e.claims=second;
+  const back=await h.login();
+  assert.equal((await h.status(back)).deviceCount,0);
+  assert.equal((await h.status(back)).missedMeals,true);
+  await h.tickAt(0);
+  await h.tickAt(62);
+  assert.deepEqual(h.sent.map(s=>s.device.endpoint),[h.subscription.endpoint]);
+});
+
+test('revoking sharing removes the member from a check in flight and a new invitation starts fresh',async t=>{
+  for(const paused of [false,true]) {
+    const secret=randomBytes(32).toString('base64'),key=vault(secret);
+    const h=await clockPilot(t,{secret});
+    await h.start();
+    const owner=await h.subscribe(),member=await h.invite();
+    const phone=await h.subscribe(member.cookie,h.endpoint('member'));
+    await h.subscribe(member.cookie,h.endpoint('other'));
+    const remove=async()=>{
+      const result=await h.post('household',owner,{action:'remove',id:member.id});
+      assert.equal(result.status,200);
+    };
+    await h.tickAt(0);
+    if(paused) {
+      await h.opt(owner,'household',false);
+      await remove();
+    } else h.e.duringStatus=remove;
+    await h.tickAt(62);
+    assert.deepEqual(h.sent.map(s=>s.device.endpoint),paused?[]:[h.subscription.endpoint]);
+    const context='telltail:analysis:v1:test.example.org:'+homeState(key,h.e.blob).household[0].id+':NOTIFY#STATE';
+    const saved=key.open(h.rows.get('NOTIFY#STATE'),context);
+    assert.equal(saved.devices.length,1);
+    assert.equal(saved.devices[0].endpoint,h.subscription.endpoint);
+    assert.equal(Object.hasOwn(saved.missedMeals,member.id),false);
+    assert.equal((await h.post('notifications',phone,{action:'test'})).status,401);
+    const fresh=await h.invite();
+    assert.notEqual(fresh.id,member.id);
+    assert.deepEqual(await h.status(fresh.cookie+'; '+phone.split('; ').at(-1)),
+      {enabled:false,registered:false,deviceCount:0,missedMeals:false,paused});
+    assert.equal((await h.status(owner)).registered,true);
+  }
+});
+
+test('only the enrolled person can test this device, even with Meal watch paused',async t=>{
   const h=await clockPilot(t);
   const send=(cookie,data={},from)=>h.post('notifications',cookie,{action:'test',...data},from);
   assert.equal((await send('')).status,401);
@@ -754,8 +942,8 @@ test('failed tests report safe outcomes without retries and retire only an expir
     const r=await send();
     assert.deepEqual(r.body,{outcome});
     const gone=outcome==='expired';
-    assert.deepEqual(await h.status(phone),{enabled:!gone});
-    assert.deepEqual(await h.status(other),{enabled:true});
+    assert.equal((await h.status(phone)).enabled,!gone);
+    assert.equal((await h.status(other)).enabled,true);
     assert.equal((await send()).status,gone?410:429);
     assert.equal(h.sent.length,1);
     assert.doesNotMatch(JSON.stringify([r,h.e.reports]),/private-test|never-expose|lost reply/);

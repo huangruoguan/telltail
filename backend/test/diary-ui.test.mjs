@@ -829,30 +829,67 @@ test('Settings lists the relevant controls, with privacy still reachable from th
   }
 });
 
-test('notifications have a single opt-in switch and never request permission on open or for a member',async()=>{
+test('both people can opt in from a tap and only the owner sees the household switch',async()=>{
   for(const role of ['owner','member']) {
     const {api,window,navigator,click,app}=diary(role);
     let reads=0,asks=0;
-    api.notifications=async command=>{assert.equal(command,undefined);reads++;return {enabled:false}};
+    api.notifications=async command=>{
+      assert.equal(command,undefined);reads++;
+      return {missedMeals:false,deviceCount:0,registered:false,householdAlerts:true};
+    };
     window.Notification={permission:'default',requestPermission:async()=>{
       asks++;window.Notification.permission='denied';return 'denied';
     }};
     window.PushManager={};
     navigator.serviceWorker={};
     const body=await click('notifications');
-    assert.equal(body.match(/role="switch"/g)?.length,1);
-    assert.match(body,/aria-label="Missed meals".*aria-checked="false"/);
-    assert.equal(/aria-checked="false" disabled/.test(body),role==='member');
+    assert.equal(body.match(/role="switch"/g)?.length,role==='owner'?2:1);
+    assert.equal(body.includes('Household alerts'),role==='owner');
+    assert.match(body,/aria-label="Missed meals"[^>]*aria-checked="false" >/);
+    assert.doesNotMatch(body,/Only the household owner/);
     assert.match(body,/data-action="testNotification"[^>]*disabled>.*Send test notification/);
-    assert.equal(reads,role==='member'?0:1);
+    assert.equal(reads,1);
     assert.equal(asks,0);
     app.open=true;
     app.querySelector=()=>null;
+    if(role==='member') await click('householdAlerts:off');
     await click('testNotification');
     await click('missed:on');
-    assert.equal(asks,role==='member'?0:1);
-    if(role==='owner') assert.match(app.innerHTML,/Allow notifications.*aria-checked="false" disabled/);
-    assert.equal(reads,role==='member'?0:1);
+    assert.equal(asks,1);
+    assert.match(app.innerHTML,/aria-checked="false" disabled.*Allow notifications/);
+    assert.equal(reads,2);
+  }
+});
+
+test('a second browser shows the personal choice without subscribing or changing device permissions',async()=>{
+  for(const role of ['owner','member']) {
+    const {api,window,navigator,click,app}=diary(role);
+    const commands=[],prefs={missedMeals:true,registered:false,deviceCount:1,householdAlerts:true};
+    api.notifications=async command=>{
+      if(command) {
+        commands.push(JSON.parse(JSON.stringify(command)));
+        if(command.action==='personal') prefs.missedMeals=command.enabled;
+        if(command.action==='household') prefs.householdAlerts=command.enabled;
+      }
+      return prefs;
+    };
+    window.Notification={permission:'default',requestPermission:()=>assert.fail('unexpected prompt')};
+    window.PushManager={};
+    navigator.serviceWorker={};
+    const html=await click('notifications');
+    assert.match(html,/aria-label="Missed meals"[^>]*aria-checked="true".*Enable on this device/);
+    assert.doesNotMatch(html,/Send test notification/);
+    app.open=true;
+    app.querySelector=()=>null;
+    if(role==='owner') {
+      await click('householdAlerts:off');
+      assert.deepEqual(commands.shift(),{action:'household',enabled:false});
+      assert.match(app.innerHTML,/aria-label="Household alerts"[^>]*aria-checked="false".*aria-label="Missed meals"[^>]*aria-checked="true"/);
+    }
+    await click('personal:off');
+    assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="false"/);
+    await click('personal:on');
+    assert.deepEqual(commands,[{action:'personal',enabled:false},{action:'personal',enabled:true}]);
   }
 });
 
@@ -879,12 +916,12 @@ test('a notification test upgrades the existing worker and checks the subscripti
     return reg;
   }};
   api.notifications=async command=>{
-    if(!command) return {enabled:true};
+    if(!command) return {missedMeals:true,registered:outcome!=='expired',deviceCount:1,householdAlerts:true};
     commands.push(JSON.stringify(command));
     return {outcome};
   };
   const body=await click('notifications');
-  assert.match(body,/Meal watch is paused.*data-action="testNotification"[^>]*>.*Send test notification/);
+  assert.match(body,/data-action="testNotification"[^>]*>.*Send test notification.*Meal watch is paused/);
   assert.doesNotMatch(body,/disabled/);
   app.open=true;
   await click('testNotification');
@@ -901,14 +938,24 @@ test('a notification test upgrades the existing worker and checks the subscripti
   reg.active.state='activated';
   reg.active.dispatchEvent(new Event('statechange'));
   await preparing;
-  assert.match(error.textContent,/reconnect this device/);
+  assert.match(app.innerHTML,/Reconnect this device/);
   assert.deepEqual(commands,[]);
   sub={endpoint:'never-sent-by-client',async unsubscribe(){sub=null}};
+  await click('notifications');
   await Promise.all([click('testNotification'),click('testNotification')]);
   assert.deepEqual(commands,['{"action":"test"}']);
   assert.match(feedback.textContent,/Test sent/);
   assert.equal(label.textContent,'Send test notification');
   assert.equal(send.disabled,false);
+  const normal=api.notifications;
+  api.notifications=async command=>{
+    if(command) throw Object.assign(Error('Device expired'),{status:410});
+    throw Error('offline');
+  };
+  await click('testNotification');
+  assert.match(error.textContent,/Reopen Notifications/);
+  assert.equal(send.disabled,false);
+  api.notifications=normal;
   for(const [status,reason] of [['authorization',/sign-in/],['rejected',/rejected/],['unconfirmed',/confirm/],['expired',/expired/]]) {
     outcome=status;
     await click('testNotification');
@@ -917,7 +964,7 @@ test('a notification test upgrades the existing worker and checks the subscripti
   }
   assert.equal(sub,null);
   assert.equal(requests,2);
-  assert.match(app.innerHTML,/aria-checked="false".*data-action="testNotification"[^>]*disabled/);
+  assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="true".*Enable on this device/);
 });
 
 test('a delayed worker cannot send a test after timeout or after leaving Notifications',async()=>{
@@ -934,7 +981,7 @@ test('a delayed worker cannot send a test after timeout or after leaving Notific
     const reg={active:{state:'activated',scriptURL:location.origin+'/sw.js'},waiting:worker,
       pushManager:{async getSubscription(){read++;return {}}}};
     navigator.serviceWorker={getRegistration:async()=>reg};
-    api.notifications=async command=>{if(command)sent++;return {enabled:true}};
+    api.notifications=async command=>{if(command)sent++;return {missedMeals:true,registered:true,deviceCount:1,householdAlerts:true}};
     await click('notifications');
     app.open=true;
     const preparing=click('testNotification');

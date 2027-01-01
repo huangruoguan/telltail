@@ -27,8 +27,8 @@ flowchart TD
 
 | Identity | Access |
 | --- | --- |
-| Telltail owner | Google sign-in, both diary views, meal plan, household sharing, camera selection, per-device missed meal notifications, Meal watch and AI settings. |
-| Invited Gmail member | Full cat visit descriptions and read-only Settings, including the plan, camera names and selection, Meal watch state, aggregate usage, limits and their own sharing address. The server rejects settings changes and omits Ring device IDs, private events and individual check details. |
+| Telltail owner | Google sign-in, both diary views, meal plan, household sharing, camera selection, Household alerts, personal notifications, Meal watch and AI settings. |
+| Invited Gmail member | Full cat visit descriptions and personal notifications. Read-only access to the plan, camera names and selection, Meal watch state, aggregate usage, limits and their own sharing address. The server rejects household settings changes and omits Ring device IDs, private events and individual check details. |
 | Ring account owner | Grants device access in Ring. This person can use a different email from the Telltail owner. |
 | Web Lambda | Reads app configuration, coordinates Ring and Google, updates encrypted records and sends job IDs to the queue. |
 | Analysis Lambda | Consumes jobs and calls the web Lambda privately. It uses the dedicated Telltail project mapping for OpenAI. It has no direct diary or Secrets Manager access. |
@@ -52,7 +52,7 @@ The foundation’s `State` table has one string partition key (`pk`) and no sort
 | `staging-v1` | Household membership, sessions, settings, Ring authorization, camera list, motion receipts and short-lived sign-in or linking state. |
 | `ANALYSIS#STATE` | Owner-selected mode and usage limits, job IDs, deduplication hashes, reservations, cost estimates, elapsed monitoring intervals from plan edits and the last result. The result can include an event category. |
 | `DIARY#YYYY-MM-DD` | Visits, timestamps, supporting evidence, private event descriptions, pending checks and failure codes for the household date. |
-| `NOTIFY#STATE` | Encrypted application signing keys, owner subscriptions, short-lived coverage samples and delivery claims. |
+| `NOTIFY#STATE` | Encrypted household alert switch, personal preferences, signing keys, subscriptions bound to recipients, short-lived coverage samples and delivery claims. |
 | `NOTIFY#NEXT` | One epoch time in milliseconds, or zero for idle. This routing hint has no identity or credentials and can be checked before opening the application vault. |
 
 The shared plan in `staging-v1` stores a stable ID, display name and local serving minute per meal. New IDs come from the server. Renaming, retiming and sorting preserve IDs, and names can repeat. A save reads `ANALYSIS#STATE` and one `DIARY#YYYY-MM-DD` for today in the saved home time zone. The service evaluates all meals in memory and returns their status without writing verdicts to DynamoDB. Opening a past date reads that day on demand.
@@ -71,7 +71,9 @@ These keys assume one household. Its ID is part of the authenticated encryption 
 
 The web service evaluates [meal windows](../backend/monitoring.mjs) when the diary is read. The PWA refreshes while open. Monitoring controls eligible footage and grace sets the deadline. Both start at dispensing. A pending or interrupted review suppresses a negative verdict. A quiet camera alone cannot establish that monitoring worked.
 
-**Settings → Notifications → Missed meals** is off by default. The owner enables it for a specific browser installation. The first opt-in creates Web Push signing keys in the existing encrypted store. The server verifies browser endpoints, keeps a hashed device cookie, and limits enrollment to five devices for 180 days each. Explicit opt-out, sign-out, a switch away from the owner account, or an expired subscription removes access. Members cannot read or change owner subscriptions.
+Each person controls **Settings → Notifications → Missed meals** across their own enrolled devices. It starts off. Existing owner subscriptions preserve their opt-in. The server derives recipients from the owner identity or the currently signed-in member’s invitation ID. Only the owner can change **Household alerts**. It defaults to on. Disabling it or having no enabled recipients clears the wake-up hint and cancels unsent checks. Resuming starts with the next full meal window. Neither switch changes Meal watch or the analysis budget.
+
+Enrolling a device requires a user action and browser permission. The first enrollment creates Web Push signing keys in the existing encrypted store. The server verifies browser endpoints, keeps a hashed device cookie and limits the household to five devices for 180 days each. Pausing personal alerts retains the devices. Disconnecting, signing out, switching accounts or subscription expiry removes the affected device. Removing household access clears that member’s preference and devices. Reinviting the same address starts with a new invitation ID.
 
 One [clock](../backend/meal-clock.mjs) runs every minute. An idle tick reads only the wake-up hint. A plan edit, consent change, pause or camera change recomputes the hint within the same DynamoDB transaction. Each due check rebuilds the plan in the household time zone. A newly added or retimed meal starts with the next full window.
 
@@ -79,9 +81,9 @@ The [coordinator](../backend/notifications.mjs) samples the selected camera at o
 
 The clock releases the lease for Ring metadata requests and rechecks the latest evidence and permissions before recording a delivery claim. It attempts at most one push per local date, stable meal ID and eligible device. A lost response is never replayed, so a failed send can leave the in-app result as the only record. The encrypted meal alert includes only a standard meal label, date and opaque tag. The service worker opens the selected date without accepting a destination URL.
 
-The owner can send one test per device every 10 seconds. The page waits up to eight seconds for a worker that supports tests (`/sw.js?push=test-v1`) to become active on the existing root registration. It stops before sending if the old worker could mistake a test for a missed meal. Offline caching of public files starts separately after activation. A missing icon or full cache cannot block the notification update.
+Either person can send one test to their own enrolled device every 10 seconds, even if Household alerts or Meal watch is paused. The page waits up to eight seconds for a worker that supports tests (`/sw.js?push=test-v1`) to become active on the existing root registration. It stops before sending if the old worker could mistake a test for a missed meal. Offline caching of public files starts separately after activation. A missing icon or full cache cannot block the notification update.
 
-The server selects the enrolled device by its cookie, commits the test time in encrypted notification state and releases the lease before sending. The same Web Push sender encrypts a test marker and random tag. A test skips Ring and GPT, leaves meal delivery claims intact and reports push service acceptance separately from receipt on the phone.
+The server verifies that the device cookie belongs to the signed-in person, commits the test time in encrypted notification state and releases the lease before sending. The same Web Push sender encrypts a test marker and random tag. A test skips Ring and GPT, leaves meal delivery claims intact and reports push service acceptance separately from receipt on the phone.
 
 ## Delivery
 

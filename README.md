@@ -6,9 +6,10 @@ Telltail is a private, single-household PWA for Tuanz’s dry meals. The AWS app
 
 - Open **Settings → Ring camera** to see the cameras shared through Ring. The owner selects **Tuanz Cam** and can use **Refresh shared cameras** after changing device access in Ring.
 - The owner uses the **Meal watch** switch in **Settings** to start, pause or resume monitoring. It starts off for a new household. Only new eligible motion can start a check.
-- **Settings → Notifications → Missed meals** is off by default. On iPhone, open Telltail from the Home Screen and turn on the switch to request permission. Enable Meal watch before the next serving. Only the owner can subscribe. Turn the switch off or sign out to remove this device.
+- **Settings → Notifications → Missed meals** starts off for each person. On iPhone, open Telltail from the Home Screen and turn it on to request permission. On additional devices, choose **Enable on this device**. Pausing **Missed meals** affects all your connected devices. Disconnect a single device or sign out to remove it.
+- Only the owner sees **Household alerts**. It starts on and controls automatic missed-meal checks for everyone who opted in. Leave it and **Meal watch** on before the next serving.
 - **Settings → AI settings** shows the active model, estimated spending, attempt counts, limits, privacy details and **What counts as eating?**. Only the owner can edit limits and see individual check results. [Analysis controls and limits](docs/Analysis-Staging.md)
-- **Diary** shows both household members the same full cat visit descriptions. Only the owner sees **Other events**, including people, moving objects and other activity. The owner can share the cat diary and read-only access to Settings with one Gmail account. [Ring setup and sharing](docs/Ring-Staging.md)
+- **Diary** shows both household members the same full cat visit descriptions. Only the owner sees **Other events**, including people, moving objects and other activity. The owner can share the cat diary with one Gmail account. The member can view household settings and manage their own notifications. [Ring setup and sharing](docs/Ring-Staging.md)
 - Check meal status in Overview. Warnings appear below the date selector. Open **Settings → Meal plan** to see monitoring windows and missed-meal deadlines. There is no manual logging, correction or video playback. For both accounts, the icon beside **Ring camera** attempts to open the Ring app on phones and links to the website on desktop.
 - [How it works](docs/Architecture.md) · [AWS deployment](docs/AWS-Staging.md) · [GPT prompt and schema](docs/GPT-Prompt.md)
 
@@ -53,9 +54,9 @@ No verdict appears before a window opens or for unmonitored meals without a posi
 
 ## Testing notifications on your phone
 
-Open Telltail from the Home Screen as the owner. Under **Settings → Notifications**, enable **Missed meals** on this device, then tap **Send test notification**. Look for **Telltail test**. “Test sent” means the push service accepted the request. Seeing the banner or finding it in Notification Center confirms delivery.
+Open Telltail from the Home Screen. Under **Settings → Notifications**, turn on **Missed meals**. If prompted, choose **Enable on this device**. Tap **Send test notification** and look for **Telltail test**. “Test sent” means the push service accepted the request. Seeing the banner or finding it in Notification Center confirms delivery.
 
-The test works while Meal watch is paused. It uses no Ring footage or GPT calls and leaves your meal plan and diary alone. Wait 10 seconds between tests on the same device.
+The test works while Meal watch or Household alerts is paused. It uses no Ring footage or GPT calls and leaves your meal plan and diary alone. Wait 10 seconds between tests on the same device.
 
 ## Testing a missed meal
 

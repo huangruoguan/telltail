@@ -117,17 +117,18 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         let identity;
         try {identity = await google.finish(jar[flowName],query)}
         catch {return go('/?signin=failed')}
-        // Switching accounts must never fall back to the previous owner's
-        // session if the verified Google identity is denied access.
-        const changingAccount=identity.email!==ringConfig?.ownerEmail?.toLowerCase() && jar[deviceName] && jobs?.notifications;
-        if(changingAccount) await jobs.notifications.revoke(jar[deviceName]);
-        const clearDevice=changingAccount?[cookie(deviceName,'',0)]:[];
+        // Reauthentication preserves this device only for the same verified
+        // account and sharing grant, including after an idle session expires.
         logins.revoke(sid);
         let next;
         try {
           next=access ? access.signIn(identity) : logins.create(crypto.account(identity.sub),clock());
         } catch(e) {
           if(!(e instanceof RequestError) || e.status!==401) throw e;
+        }
+        const changed=jar[deviceName] && await jobs?.notifications?.switchAccount(jar[deviceName],principal(next));
+        const clearDevice=changed?[cookie(deviceName,'',0)]:[];
+        if(!next) {
           res.setHeader('Set-Cookie',[clear,cookie(cookieName,'',0),cookie(linkName,'',0),...clearDevice]);
           return go('/?signin=failed');
         }
@@ -150,7 +151,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         return go('/');
       }
       if (post && path==='/auth/logout') {
-        if(jar[deviceName]) await jobs?.notifications?.revoke(jar[deviceName]);
+        if(jar[deviceName]) await jobs?.notifications?.revoke(jar[deviceName],user);
         logins.revoke(sid);
         if(user==='owner') ring?.cancel(jar[linkName]);
         res.setHeader('Set-Cookie',[cookie(cookieName,'',0),cookie(flowName,'',0),cookie(linkName,'',0),
@@ -163,25 +164,27 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         return send(200,result);
       }
       requireThat(user,401,'Sign in to view your diary.');
-      // Members can read this household and end their own session above.
-      // Reject writes before parsing them, including the former schedule API.
-      requireThat(!member || (get && (path==='/api/v1/diary' || path==='/api/v1/household')),
-        403,'Only the owner can change settings.');
       if(jobs?.notifications && path==='/api/v1/notifications') {
         const command=post?await payload(req):undefined;
-        requireThat(principal(sid)==='owner',403);
-        const result=await jobs.notifications.settings(jar[deviceName],command);
+        requireThat(principal(sid)===user,403);
+        const result=await jobs.notifications.settings(user,jar[deviceName],command);
         if(result.cookie!==undefined)
           res.setHeader('Set-Cookie',cookie(deviceName,result.cookie,result.cookie?deviceLifetime:0));
         return send(200,result.body);
       }
+      // Personal notifications are the only settings that members can change.
+      requireThat(!member || (get && (path==='/api/v1/diary' || path==='/api/v1/household')),
+        403,'Only the owner can change household settings.');
       if(jobs && post && path==='/api/v1/analysis') {
         const command=await payload(req);
         requireThat(principal(sid)==='owner',403);
         return send(200,await jobs.control(command));
       }
       if(access && path==='/api/v1/household') {
-        return send(200,access.sharing(sid,post?await payload(req):undefined));
+        const command=post?await payload(req):undefined;
+        const result=access.sharing(sid,command);
+        if(command?.action==='remove') await jobs?.notifications?.unshare();
+        return send(200,result);
       }
       if (ring && post && path==='/api/v1/ring/confirm') {
         const body=await payload(req);

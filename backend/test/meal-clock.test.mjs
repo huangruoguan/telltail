@@ -10,7 +10,7 @@ function setup() {
   const diary={...blank(),link:{account:'a',cameras:[{id:'food'}],selected:'food'},
     trackingSince:new Date(eight-day).toISOString()};
   const watch={mode:'auto',camera:'session',since:eight-day};
-  const prefs={devices:[{since:eight-day}],checks:{}};
+  const prefs={devices:[{recipient:'owner',since:eight-day}],missedMeals:{owner:true},checks:{}};
   const plan=at=>mealClock(diary,watch,prefs,at);
   const opened=at=>{
     const [{w,record,key,cutoff}]=plan(at).due;
@@ -20,7 +20,8 @@ function setup() {
 }
 
 test('clock is idle without consent, automatic monitoring, or a selected camera',()=>{
-  for(const disable of [s=>s.prefs.devices=[],s=>s.watch.mode='off',s=>s.diary.link.selected=null]) {
+  for(const disable of [s=>s.prefs.devices=[],s=>s.watch.mode='off',s=>s.diary.link.selected=null,
+    s=>s.prefs.householdAlerts=false,s=>s.prefs.missedMeals.owner=false]) {
     const s=setup();
     disable(s);
     assert.deepEqual(s.plan(eight),{nextCheckAt:0,due:[]});

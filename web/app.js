@@ -576,7 +576,7 @@ function analysisPanel() {
     (state.meals.length?new Intl.ListFormat('en-US').format(state.meals.map(windowLabel)):'No monitoring windows on this date')+
     '<small>'+safe(state.timeZone)+'</small></p>'+
     '<p>Only new motion during monitoring can send up to 150 seconds of video and audio to OpenAI. Longer recordings fail before upload. Audio can include conversations. Telltail requests deletion and keeps a text diary.</p>'+
-    '<p>Everyone in the household can read cat visits and view settings. Only the owner can change settings.'+
+    '<p>Everyone can read cat visits and manage their own notifications. Only the owner can change household settings.'+
     (isMember()?'':' Only you see Other events.')+'</p></details>');
 }
 async function changeAnalysis({mode,limits}) {
@@ -631,7 +631,7 @@ function settings() {
     (inHousehold()?setting('notifications','bell','Notifications','Missed meals'):'')+
     cameraSetting()+
     watchSettings()+
-    (inHousehold()?setting('household','user-round','Household',isMember()?'Shared with you · View only':'Share this diary with one person'):'')+
+    (inHousehold()?setting('household','user-round','Household',isMember()?'Shared with you':'Share this diary with one person'):'')+
     setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section>'+
     (localOnly?'':'<p class="build-info" id="build-info"></p>');
 }
@@ -645,28 +645,45 @@ function pushSupport() {
   if(window.Notification.permission==='denied')
     return 'Allow notifications for Telltail in your device settings.';
 }
-function notificationPanel(on,unavailable) {
-  const hint=unavailable || (on && state.monitoring!=='auto'?
-    'Meal watch is paused. You can still test this device.':
-    'Alert me on this device if no eating is detected by the deadline.');
-  const toggle=button('missed:'+(on?'off':'on'),'<span aria-hidden="true"></span>','watch-switch',
-    'role="switch" aria-label="Missed meals" aria-describedby="missed-hint" aria-checked="'+on+'" '+
-    (isMember() || (unavailable && !on)?'disabled':''));
+function notificationSwitch(action,label,hint,on,disabled=false) {
+  const toggle=button(action+':'+(on?'off':'on'),'<span aria-hidden="true"></span>','watch-switch',
+    'role="switch" aria-label="'+label+'" aria-describedby="'+action+'-hint" aria-checked="'+on+'" '+
+    (disabled?'disabled':''));
+  return '<div class="setting missed-row"><span><b>'+label+'</b>'+
+    '<small id="'+action+'-hint">'+safe(hint)+'</small></span>'+toggle+'</div>';
+}
+function notificationPanel(prefs,reconnect=false) {
+  const {missedMeals:on,deviceCount,registered,householdAlerts}=prefs;
+  const unavailable=pushSupport();
+  const paused=householdAlerts===false || prefs.paused;
+  const household=isMember()?'':notificationSwitch('householdAlerts','Household alerts',
+    'Run missed-meal checks for everyone who opts in.',householdAlerts);
+  const connect=on && (!registered || reconnect || window.Notification?.permission!=='granted');
+  const hint=deviceCount>1?'Alert me on all '+deviceCount+' connected devices.':
+    deviceCount===1 && !registered?'Applies to your other connected device.':
+    'Alert me if no eating is detected by the deadline.';
+  const personal=notificationSwitch(!on && !deviceCount?'missed':'personal','Missed meals',hint,on,
+    !on && !deviceCount && unavailable);
+  const status=unavailable || (paused?'Automatic alerts are paused for the household.':
+    on && state.monitoring!=='auto'?(connect?'Meal watch is paused.':'Meal watch is paused. You can still test this device.'):
+    !on?'Turn on Missed meals to send a test.':'');
   const test=button('testNotification',icon('bell',18)+'<span>Send test notification</span>','secondary wide test-notification',
-    'aria-describedby="test-result" '+(!on || unavailable || isMember()?'disabled':''));
-  modal('Notifications','<div class="setting missed-row"><span><b>Missed meals</b>'+
-    '<small id="missed-hint">'+safe(hint)+'</small></span>'+toggle+'</div>'+
-    '<div>'+test+'<small role="status" id="test-result">'+
-    (!on && !unavailable?'Turn on Missed meals to send a test.':'')+'</small></div>');
+    'aria-describedby="test-result" '+(!on || unavailable?'disabled':''));
+  const action=connect?button('missed:on',registered?'Reconnect this device':'Enable on this device',
+    'secondary wide test-notification',unavailable?'disabled':''):test;
+  const disconnect=registered && (deviceCount>1 || !on)?
+    button('missed:off','Disconnect this device','text-btn'):'';
+  modal('Notifications','<div class="notification-choices">'+household+personal+'</div>'+
+    '<div>'+action+'<small id="notification-hint">'+safe(status)+'</small>'+
+    '<small role="status" id="test-result"></small></div>'+disconnect);
 }
 async function openNotifications() {
   if(!inHousehold() || pending) return;
-  if(isMember()) return notificationPanel(false,'Only the household owner can enable alerts.');
   const id=turn;
   pending=true;
   try {
-    const {enabled}=await api.notifications();
-    if(id===turn) notificationPanel(enabled,pushSupport());
+    const prefs=await api.notifications();
+    if(id===turn) notificationPanel(prefs);
   } finally {pending=false}
 }
 // Keep the existing scope and push subscription. The original /sw.js treated
@@ -703,7 +720,7 @@ async function testRegistration() {
 }
 async function testNotification() {
   const send=sheet.querySelector('[data-action="testNotification"]');
-  if(state?.access!=='owner' || pending || !sheet.open || !send || send.disabled) return;
+  if(!inHousehold() || pending || !sheet.open || !send || send.disabled) return;
   const id=turn, label=send.querySelector('span'),feedback=sheet.querySelector('#test-result');
   const current=()=>id===turn && sheet.open && send.isConnected;
   pending=true;
@@ -729,7 +746,8 @@ async function testNotification() {
       return;
     }
     if(window.Notification.permission!=='granted' || !subscription) {
-      error.textContent='Turn Missed meals off and back on to reconnect this device.';
+      const prefs=await api.notifications();
+      if(current()) notificationPanel(prefs,true);
       return;
     }
     label.textContent='Sending…';
@@ -737,18 +755,24 @@ async function testNotification() {
     if(!current()) return;
     if(outcome==='accepted') feedback.textContent='Test sent. Look for “Telltail test” on this device.';
     else if(outcome==='expired') {
-      // Don't reuse a retired endpoint when the owner enables alerts again.
+      // Don't reuse a retired endpoint when this person reconnects.
       try {await subscription.unsubscribe()} catch { /* already retired by the push service */ }
+      const prefs=await api.notifications();
       if(!current()) return;
-      notificationPanel(false,pushSupport());
-      sheet.querySelector('#error').textContent='This device’s subscription expired. Turn Missed meals back on.';
+      notificationPanel(prefs,true);
+      sheet.querySelector('#error').textContent='This device’s subscription expired. Reconnect it to receive alerts.';
     } else if(outcome==='authorization') error.textContent='The push service rejected Telltail’s sign-in.';
     else if(outcome==='rejected') error.textContent='The push service rejected this test. Try again later.';
     else error.textContent='Couldn’t confirm the test. Check your notifications before trying again.';
   } catch(e) {
     if(!current()) return;
     if(e.status===401) return boot();
-    if(e.status===410) notificationPanel(false,pushSupport());
+    if(e.status===410) {
+      const prefs=await api.notifications().catch(()=>null);
+      if(!current()) return;
+      if(prefs) notificationPanel(prefs);
+      else {error.textContent='Couldn’t refresh your settings. Reopen Notifications and try again.';return}
+    }
     sheet.querySelector('#error').textContent=e.status?e.message:'Couldn’t confirm the test. Check your notifications before trying again.';
   } finally {
     pending=false;
@@ -763,19 +787,25 @@ async function dropSubscription() {
     await sub?.unsubscribe();
   } catch { /* The server already removed this device. */ }
 }
-async function changeNotifications(on) {
-  if(state?.access!=='owner' || pending || (on && pushSupport())) return;
+async function changeNotifications(kind,on) {
+  if(!inHousehold() || pending || !sheet.open || (kind==='householdAlerts' && isMember())) return;
+  const connecting=kind==='missed' && on;
+  if(connecting && pushSupport()) return;
   const id=turn;
   pending=true;
-  const toggle=sheet.querySelector('[role="switch"]');
+  const toggle=sheet.querySelector('[data-action="'+kind+':'+(on?'on':'off')+'"]');
   toggle?.setAttribute('aria-busy','true');
   try {
-    if(on) {
+    let prefs;
+    if(kind==='householdAlerts' || kind==='personal') {
+      prefs=await api.notifications({action:kind==='personal'?'personal':'household',enabled:on});
+    } else if(connecting) {
       // Request permission in the user's tap handler, before any network I/O.
       const allowed=await window.Notification.requestPermission();
       if(id!==turn || !sheet.open) return;
       if(allowed!=='granted') {
-        notificationPanel(false,pushSupport());
+        const current=await api.notifications();
+        if(id===turn && sheet.open) notificationPanel(current);
         return;
       }
       const {publicKey}=await api.notifications({action:'prepare'});
@@ -790,19 +820,20 @@ async function changeNotifications(on) {
       }
       sub??=await manager.subscribe({userVisibleOnly:true,applicationServerKey:key});
       if(id!==turn || !sheet.open) return;
-      await api.notifications({action:'enable',publicKey,subscription:sub.toJSON()});
+      prefs=await api.notifications({action:'enable',publicKey,subscription:sub.toJSON()});
     } else {
-      await api.notifications({action:'disable'});
+      prefs=await api.notifications({action:'disable'});
       await dropSubscription();
     }
     if(id===turn && sheet.open) {
-      notificationPanel(on,pushSupport());
-      sheet.querySelector('[role="switch"]')?.focus();
+      notificationPanel(prefs);
+      const label=kind==='householdAlerts'?'Household alerts':'Missed meals';
+      sheet.querySelector('[role="switch"][aria-label="'+label+'"]')?.focus();
     }
   } catch(e) {
     if(id!==turn) return;
     if(e.status===401) return boot();
-    const text=pushSupport() || (e.status?e.message:'Couldn’t update notifications. Reopen Notifications and try again.');
+    const text=(connecting && pushSupport()) || (e.status?e.message:'Couldn’t update notifications. Reopen Notifications and try again.');
     if(sheet.open) document.querySelector('#error').textContent=text;
     else notify(text);
   } finally {toggle?.removeAttribute('aria-busy');pending=false}
@@ -832,8 +863,8 @@ async function household(command) {
   try {
     const {member}=await api.household(command);
     if(id!==turn || (command && !sheet.open)) return;
-    const details=isMember()?'<p>You can read cat visits and view the household settings. Only the owner can change settings or manage sharing.</p>':
-      '<p>One other person can read full cat visit descriptions and view settings, including camera names, AI usage and limits. Other events stay private. Only you can change settings or manage sharing.</p>';
+    const details=isMember()?'<p>You can read cat visits, view household settings and manage your own notifications.</p>':
+      '<p>One other person can read full cat visit descriptions and view settings, including camera names, AI usage and limits. They can manage their own notifications. Other events stay private.</p>';
     const prompt=member?
       '<p class="shared-address">Shared with <b>'+safe(member.email)+'</b></p>'+
       (isMember()?'<button type="button" class="secondary wide" disabled>Stop sharing</button>':
@@ -848,8 +879,8 @@ async function household(command) {
 function reviewSharing({email,id}) {
   if(state?.access!=='owner') return;
   modal(id?'Stop sharing?':'Share this diary?',
-    '<p><b>'+safe(email)+'</b> '+(id?'will lose access on all devices. The diary and Ring connection will stay in place.':
-      'will be able to read cat visits and view settings, including camera names, AI usage and limits. Other events stay private. You can remove access here anytime.')+'</p>'+
+    '<p><b>'+safe(email)+'</b> '+(id?'will lose access and stop receiving alerts on all devices. The diary and Ring connection will stay in place.':
+      'will be able to read cat visits, receive meal alerts and view settings, including camera names, AI usage and limits. Other events stay private. You can remove access here anytime.')+'</p>'+
     '<form data-form="household"><input type="hidden" name="'+(id?'id':'email')+'" value="'+safe(id||email)+'">'+
     submit(id?'Remove access':'Share diary')+'</form>'+button('household','Cancel','secondary wide'));
 }
@@ -1128,7 +1159,7 @@ async function act(action) {
     case 'analysis':return analysisPanel();
     case 'notifications':return openNotifications();
     case 'testNotification':return testNotification();
-    case 'missed':return changeNotifications(arg==='on');
+    case 'householdAlerts':case 'personal':case 'missed':return changeNotifications(kind,arg==='on');
     case 'mode':return changeAnalysis({mode:arg});
     case 'household':return household();
     case 'stopSharing':
@@ -1141,12 +1172,12 @@ async function act(action) {
     case 'camera':return cameraPicker();
     case 'account':return modal('Account & privacy',state.demo?
       '<p>This sample diary is temporary and separate from Google accounts. Use sample information only. Leaving starts a fresh diary next time.</p>'+button('logout','Leave sample diary','primary wide'):
-      (isMember()?'<p>You can read cat visits and view household settings. Only the owner can change settings or manage sharing.</p>':
+      (isMember()?'<p>You can read cat visits, view household settings and manage your own notifications.</p>':
         '<p>Signed in with Google. Telltail stores your encrypted diary and account settings. Videos are never kept in the diary.</p>')+
       button('logout',icon('log-out',18)+'Sign out','primary wide'));
     case 'logout':
       await api.signOut();
-      if(state?.access==='owner') await dropSubscription();
+      if(inHousehold()) await dropSubscription();
       broadcast?.postMessage('logout');
       return boot();
   }

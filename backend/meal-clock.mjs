@@ -12,12 +12,20 @@ export const maxDelayMs=15*minute;
 export const clockKey='NOTIFY#NEXT';
 export const notificationKey='NOTIFY#STATE';
 
+// The household switch pauses scheduled work without revoking anyone's
+// browser subscription. Use the same recipients to schedule and deliver.
+export function alertDevices(prefs) {
+  if(!prefs || prefs.householdAlerts===false) return [];
+  return prefs.devices.filter(d=>prefs.missedMeals?.[d.recipient]===true);
+}
+
 // Each task refers to an occurrence in household time. Keep the meal's stable
 // ID for deduplication when its name, clock time or grace is edited.
 export function mealClock(diary,watch,prefs,now) {
   const result={nextCheckAt:0,due:[]};
-  if(!prefs?.devices.length || watch?.mode!=='auto' || !Number.isSafeInteger(watch.since)) return result;
-  const earliest=Math.max(watch.since,Math.min(...prefs.devices.map(d=>d.since)));
+  const devices=alertDevices(prefs);
+  if(!devices.length || watch?.mode!=='auto' || !Number.isSafeInteger(watch.since)) return result;
+  const earliest=Math.max(watch.since,Math.min(...devices.map(d=>d.since)));
   const today=localDay(now,diary.timeZone);
   const days=[previousDay(today),today,nextDay(today),nextDay(nextDay(today))];
   const schedule=(w,day,key,at,step,cutoff,record)=>{

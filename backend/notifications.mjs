@@ -2,7 +2,7 @@ import {randomBytes} from 'node:crypto';
 import {hash,requireThat} from './auth.mjs';
 import {camera} from './analysis-jobs.mjs';
 import {monitoredDiary,snapshot} from './diary.mjs';
-import {clockKey,mealClock,notificationKey,pruneChecks,settleMs,skipPastDeadlines} from './meal-clock.mjs';
+import {alertDevices,clockKey,mealClock,notificationKey,pruneChecks,settleMs,skipPastDeadlines} from './meal-clock.mjs';
 import {coverageFailure,probeRing} from './ring-coverage.mjs';
 import {subscription} from './web-push.mjs';
 
@@ -14,9 +14,31 @@ export const deviceLifetime=180*86400;
 // numeric wake-up hint commit together with plan edits and camera changes.
 export function mealNotifications({home,ring,clock,read,write,jobs,push,request,queueTest}) {
   let prefs;
-  async function load() {
-    prefs??=await read(notificationKey)??{devices:[],checks:{}};
-    prefs.devices=prefs.devices.filter(d=>d.until>clock());
+  function recipient(role) {
+    const info=home.loadHome();
+    if(role==='owner') return info.owner;
+    // The invitation ID changes even if the same email is invited again.
+    if(role==='member' && info.member?.subject) return info.member.id;
+  }
+  async function load(create=true) {
+    prefs??=await read(notificationKey);
+    if(!prefs && !create) return;
+    prefs??={devices:[],checks:{}};
+    prefs.householdAlerts??=true;
+    prefs.missedMeals??={};
+    const owner=recipient('owner'),member=recipient('member');
+    const allowed=new Set([owner,member].filter(Boolean));
+    prefs.devices=prefs.devices.filter(d=>{
+      if(!(d.until>clock())) return false;
+      // Before personal preferences, only the owner could enroll a device.
+      if(d.recipient===undefined && owner) {
+        d.recipient=owner;
+        prefs.missedMeals[owner]??=true;
+      }
+      return allowed.has(d.recipient);
+    });
+    for(const id of Object.keys(prefs.missedMeals))
+      if(!allowed.has(id)) delete prefs.missedMeals[id];
     return prefs;
   }
   async function current() {
@@ -26,7 +48,7 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     return {diary,grant,watch:valid?watch:undefined};
   }
   async function save(edited=false) {
-    const info=home.loadHome(),active=prefs.devices.length>0;
+    const info=home.loadHome(),active=alertDevices(prefs).length>0;
     if(active!==Boolean(info.hasNotifications)) home.updateHome({...info,hasNotifications:active});
     let nextCheckAt=0;
     if(active) {
@@ -48,25 +70,65 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     await load();
     await save(edited);
   }
+  async function unshare() {
+    // Purge the old grant even when the entire household is paused.
+    if(await load(false)) await save();
+  }
   async function remove(ids) {
     await load();
     const before=prefs.devices.length;
     prefs.devices=prefs.devices.filter(d=>!ids.includes(d.id));
     if(before!==prefs.devices.length) await save();
   }
-  async function revoke(cookie) {
-    if(cookie) await remove([hash(cookie)]);
+  async function revoke(cookie,role) {
+    if(!cookie || !await load(false)) return;
+    const device=prefs.devices.find(d=>d.id===hash(cookie));
+    if(device && (!role || device.recipient===recipient(role))) await remove([device.id]);
   }
-  async function settings(cookie,command) {
+  async function switchAccount(cookie,role) {
+    if(!cookie) return false;
     await load();
+    const device=prefs.devices.find(d=>d.id===hash(cookie));
+    if(device && device.recipient===recipient(role)) return false;
+    if(device) await remove([device.id]);
+    return true;
+  }
+  async function settings(role,cookie,command) {
+    const person=recipient(role);
+    requireThat(person,403);
+    await load();
+    const owns=d=>d.recipient===person;
     const device=cookie && prefs.devices.find(d=>d.id===hash(cookie));
-    if(command===undefined) return {body:{enabled:Boolean(device)}};
+    const status=id=>{
+      const mine=prefs.devices.filter(owns);
+      const registered=mine.some(d=>d.id===id);
+      const missedMeals=prefs.missedMeals[person]===true;
+      return {enabled:registered && missedMeals,missedMeals,registered,deviceCount:mine.length,
+        ...(role==='owner'?{householdAlerts:prefs.householdAlerts}:{paused:!prefs.householdAlerts})};
+    };
+    if(command===undefined) return {body:status(device?.id)};
     const {action}=command??{};
+    requireThat(!device || owns(device),403);
+    if(action==='household' || action==='personal') {
+      const household=action==='household';
+      requireThat(!household || role==='owner',403);
+      requireThat(Object.keys(command).length===2 && typeof command.enabled==='boolean',422);
+      const wasOn=household?prefs.householdAlerts:prefs.missedMeals[person]===true;
+      if(command.enabled!==wasOn) {
+        if(household) prefs.householdAlerts=command.enabled;
+        else prefs.missedMeals[person]=command.enabled;
+        // Resuming mid-window never announces a meal missed during a pause.
+        if(command.enabled)
+          for(const d of prefs.devices) if(household || owns(d)) d.since=clock();
+        await save();
+      }
+      return {body:status(device?.id)};
+    }
+    requireThat(command && Object.keys(command).length===(action==='enable'?3:1),422);
     if(action==='test') {
-      // The signed-in owner's device cookie is the only address selector.
+      // The signed-in person's device cookie is the only address selector.
       // Reserve before delivery so double taps and lost replies can't fan out.
-      requireThat(Object.keys(command).length===1,422);
-      requireThat(device && prefs.keys,410,'Turn on Missed meals on this device first.');
+      requireThat(device && prefs.keys && prefs.missedMeals[person]===true,410,'Turn on Missed meals on this device first.');
       const now=clock();
       requireThat(!device.lastTest || now-device.lastTest>=10000,429,'Wait 10 seconds between tests.');
       device.lastTest=now;
@@ -75,8 +137,8 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
       return {body:{queued:true}};
     }
     if(action==='disable') {
-      await revoke(cookie);
-      return {body:{enabled:false},cookie:''};
+      await revoke(cookie,role);
+      return {body:status(),cookie:''};
     }
     if(action==='prepare') {
       if(!prefs.keys) {
@@ -87,13 +149,21 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     }
     requireThat(action==='enable' && prefs.keys && prefs.keys.publicKey===command.publicKey,422);
     const sub=subscription(command.subscription);
+    const previous=prefs.devices.find(d=>d.endpoint===sub.endpoint);
+    requireThat(!previous || owns(previous),409,
+      'This device needs to reconnect. Sign out and try again.');
+    // A stale enrollment screen must not undo a pause on another device.
+    requireThat(prefs.missedMeals[person]===true || !prefs.devices.some(owns),409,
+      'Your notification settings changed. Reopen Notifications and try again.');
     const remaining=prefs.devices.filter(d=>d!==device && d.endpoint!==sub.endpoint);
-    requireThat(remaining.length<5,409,'Turn off notifications on another device first.');
+    requireThat(remaining.length<5,409,'Disconnect another device first.');
     const token=randomBytes(32).toString('base64url');
     const since=device?.endpoint===sub.endpoint?device.since:clock();
-    prefs.devices=[...remaining,{...sub,id:hash(token),since,until:clock()+deviceLifetime*1000}];
+    const id=hash(token);
+    prefs.devices=[...remaining,{...sub,id,recipient:person,since,lastTest:previous?.lastTest,until:clock()+deviceLifetime*1000}];
+    prefs.missedMeals[person]=true;
     await save();
-    return {body:{enabled:true},cookie:token};
+    return {body:status(id),cookie:token};
   }
 
   async function due() {
@@ -171,13 +241,13 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
       prefs.checks[key]={sent:true};
       const tag=hash(home.id+'/'+key).slice(0,32);
       const message={tag,day,meal:['Breakfast','Lunch','Supper','Snack'].includes(w.mealName)?w.mealName:'Meal'};
-      for(const device of prefs.devices)
+      for(const device of alertDevices(prefs))
         if(device.since<=w.opens) deliveries.push({device,message,keys:prefs.keys});
     }
     await save();
     return deliveries;
   }
-  return {settings,revoke,remove,prepare,settle,reschedule};
+  return {settings,revoke,switchAccount,unshare,remove,prepare,settle,reschedule};
 }
 
 // Only a private invocation can reach this path. Nothing from the lease,

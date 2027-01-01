@@ -14,8 +14,8 @@ Both accounts can use the icon beside **Ring camera** to open Ring. On phones it
 ## Share the household diary
 
 - Sign in as the configured owner. In **Settings → Household**, enter the other person’s exact primary Gmail address, choose **Review access**, check the address and choose **Share diary**. This enables access immediately. No invitation is sent.
-- The other person signs in through Google on their own phone. Both accounts see the same cat visits and Settings sections. The member can view the meal plan, Ring camera names and selection, Meal watch status, AI usage and limits, and their sharing address. Editing controls are grayed out. Members can still open Ring and sign out. Only the owner can change settings or see **Other events** and individual check results.
-- **Stop sharing → Remove access** invalidates the member’s sessions on their next request. An open screen can show previously loaded data until refresh. Sharing again requires a fresh login.
+- The other person signs in through Google on their own phone. Both accounts see the same cat visits. The member can view the meal plan, Ring camera names and selection, Meal watch status, AI usage and limits, and their sharing address. They can open Ring, manage their own **Missed meals** notifications and sign out. Only the owner controls **Household alerts** and other household settings or sees **Other events** and individual check results.
+- **Stop sharing → Remove access** removes that member’s notification preference and devices and invalidates their sessions on the next request. An open screen can show previously loaded data until refresh. Sharing again requires a fresh login and a new notification opt-in.
 - The server checks the signed, verified email and binds the member to a keyed identifier for that Google account. Membership stays encrypted with the household. The Ring account holder and the Telltail owner may be different people.
 
 ## Verify delivery
