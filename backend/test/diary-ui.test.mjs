@@ -1622,3 +1622,32 @@ test('a stale worker cannot mistakenly display camera alerts as missed meals',as
   assert.equal(changes,0);
   assert.match(app.innerHTML,/aria-label="Camera connection"[^>]*aria-checked="false"/);
 });
+
+test('camera failures are red for both roles and recovery keeps interrupted meals unverified',async()=>{
+  for(const role of ['owner','member']) {
+    const {click,data}=diary(role);
+    data.analysis={mode:'auto',cameraIssue:'cameraOffline'};
+    data.overview={hidden:['camera','pause','meal:breakfast'],actions:{system:'old','meal:breakfast':'old'}};
+    Object.assign(data.meals[0],{gap:true,alert:true,cameraGap:true,checkFailed:true});
+    let html=await click('tab:overview');
+    assert.match(html,/role="alert".*class="notice missed camera-issue".*Camera offline.*Check its power and Wi-Fi/);
+    assert.match(html,/Unverified/);
+    assert.doesNotMatch(html,/notice gap|dismissWarning|Missed Breakfast|Breakfast check failed/);
+    assert.match(await click('meal:breakfast'),/Camera access was interrupted.*won’t be marked missed/);
+    data.analysis={cameraIssue:'cameraUnavailable',reason:'camera'};
+    data.selectedCamera=null;
+    data.overview=undefined;
+    html=await click('tab:overview');
+    assert.match(html,/Camera unavailable/);
+    assert.doesNotMatch(html,/Camera offline|notice gap|dismissWarning/);
+    data.analysis={mode:'auto'};
+    data.selectedCamera='cam';
+    html=await click('tab:overview');
+    assert.doesNotMatch(html,/Camera unavailable|Camera offline|notice gap|dismissWarning|Missed Breakfast/);
+    assert.match(html,/Unverified/);
+    data.meals[0].ate=true;
+    html=await click('tab:overview');
+    assert.match(html,/status ate/);
+    assert.doesNotMatch(html,/Unverified/);
+  }
+});

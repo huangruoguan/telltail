@@ -19,16 +19,17 @@ function setup() {
   return {diary,watch,prefs,plan,opened};
 }
 
-test('clock is idle without consent, automatic monitoring, or a selected camera',()=>{
-  for(const disable of [s=>s.prefs.devices=[],s=>s.watch.mode='off',s=>s.diary.link.selected=null,
-    s=>s.prefs.householdAlerts=false]) {
+test('coverage follows Meal watch and the selected camera independently of delivery permissions',()=>{
+  for(const disable of [s=>s.watch.mode='off',s=>s.diary.link.selected=null]) {
     const s=setup();
     disable(s);
     assert.deepEqual(s.plan(eight),{nextCheckAt:0,due:[]});
   }
-  const s=setup();
-  s.prefs.devices[0].since=eight+1;
-  assert.equal(s.plan(eight+minute).nextCheckAt,eight+300*minute);
+  for(const change of [s=>s.prefs.devices=[],s=>s.prefs.householdAlerts=false,s=>s.prefs.devices[0].since=eight+1]) {
+    const s=setup();
+    change(s);
+    assert.equal(s.plan(eight+minute).nextCheckAt,eight);
+  }
 });
 
 test('idle ticks never take the lease, open secrets, or use a public endpoint',async()=>{

@@ -199,7 +199,12 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         return send(200,{ok:true});
       }
       if (ring && post && path==='/api/v1/ring/refresh') {
-        await ring.refresh();
+        try {await ring.refresh()}
+        catch(error) {
+          await jobs?.refreshed(false);
+          throw error;
+        }
+        await jobs?.refreshed(true);
         return send(200,{ok:true});
       }
       const dismiss=jobs && post && path==='/api/v1/warnings/dismiss';

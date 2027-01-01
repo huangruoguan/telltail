@@ -6,9 +6,9 @@ Telltail is a private, single-household PWA for Tuanz’s dry meals. The AWS app
 
 - In **Settings → Ring camera**, the owner selects **Tuanz Cam** and can use **Refresh shared cameras** after changing access in Ring. Members see only the selected camera.
 - The owner uses the **Meal watch** switch in **Settings** to start, pause or resume monitoring. It starts off for a new household. Only new eligible motion can start a check.
-- **Settings → Notifications → Missed meals** starts off on each device. On iPhone, open Telltail from the Home Screen and turn it on. Allow notifications if prompted. Your opt-in lasts until you revoke it, lose household access, switch accounts or the push service retires the subscription. Signing out removes this device. Automatic login expiry leaves alerts on.
-- **Manage devices** in Notifications lists your own alert registrations. Each person can connect five devices. Remove an old phone or browser here to free a slot. Removing a device stops its alerts and leaves its login unchanged.
-- Only the owner sees **Household alerts**. It starts on and controls automatic missed-meal checks for everyone who opted in. Leave it and **Meal watch** on before the next serving.
+- **Settings → Notifications** has two independent switches per device. **Missed meals** alerts you when no eating was detected by the deadline. **Camera connection** covers both outages and recovery. New devices start with both off. On iPhone, open Telltail from the Home Screen, turn on the alerts you want and allow notifications if prompted. Your opt-in lasts until you revoke it, lose household access, switch accounts or the push service retires the subscription. Signing out removes this device. Automatic login expiry leaves alerts on.
+- **Manage devices** in Notifications lists your devices and their enabled alerts. Both types share one registration per device. Each person can connect five devices. Remove an old phone or browser here to free a slot. Removing a device stops its alerts and leaves its login unchanged.
+- Only the owner sees **Household alerts**. It starts on and controls both kinds of automatic pushes for the household. **Meal watch** still checks camera coverage when pushes are off.
 - **Settings → AI settings** shows the active model, estimated spending, attempt counts, limits, privacy details and **What counts as eating?**. Only the owner can edit limits and see individual check results. [Analysis controls and limits](docs/Analysis-Staging.md)
 - **Diary** shows everyone the same full cat visit descriptions. Only the owner sees **Other events**. In **Settings → Household**, the owner can share the diary with up to seven other people for a total of eight. Each person manages their own notifications. [Ring setup and sharing](docs/Ring-Staging.md)
 - Check meal status in Overview. Warnings appear below the date selector. Open **Settings → Meal plan** to see monitoring windows and missed-meal deadlines. There is no manual logging, correction or video playback. For everyone, the icon beside **Ring camera** attempts to open the Ring app on phones and links to the website on desktop.
@@ -53,11 +53,19 @@ GPT uses dry kibble clicks at the PETKIT to help interpret the images. Sound alo
 
 No verdict appears before a window opens or for unmonitored meals without a positive observation. At the deadline, an unfinished review holds the missed-meal decision. A failed or skipped check during the required interval can prevent a missed-meal alert. Positive evidence still counts. Silence from a camera does not prove it was working.
 
-The owner can use **×** on an amber Overview card to dismiss it for the household. Other devices pick up the change on refresh. Red missed-meal cards stay visible. To review the original **Failed checks** and **Skipped checks**, select the date on Overview, then open **Settings → AI settings**. Dismissing a warning leaves the checks, spending limits, Meal watch and notifications unchanged.
+The owner can use **×** on an amber Overview card to dismiss it for the household. Other devices pick up the change on refresh. Red camera and missed-meal alerts have no dismiss button. To review the original **Failed checks** and **Skipped checks**, select the date on Overview, then open **Settings → AI settings**. Dismissing a warning leaves the checks, spending limits, Meal watch and notifications unchanged.
+
+## Camera connection
+
+While Meal watch is on, Telltail listens for Ring connection events and checks access at mealtimes. **Camera offline** means Ring reported the selected camera offline. **Camera unavailable** means Telltail couldn’t access it. The red alert appears on today’s Overview even with pushes off. A meal affected by the interruption shows **Unverified** unless eating is confirmed.
+
+If the problem persists at the five-minute check, devices with **Camera connection** enabled get one alert. Telltail checks again after 15 minutes or sooner if Ring reports the camera online. A successful check clears the red alert and sends a recovery push to devices that were alerted and are still eligible. Ring events and push delivery can be delayed. The checks use metadata and never request recordings or GPT analysis.
+
+If Ring access was removed, reconnect and select the camera, then resume **Meal watch**. Telltail cannot resume recording analysis for you after a safety pause.
 
 ## Testing notifications on your phone
 
-The test button is visible only to the owner. Open Telltail from the Home Screen. Under **Settings → Notifications**, turn on **Missed meals**. Tap **Send test notification** and look for **Telltail test**. “Test sent” means the push service accepted the request. Seeing the banner or finding it in Notification Center confirms delivery.
+The test button is visible only to the owner. Open Telltail from the Home Screen. Under **Settings → Notifications**, turn on either alert type. Tap **Send test notification** and look for **Telltail test**. “Test sent” means the push service accepted the request. Seeing the banner or finding it in Notification Center confirms delivery.
 
 The test works while Meal watch or Household alerts is paused. It uses no Ring footage or GPT calls and leaves your meal plan and diary alone. Wait 10 seconds between tests on the same device.
 

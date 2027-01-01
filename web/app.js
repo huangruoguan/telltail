@@ -30,6 +30,7 @@ const mealChoices = [...mealArt.keys()];
 const tabs = {overview:['Overview','house'],diary:['Diary','book-open'],settings:['Settings','settings']};
 const showVerdict = m => m.ate || (m.started && m.monitored && !m.gap && !m.pending);
 function verdict(m) {
+  if(m.cameraGap && m.gap && !m.ate) return '<span class="status">Unverified</span>';
   if (!showVerdict(m)) return '<span></span>';
   if (m.ate) return '<span class="status ate">'+icon('circle-check',15)+'Ate</span>';
   if (m.due) return '<span class="status missed">'+icon('circle-alert',15)+'Missed</span>';
@@ -79,6 +80,7 @@ const checkErrors={
   unavailable:'Ring didn’t make the recording available in time.',
   camera:'Couldn’t verify the Ring recording.',
   cameraOffline:'The Ring camera was offline during this meal.',
+  cameraUnavailable:'Telltail couldn’t access Ring during this meal.',
   motionMissing:'Ring recorded motion that wasn’t checked.',
   coverageUnknown:'Couldn’t verify Ring coverage for this meal.',
   privacy:'Couldn’t confirm camera privacy settings.',
@@ -191,6 +193,17 @@ function amberNotice(key,symbol,action,lines) {
     (id?button('dismissWarning:'+safe(id),icon('x',18),'dismiss-warning',
       'aria-label="'+safe(label)+'" title="Dismiss for the household"'):'')+'</div>';
 }
+function cameraNotice(code) {
+  if(!code) return '';
+  const offline=code==='cameraOffline';
+  const title=offline?'Camera offline':'Camera unavailable';
+  const message=offline?'Ring reports the camera is offline. Check its power and Wi-Fi.':
+    isMember()?'Telltail can’t reach the camera. Ask the household owner to check Ring access.':
+    !state.selectedCamera?'Reconnect the camera in Ring, then resume Meal watch.':
+    'Telltail can’t access the camera. Check the connection in Ring.';
+  return '<div role="alert">'+button('camera',icon('cloud-off',22)+'<span><b>'+title+'</b><small>'+message+
+    '</small></span>'+icon('chevron-right',17),'notice missed camera-issue')+'</div>';
+}
 function mealNotices() {
   const today=state.day===state.today;
   const a=today && state.access==='owner' && state.analysis;
@@ -198,7 +211,8 @@ function mealNotices() {
   const warnings=[];
   if(state.skippedMeals?.length && !hidden.has('clock'))
     warnings.push('The clock change skipped '+new Intl.ListFormat('en-US').format(state.skippedMeals.map(m=>m.name))+'.');
-  const attention=a?.reason && !hidden.has('pause');
+  const issue=today && state.analysis?.cameraIssue;
+  const attention=a?.reason && !(issue && a.reason==='camera') && !hidden.has('pause');
   const blocked=a?.blocked && !hidden.has(a.blocked);
   if(attention) warnings.push('Meal watch paused for review');
   if(blocked) warnings.push(limitLabel(a.blocked));
@@ -206,7 +220,7 @@ function mealNotices() {
   warnings.push(...spending);
   // Only the owner can act on a missing camera.
   const missingCamera=today && state.access!=='member' && !state.selectedCamera && !hidden.has('camera');
-  if(missingCamera && !a?.reason) warnings.push('No Ring camera selected');
+  if(missingCamera && !a?.reason && !issue) warnings.push('No Ring camera selected');
   let warning='';
   if(warnings.length) {
     const action=attention || blocked || spending.length?'analysis':missingCamera?'camera':null;
@@ -216,7 +230,7 @@ function mealNotices() {
   // the current plan stay in history without generating a failure card.
   for(const meal of state.meals) {
     const key='meal:'+meal.id;
-    if(meal.ate || hidden.has(key)) continue;
+    if(meal.ate || meal.cameraGap || hidden.has(key)) continue;
     const {failures,failed}=mealChecks(meal);
     if(!failed) continue;
     const lines=[checkTitle(meal.name,failures.length)];
@@ -225,7 +239,7 @@ function mealNotices() {
     warning+=amberNotice(key,'cloud-off',key,lines);
   }
   const alerts=state.meals.filter(m=>m.alert && !m.ate && !m.gap && !m.pending);
-  return warning+alerts.map(m=>button('meal:'+m.id,icon('bell',21)+'<span><b>Missed '+safe(m.name)+
+  return cameraNotice(issue)+warning+alerts.map(m=>button('meal:'+m.id,icon('bell',21)+'<span><b>Missed '+safe(m.name)+
     '</b><small>No eating detected by '+clock(m.deadline)+'.'+
     (Date.parse(m.monitoringEnds)<Date.parse(m.deadline)?' Monitoring ended at '+clock(m.monitoringEnds)+'.':
      !m.monitoringEnded?' Monitoring continues until '+clock(m.monitoringEnds)+'.':'')+
@@ -417,6 +431,8 @@ function ringStatus() {
   if(!ring.linked) return 'Open Telltail in the Ring Appstore to connect your account.';
   if(!state.cameras.length) return 'No compatible camera is shared.';
   if(!state.selectedCamera) return 'Select your Ring camera.';
+  if(state.analysis?.cameraIssue==='cameraOffline') return 'Ring reports the camera is offline.';
+  if(state.analysis?.cameraIssue) return 'Telltail couldn’t reach the camera.';
   if(!ring.lastMotion) return 'Waiting for motion during a meal window.';
   return 'Last motion during a meal window · '+(dateOf(ring.lastMotion)===state.today?'Today':'Yesterday')+
     ' at '+clock(ring.lastMotion)+'.';
@@ -713,7 +729,7 @@ function notificationPanel(prefs,needsSetup=false) {
     'Alert me on this device if no eating is detected by the deadline.',meals,!meals && unavailable)+
     notificationSwitch('cameraConnection','Camera connection',
       'Alert me if the camera is offline or unreachable for 5 minutes, and when access returns.',camera,!camera && unavailable);
-  const restore=cameraConnection?'Camera connection':'Missed meals';
+  const restore=cameraConnection && missedMeals?'either alert':cameraConnection?'Camera connection':'Missed meals';
   const status=unavailable || (needsSetup?'Turn on '+restore+' again to reconnect this device.':
     paused?'Automatic alerts are paused for the household.':
     on && state.monitoring!=='auto'?(isMember()?'Meal watch is paused.':'Meal watch is paused. You can still test this device.'):
@@ -1112,6 +1128,7 @@ function mealDetail(id) {
   const {checks,failures,failed}=mealChecks(m);
   const reason=m.ate && related.some(v=>v.activity===m.food)?'':
     m.ate?(m.basis==='headDown'?'She met the head-down eating threshold at the PETKIT tray.':'She ate at the PETKIT tray.'):
+    m.cameraGap && m.gap?'Camera access was interrupted. This meal won’t be marked missed.':
     m.gap?(!failed?'Monitoring was incomplete. ':
       failures.length>1?'Some checks failed. ':'A recording check failed. ')+'This meal won’t be marked missed.':
     !m.started?'This meal window hasn’t started yet.':

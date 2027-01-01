@@ -7,7 +7,7 @@ import {createRequire} from 'node:module';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const webFiles=[
   'aws/index.mjs','aws/staging.mjs','aws/push-vendor.cjs',
-  ...['analysis','analysis-jobs','auth','budget','diary','feeding','household','meal-clock','monitoring','notifications',
+  ...['analysis','analysis-jobs','auth','budget','camera-connection','diary','feeding','household','meal-clock','monitoring','notifications',
     'recording','ring','ring-coverage','ring-download','ring-staging','sample','server','time','warnings','watchers','web-push']
     .map(name=>'backend/'+name+'.mjs'),
   ...['index.html','app.js','client.js','styles.css','manifest.webmanifest','sw.js','assets/icons.svg',

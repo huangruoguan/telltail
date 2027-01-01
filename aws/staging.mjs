@@ -164,11 +164,10 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
       // A storage error during admission must roll back the receipt too.
       // An explicit enqueue 503 preserves its pending job for Ring's retry.
       if(path==='/ring/webhook' && result.statusCode===500) return error(503);
-      // Recording admissions, reservations and successful analysis results
-      // don't change the wake-up time. A safety pause from any path does.
+      // Camera signals, edits and safety pauses can all change the next check.
       const schedulingEdit=result?.statusCode===200 && method==='POST' && (changesCamera ||
         ['/api/v1/diary','/api/v1/analysis','/api/v1/ring/confirm','/api/v1/ring/refresh'].includes(path));
-      if(!task && notifications && (schedulingEdit || changes.get('ANALYSIS#STATE')?.mode==='off'))
+      if(!task && notifications && (schedulingEdit || jobs.clockChanged || changes.get('ANALYSIS#STATE')?.mode==='off'))
         await notifications.reschedule(diaryWrite && schedulingEdit);
       const next=snapshot(db,continuation,clock());
       const sealed=Buffer.concat([format,crypto.seal(next,'telltail:home:v1:'+host)]);

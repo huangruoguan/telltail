@@ -115,7 +115,7 @@ test('only a not-yet-ready recording can wait, without a download or second requ
   ]) {
     const f=fixture();
     patch(f);
-    assert.deepEqual(await f.run(),{wait:true});
+    assert.deepEqual(await f.run(),f.status===503?{wait:true,unavailable:true}:{wait:true});
     assert.deepEqual(f.calls,['GET']);
   }
   const f=fixture();

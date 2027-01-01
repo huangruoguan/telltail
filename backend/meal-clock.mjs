@@ -12,26 +12,30 @@ export const maxDelayMs=15*minute;
 export const clockKey='NOTIFY#NEXT';
 export const notificationKey='NOTIFY#STATE';
 
-// The household switch pauses scheduled work without revoking anyone's
-// browser subscription. Use the same recipients to schedule and deliver.
+// Delivery preferences are separate from the camera checks Meal watch needs.
 export function alertDevices(prefs,topic) {
   if(!prefs || prefs.householdAlerts===false) return [];
-  return topic?prefs.devices.filter(d=>d[topic]):prefs.devices;
+  return prefs.devices.filter(d=>d[topic]);
 }
 
 // Each task refers to an occurrence in household time. Keep the meal's stable
 // ID for deduplication when its name, clock time or grace is edited.
 export function mealClock(diary,watch,prefs,now) {
   const result={nextCheckAt:0,due:[]};
-  const devices=alertDevices(prefs);
-  if(!devices.length || watch?.mode!=='auto' || !Number.isSafeInteger(watch.since)) return result;
-  const earliest=Math.max(watch.since,Math.min(...devices.map(d=>d.since)));
+  const issue=watch?.cameraIssue;
+  if(issue?.checkAt) {
+    result.nextCheckAt=issue.checkAt;
+    if(issue.checkAt<=now) result.due.push({step:'camera',
+      token:hash(JSON.stringify([watch.camera,issue.id,issue.checkAt,watch.cameraSignal]))});
+  }
+  if(watch?.mode!=='auto' || !Number.isSafeInteger(watch.since)) return result;
+  const earliest=watch.since;
   const today=localDay(now,diary.timeZone);
   const days=[previousDay(today),today,nextDay(today),nextDay(nextDay(today))];
   const schedule=(w,day,key,at,step,cutoff,record)=>{
     if(!result.nextCheckAt || at<result.nextCheckAt) result.nextCheckAt=at;
     if(at<=now) {
-      const token=hash(JSON.stringify([key,w.source,watch.camera,w.opens,w.deadline,cutoff,at,step]));
+      const token=hash(JSON.stringify([key,w.source,watch.camera,w.opens,w.deadline,cutoff,at,step,watch.cameraSignal]));
       result.due.push({w,day,key,at,step,cutoff,record,token});
     }
   };
@@ -44,15 +48,19 @@ export function mealClock(diary,watch,prefs,now) {
       if(old?.sent) continue;
       const cutoff=Math.min(w.deadline,w.monitoringEnds);
       const verify=cutoff+settleMs;
-      if(now>Math.max(w.deadline,verify)+maxDelayMs) continue;
       const record=old?.opens===w.opens && old.camera===watch.camera ? old :
         {opens:w.opens,camera:watch.camera};
       if(record.done===w.deadline && record.end===cutoff) continue;
-      if(record.online===undefined) schedule(w,day,key,w.opens,'open',cutoff,record);
+      if(now>Math.max(w.deadline,verify)+maxDelayMs) {
+        // A missed timer may invalidate coverage but cannot authorize a
+        // retroactive push. Don't reconstruct old, unscheduled occurrences.
+        if(record.verified!==cutoff && (record.online!==undefined || prefs.nextCheckAt===w.opens))
+          schedule(w,day,key,w.opens,'expired',cutoff,record);
+      } else if(record.online===undefined) schedule(w,day,key,w.opens,'open',cutoff,record);
       else if(record.verified===cutoff) schedule(w,day,key,w.deadline,'deliver',cutoff,record);
       else schedule(w,day,key,record.retryFor===cutoff?record.retryAt:verify,'verify',cutoff,record);
     }
-    if(day>=today && result.nextCheckAt) break;
+    if(day>=today && result.nextCheckAt && localDay(result.nextCheckAt,diary.timeZone)<=day) break;
   }
   return result;
 }
@@ -62,8 +70,10 @@ export function pruneChecks(prefs,diary,now) {
   const ids=new Set(diary.schedule.meals?.map(m=>m.id)??['breakfast','lunch']);
   for(const key of Object.keys(prefs.checks)) {
     const [day,id]=key.split('/');
-    const record=prefs.checks[key];
-    const stale=record.done && now>Math.max(record.done,record.end+settleMs)+maxDelayMs;
+    // Keep a just-expired opening until its stale wake-up hint advances.
+    // Otherwise check records for minute-by-minute plans could fill the item.
+    const row=prefs.checks[key];
+    const stale=row.done && row.opens!==prefs.nextCheckAt && now>Math.max(row.done,row.end+settleMs)+maxDelayMs;
     if(day<yesterday || stale || !ids.has(id)) delete prefs.checks[key];
   }
 }

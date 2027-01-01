@@ -921,7 +921,7 @@ test('repair requires an exact live subscription and the same member, and renews
   await h.post('notifications',phone,{action:'disable'});
   assert.equal((await sync(phone)).body.registered,false);
   assert.equal((await sync(h.cookie)).body.deviceCount,0);
-  assert.equal(h.hint(),0);
+  assert.equal(h.hint(),eight+300*minute);
 });
 
 test('each person can see and remove only their own devices, even at the five-device limit',async t=>{
@@ -974,8 +974,8 @@ test('missed meals start off per device and enrolling a phone does not enroll an
   await h.start();
   const off={enabled:false,missedMeals:false,cameraConnection:false,registered:false,deviceCount:0};
   assert.deepEqual(await h.status(h.cookie),{...off,householdAlerts:true});
-  assert.equal(h.hint(),0);
-  assert.equal(h.rows.has('NOTIFY#STATE'),false);
+  assert.equal(h.hint(),eight);
+  assert.equal(h.rows.has('NOTIFY#STATE'),true);
   assert.equal((await h.post('notifications','',{action:'prepare'})).status,401);
   assert.equal((await h.post('notifications',h.cookie,{action:'prepare'},'https://untrusted.invalid')).status,403);
   const {cookie:member}=await h.invite();
@@ -989,12 +989,12 @@ test('missed meals start off per device and enrolling a phone does not enroll an
   for(const blob of [h.e.blob,h.rows.get('NOTIFY#STATE'),JSON.stringify(await h.view())])
     assert.doesNotMatch(blob.toString(),/never-expose|push.apple.com|private-test/);
   assert.equal((await h.post('notifications',device,{action:'disable'})).status,200);
-  assert.equal(h.hint(),0);
+  assert.equal(h.hint(),eight);
   assert.deepEqual(await h.status(device),{...off,householdAlerts:true});
   const secondDevice=await h.subscribe();
   const logout=await h.send('/auth/logout',{cookie:secondDevice,headers:{origin,'x-telltail':'1'},raw:'{}'});
   assert.equal(logout.status,200);
-  assert.equal(h.hint(),0);
+  assert.equal(h.hint(),eight);
 });
 
 test('legacy subscriptions remain with the owner even when a member visits Notifications first',async t=>{
@@ -1119,19 +1119,20 @@ test('reconnecting the same push endpoint preserves its test cooldown',async t=>
   assert.equal(h.sent.length,1);
 });
 
-test('the owner can stop the backend clock during verification and resume at the next full meal',async t=>{
+test('pausing household delivery during verification leaves coverage active and resuming waits for the next meal',async t=>{
   const h=await clockPilot(t);
   await h.start();
   const owner=await h.subscribe(),guest=await h.invite(),member=await h.subscribe(guest.cookie,h.endpoint('member'));
   await h.tickAt(0);
-  const ledger=h.rows.get('ANALYSIS#STATE');
   h.e.duringStatus=async()=>{
     delete h.e.duringStatus;
     assert.equal((await h.opt(owner,'household',false)).status,200);
   };
   await h.tickAt(62);
   assert.equal(h.sent.length,0);
-  assert.equal(h.hint(),0);
+  assert.equal(h.hint(),eight+300*minute);
+  const ledger=h.rows.get('ANALYSIS#STATE');
+  assert.equal((await h.view()).meals[0].alert,true);
   assert.equal((await h.status(owner)).householdAlerts,false);
   assert.deepEqual(await h.status(member),{enabled:true,missedMeals:true,cameraConnection:false,registered:true,deviceCount:1,paused:true});
   const calls=h.calls.length;
@@ -1144,7 +1145,7 @@ test('the owner can stop the backend clock during verification and resume at the
   await h.post('notifications',member,{action:'disable'});
   const reconnected=await h.subscribe(guest.cookie,h.endpoint('member'));
   assert.equal((await h.status(reconnected)).paused,true);
-  assert.equal(h.hint(),0);
+  assert.equal(h.hint(),eight+300*minute);
   await h.opt(owner,'household',true);
   assert.equal(h.hint(),eight+300*minute);
   await h.tickAt(300);
@@ -1337,7 +1338,8 @@ test('a disconnect, opt-out, retime, or pause during Ring verification cancels t
     };
     await h.tickAt(62);
     assert.equal(h.sent.length,0,action);
-    assert.equal(h.hint(),action==='edit'?eight+120*minute:0,action);
+    const next={disconnect:eight+67*minute,disable:eight+300*minute,edit:eight+120*minute,pause:0};
+    assert.equal(h.hint(),next[action],action);
   }
 });
 
@@ -1360,7 +1362,7 @@ test('unmatched Ring history, offline status and signed outages create a coverag
     assert.equal(view.meals[0].alert,false,reason);
     assert.equal(view.meals[0].gap,true,reason);
     assert.equal(view.analysis.failedChecks[0].code,reason==='unreceived'?'motionMissing':
-      reason==='unknown'?'coverageUnknown':'cameraOffline');
+      reason==='unknown'?'cameraUnavailable':'cameraOffline');
     assert.equal(h.queue.length,0);
   }
 });
@@ -1397,7 +1399,7 @@ test('a claimed push is never replayed after a lost reply and a gone endpoint is
     assert.equal(h.sent.length,1);
     const gone=status===410 || status===404;
     assert.equal((await h.status(device)).enabled,!gone);
-    if(gone) assert.equal(h.hint(),0);
+    if(gone) assert.equal(h.hint(),eight+300*minute);
     assert.deepEqual(h.e.reports,gone?[]:[status===0?'push-unconfirmed':status===403?'push-authorization':'push-rejected']);
   }
 });
@@ -2876,4 +2878,393 @@ test('adding camera alerts preserves a missed-meal opt-in date and adding meals 
   await h.enroll('missedMeals',laptop,h.endpoint('laptop'));
   await h.tickAt(62);
   assert.deepEqual(h.sent.map(s=>s.device.endpoint),[h.subscription.endpoint]);
+});
+
+test('a signed camera outage persists immediately without subscribers, including delayed or absent clock ticks',async t=>{
+  for(const delivery of ['none','paused','late']) {
+    const h=await clockPilot(t);
+    await h.start();
+    const member=await h.invite();
+    if(delivery!=='none') {
+      const phone=await h.enroll('cameraConnection',await h.subscribe());
+      if(delivery==='paused') await h.opt(phone,'household',false);
+    }
+    h.e.now=eight+5*minute;
+    for(let i=0;i<2;i++) await h.event({type:'device_offline'});
+    h.e.now+=minute;
+    const owner=await h.view();
+    assert.equal(owner.analysis.cameraIssue,'cameraOffline');
+    assert.equal(owner.meals[0].gap,true);
+    assert.equal(owner.meals[0].cameraGap,true);
+    assert.equal(owner.analysis.failedChecks.length,1);
+    assert.equal(owner.overview?.actions?.['meal:breakfast'],undefined);
+    const shared=await h.diary(member.cookie);
+    assert.equal(shared.analysis.cameraIssue,'cameraOffline');
+    assert.equal(shared.analysis.failedChecks,undefined);
+    assert.equal(shared.meals[0].cameraGap,true);
+    assert.equal((await h.post(dismissPath,h.cookie,{id:'a'.repeat(43)})).status,409);
+    if(delivery==='late') await h.tickAt(80);
+    else h.e.now=eight+80*minute;
+    const after=await h.view();
+    assert.equal(after.meals[0].alert,false,delivery);
+    assert.equal(after.meals[0].gap,true,delivery);
+    assert.equal(h.sent.length+h.count.get+h.count.paid+h.queue.length,0);
+  }
+});
+
+test('five-minute confirmation, repeated outage, verified recovery and a second incident deliver one pair each',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  const owner=await h.enroll('cameraConnection',await h.subscribe());
+  const member=await h.invite();
+  await h.subscribe(member.cookie,h.endpoint('meals'));
+  await h.enroll('cameraConnection',member.cookie,h.endpoint('camera'));
+  await h.tickAt(0);
+  h.e.now=eight+4*minute;
+  for(const event of [{source:'yard'},{owner:'different'},{at:eight-2*minute},{at:eight+9*minute}])
+    await h.event({type:'device_offline',...event});
+  assert.equal((await h.view()).analysis.cameraIssue,undefined);
+  assert.equal(h.hint(),eight+62*minute);
+  h.e.online=false;
+  await h.event({type:'device_offline'});
+  assert.equal(h.hint(),eight+9*minute);
+  await h.tickAt(8);
+  assert.equal(h.sent.length,0);
+  await h.tickAt(9);
+  const types=()=>h.sent.map(s=>s.message.type);
+  assert.deepEqual(types(),['cameraOffline','cameraOffline']);
+  assert.deepEqual(h.sent.map(s=>s.device.endpoint),[h.subscription.endpoint,h.endpoint('camera').endpoint]);
+  for(const {message} of h.sent) {
+    assert.deepEqual(Object.keys(message).sort(),['tag','type']);
+    assert.match(message.tag,/^[\w-]{32}$/);
+  }
+  await h.event({type:'device_offline'});
+  await h.tickAt(24);
+  assert.equal(h.sent.length,2);
+  // An online event is a hint. A negative status check keeps the banner up.
+  await h.event({type:'device_online'});
+  await h.tickAt(25);
+  assert.equal((await h.view()).analysis.cameraIssue,'cameraOffline');
+  assert.equal(h.sent.length,2);
+  h.e.online=true;
+  await h.event({type:'device_online'});
+  await h.tickAt(26);
+  assert.equal((await h.view()).analysis.cameraIssue,undefined);
+  assert.deepEqual(types(),['cameraOffline','cameraOffline','cameraRestored','cameraRestored']);
+  assert.notEqual(h.sent[0].message.tag,h.sent[2].message.tag);
+  await h.event({type:'device_offline',at:eight+4*minute});
+  assert.equal((await h.view()).analysis.cameraIssue,undefined);
+  assert.equal((await h.post('notifications',owner,{action:'disable',topic:'cameraConnection'})).body.missedMeals,true);
+  h.e.now=eight+27*minute;
+  h.e.online=false;
+  await h.event({type:'device_offline'});
+  await h.tickAt(32);
+  h.e.online=true;
+  await h.tickAt(47);
+  await h.tickAt(62);
+  assert.deepEqual(types().slice(4),['cameraOffline','cameraRestored']);
+  assert.ok(h.sent.slice(4).every(s=>s.device.endpoint===h.endpoint('camera').endpoint));
+  assert.notEqual(h.sent[4].message.tag,h.sent[0].message.tag);
+  assert.equal((await h.view()).meals[0].alert,false);
+  assert.equal(h.count.get+h.count.paid+h.queue.length,0);
+});
+
+test('a brief interruption between meals needs no push or recording and a healthy meal can still alert',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.enroll('cameraConnection',await h.subscribe());
+  await h.tickAt(0);
+  await h.tickAt(62);
+  h.e.now=eight+90*minute;
+  await h.event({type:'device_offline'});
+  assert.equal((await h.view()).analysis.cameraIssue,'cameraOffline');
+  h.e.now+=minute;
+  await h.event({type:'device_online'});
+  await h.tickAt(92);
+  await h.tickAt(95);
+  const v=await h.view();
+  assert.equal(v.analysis.cameraIssue,undefined);
+  assert.equal(v.meals[0].alert,true);
+  assert.equal(v.analysis.failedChecks.length,0);
+  assert.deepEqual(h.sent.map(s=>s.message.meal),['Breakfast']);
+  assert.equal(h.count.get+h.count.paid+h.queue.length,0);
+});
+
+test('persistent status or history failures report unavailable and require a successful retry of the failed check',async t=>{
+  for(const fault of ['status','history']) {
+    const h=await clockPilot(t);
+    await h.start();
+    await h.enroll('cameraConnection',await h.subscribe());
+    const original=h.e.recording;
+    h.e.recording=async (url,options)=>{
+      if(url.includes('/'+fault)) throw Error('Private provider error');
+      return original(url,options);
+    };
+    await h.tickAt(0);
+    const start=fault==='history'?62:0;
+    if(start) await h.tickAt(start);
+    await h.tickAt(start+1);
+    assert.equal(h.sent.length,0);
+    assert.equal((await h.view()).analysis.cameraIssue,'cameraUnavailable');
+    await h.tickAt(start+5);
+    assert.deepEqual(h.sent.map(s=>s.message.type),['cameraUnavailable']);
+    assert.doesNotMatch(JSON.stringify(await h.view()),/Private provider error/);
+    h.e.recording=original;
+    await h.tickAt(start+20);
+    if(!start) await h.tickAt(62);
+    assert.deepEqual(h.sent.map(s=>s.message.type),['cameraUnavailable','cameraRestored']);
+    const v=await h.view();
+    assert.equal(v.analysis.cameraIssue,undefined);
+    assert.equal(v.meals[0].gap,true);
+    assert.equal(v.meals[0].alert,false);
+  }
+});
+
+test('a missing or late coverage check and a full diary never permit a false missed meal',async t=>{
+  for(const reason of ['late','noOpen','count','bytes']) {
+    const secret=randomBytes(32).toString('base64'),box=vault(secret);
+    const h=await clockPilot(t,{secret});
+    await h.start();
+    await h.subscribe();
+    const home=homeState(box,h.e.blob).household[0].id,key='DIARY#2026-12-30';
+    const ctx='telltail:analysis:v1:test.example.org:'+home+':'+key;
+    if(reason==='count' || reason==='bytes') {
+      const gaps=Array.from({length:reason==='count'?100:1},(_,i)=>({
+        id:String(i),start:new Date(eight-300000+i*1000).toISOString(),
+        end:new Date(eight-1000).toISOString(),code:'expired'}));
+      const page={visits:[],gaps,...(reason==='bytes'?{otherEvents:[{summary:'x'.repeat(331000)}]}:{})};
+      h.rows.set(key,box.seal(page,ctx));
+      h.e.online=false;
+      await h.tickAt(0);
+      await h.tickAt(62);
+      assert.deepEqual(box.open(h.rows.get(key),ctx).gaps,gaps);
+    } else {
+      if(reason!=='noOpen') await h.tickAt(0);
+      await h.tickAt(82);
+      await h.tickAt(83);
+    }
+    const meal=(await h.view()).meals[0];
+    assert.equal(meal.alert,false,reason);
+    assert.equal(meal.gap,true,reason);
+    assert.equal(h.sent.length,0,reason);
+    assert.equal(h.hint()>h.e.now,true);
+  }
+});
+
+test('access denied during recording preparation turns red and only a verified metadata recovery clears it',async t=>{
+  for(const resource of ['history','configurations']) {
+    const h=await clockPilot(t);
+    await h.start();
+    await h.enroll('cameraConnection');
+    await h.tickAt(0);
+    h.e.noHistory=false;
+    const original=h.e.recording;
+    h.e.recording=(url,opts)=>url.includes('/'+resource)?new Response(null,{status:403}):original(url,opts);
+    const id=await h.motion(eight+2*minute);
+    await h.run(id);
+    const open=await h.view();
+    assert.equal(open.analysis.mode,'off');
+    assert.equal(open.analysis.cameraIssue,'cameraUnavailable');
+    assert.equal(open.meals[0].cameraGap,true);
+    assert.equal(open.overview?.actions?.system,undefined);
+    assert.equal(open.overview?.actions?.['meal:breakfast'],undefined);
+    assert.equal(h.sent.length,0);
+    await h.tickAt(9);
+    assert.deepEqual(h.sent.map(s=>s.message.type),['cameraUnavailable']);
+    await h.tickAt(24);
+    assert.equal((await h.view()).analysis.cameraIssue,'cameraUnavailable');
+    h.e.recording=original;
+    await h.tickAt(39);
+    const after=await h.view();
+    assert.equal(after.analysis.cameraIssue,undefined);
+    assert.equal(after.analysis.mode,'off');
+    assert.deepEqual(h.sent.map(s=>s.message.type),['cameraUnavailable','cameraRestored']);
+    assert.equal(h.count.get+h.count.uploads+h.count.paid,0);
+    assert.equal(h.hint(),0);
+  }
+});
+
+test('removing the selected device or revoking Ring access confirms locally and never polls a revoked grant',async t=>{
+  for(const revoke of ['device_removed','app_integration_removed']) {
+    const h=await clockPilot(t);
+    await h.start();
+    await h.enroll('cameraConnection');
+    await h.tickAt(0);
+    const calls=h.calls.length;
+    await h.event({type:revoke,source:revoke==='device_removed'?'food':account});
+    await h.tickAt(4);
+    assert.equal(h.sent.length,0);
+    await h.tickAt(5);
+    await h.tickAt(20);
+    const v=await h.view();
+    assert.equal(v.selectedCamera,null);
+    assert.equal(v.analysis.cameraIssue,'cameraUnavailable');
+    assert.equal(v.analysis.mode,'off');
+    assert.equal(v.overview?.actions?.system,undefined);
+    assert.equal(h.hint(),0);
+    assert.equal(h.calls.length,calls);
+    assert.deepEqual(h.sent.map(s=>s.message.type),['cameraUnavailable']);
+    if(revoke==='device_removed') {
+      assert.equal((await h.post('ring/refresh',h.cookie)).status,200);
+      await h.choose(h.cookie);
+      assert.equal(h.hint(),0);
+      await h.start();
+      await h.tickAt(21);
+      assert.equal((await h.view()).analysis.cameraIssue,undefined);
+      assert.deepEqual(h.sent.map(s=>s.message.type),['cameraUnavailable','cameraRestored']);
+    }
+  }
+});
+
+test('a lost claim or a racing clock cannot send two outage or recovery messages',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.enroll('cameraConnection');
+  h.e.online=false;
+  await h.tickAt(0);
+  h.e.now=eight+5*minute;
+  h.e.duringStatus=async()=>{h.e.failed=true};
+  assert.equal((await h.tick()).statusCode,503);
+  assert.equal(h.sent.length,0);
+  h.e.failed=false;
+  for(const [at,online] of [[6,false],[21,true]]) {
+    h.e.online=online;
+    h.e.duringStatus=async()=>{
+      delete h.e.duringStatus;
+      await h.tickAt(at);
+    };
+    await h.tickAt(at);
+  }
+  assert.deepEqual(h.sent.map(s=>s.message.type),['cameraOffline','cameraRestored']);
+});
+
+test('household pause, device opt-out and removed members stop both pushes but preserve coverage',async t=>{
+  for(const action of ['household','device','member','watch']) {
+    const h=await clockPilot(t);
+    await h.start();
+    const guest=await h.invite();
+    const device=await h.enroll('cameraConnection',guest.cookie);
+    h.e.online=false;
+    await h.tickAt(0);
+    h.e.duringStatus=async()=>{
+      delete h.e.duringStatus;
+      if(action==='household') await h.opt(h.cookie,'household',false);
+      if(action==='device') await h.post('notifications',device,{action:'disable',topic:'cameraConnection'});
+      if(action==='member') await h.post('household',h.cookie,{action:'remove',id:guest.id});
+      if(action==='watch') await h.mode('off');
+    };
+    await h.tickAt(5);
+    assert.equal(h.sent.length,0,action);
+    const during=await h.view();
+    assert.equal(during.analysis.cameraIssue,'cameraOffline',action);
+    assert.equal(during.meals[0].gap,true,action);
+    if(action==='watch') assert.equal(h.hint(),0);
+    else {
+      if(action==='household') await h.opt(h.cookie,'household',true);
+      h.e.online=true;
+      await h.tickAt(20);
+      assert.equal(h.sent.length,0,action);
+      assert.equal((await h.view()).analysis.cameraIssue,undefined);
+    }
+  }
+});
+
+test('positive eating evidence survives a camera outage without allowing a missed-meal push',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.enroll('cameraConnection',await h.subscribe());
+  await h.tickAt(0);
+  h.e.noHistory=false;
+  await h.run(await h.motion(eight+minute));
+  h.e.online=false;
+  await h.event({type:'device_offline'});
+  await h.tickAt(8);
+  await h.tickAt(62);
+  const v=await h.view();
+  assert.equal(v.meals[0].ate,true);
+  assert.equal(v.meals[0].gap,true);
+  assert.equal(v.meals[0].alert,false);
+  assert.equal(v.analysis.cameraIssue,'cameraOffline');
+  assert.deepEqual(h.sent.map(s=>s.message.type),['cameraOffline']);
+  assert.equal(h.count.paid,1);
+});
+
+test('an offline status at verification survives a pending non-meal review and recovery',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.enroll('cameraConnection',await h.subscribe());
+  await h.tickAt(0);
+  h.e.noHistory=false;
+  h.e.visits=[];
+  const id=await h.motion(eight+59*minute);
+  h.e.processing=async()=>{
+    h.e.online=false;
+    await h.tickAt(62);
+    assert.equal((await h.view()).meals[0].gap,true);
+  };
+  await h.run(id);
+  h.e.online=true;
+  await h.tickAt(67);
+  const view=await h.view();
+  assert.equal(view.analysis.cameraIssue,undefined);
+  assert.equal(view.meals[0].gap,true);
+  assert.equal(view.meals[0].alert,false);
+  assert.equal(h.sent.length,0);
+});
+
+test('an exhausted Ring service outage prompts a status check while normal recording waits do not',async t=>{
+  for(const status of [425,503]) {
+    const h=await clockPilot(t);
+    await h.start();
+    await h.enroll('cameraConnection');
+    await h.tickAt(0);
+    h.e.noHistory=false;
+    h.e.ringStatus=status;
+    await h.run(await h.motion(eight+minute));
+    const v=await h.view();
+    assert.equal(v.analysis.cameraIssue,status===503?'cameraUnavailable':undefined);
+    h.e.online=false;
+    await h.tickAt(11);
+    assert.deepEqual(h.sent.map(s=>s.message.type),status===503?['cameraOffline']:[]);
+    assert.equal(h.count.paid+h.count.get,0);
+  }
+});
+
+test('new devices do not inherit a recovery and disabling camera alerts keeps missed meals active',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  const phone=await h.enroll('cameraConnection',await h.subscribe());
+  h.e.online=false;
+  await h.tickAt(0);
+  await h.tickAt(5);
+  assert.deepEqual(h.sent.map(s=>s.message.type),['cameraOffline']);
+  await h.enroll('cameraConnection',h.cookie,h.endpoint('later'));
+  await h.post('notifications',phone,{action:'disable',topic:'cameraConnection'});
+  h.e.online=true;
+  await h.tickAt(20);
+  await h.tickAt(62);
+  await h.tickAt(300);
+  await h.tickAt(362);
+  assert.deepEqual(h.sent.map(s=>s.message.type??s.message.meal),['cameraOffline','Lunch']);
+  assert.ok(h.sent.every(s=>s.device.endpoint===h.subscription.endpoint));
+});
+
+test('connection events and probes respect a manual pause and ignore a voluntary camera change',async t=>{
+  const h=await clockPilot(t);
+  await h.start();
+  await h.enroll('cameraConnection');
+  await h.tickAt(0);
+  const before=h.calls.length;
+  await h.mode('off');
+  await h.event({type:'device_offline'});
+  await h.tickAt(6);
+  assert.equal(h.hint(),0);
+  assert.equal((await h.view()).analysis.cameraIssue,undefined);
+  await h.start();
+  await h.choose(h.cookie,'yard');
+  await h.event({type:'device_offline'});
+  await h.tickAt(14);
+  assert.equal(h.sent.length,0);
+  assert.equal(h.calls.length,before);
+  assert.equal((await h.view()).analysis.cameraIssue,undefined);
 });

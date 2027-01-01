@@ -5,10 +5,8 @@ import {monitoredDiary,snapshot} from './diary.mjs';
 import {alertDevices,clockKey,mealClock,notificationKey,pruneChecks,settleMs,skipPastDeadlines} from './meal-clock.mjs';
 import {coverageFailure,probeRing} from './ring-coverage.mjs';
 import {subscription} from './web-push.mjs';
-import {diaryFull,diaryPage} from './warnings.mjs';
 
 const minute=60000;
-const stamp=at=>new Date(at).toISOString();
 // Only the browser's identification cookie expires. Delivery never needs it.
 export const deviceCookieAge=180*86400;
 const devicesPerPerson=5;
@@ -62,30 +60,22 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
   }
   async function current() {
     const {diary}=home.read(),grant=home.getGrant();
-    const watch=await read('ANALYSIS#STATE');
-    const valid=watch?.camera && watch.camera===camera(diary,grant);
+    const watch=await jobs.watch();
+    const valid=watch.cameraIssue?.detached || (watch.camera && watch.camera===camera(diary,grant));
     return {diary,grant,watch:valid?watch:undefined};
   }
   async function save(edited=false) {
-    const info=home.loadHome(),active=alertDevices(prefs).length>0;
-    if(active!==Boolean(info.hasNotifications)) home.updateHome({...info,hasNotifications:active});
-    let nextCheckAt=0;
-    if(active) {
-      const {diary,watch}=await current();
-      pruneChecks(prefs,diary,clock());
-      if(edited) skipPastDeadlines(prefs,diary,clock());
-      nextCheckAt=mealClock(diary,watch,prefs,clock()).nextCheckAt;
-    } else {
-      pruneChecks(prefs,home.read().diary,clock());
-      for(const [key,row] of Object.entries(prefs.checks))
-        if(!row.sent) delete prefs.checks[key];
-    }
+    const {diary,watch}=await current();
+    pruneChecks(prefs,diary,clock());
+    if(edited) skipPastDeadlines(prefs,diary,clock());
+    const {nextCheckAt}=mealClock(diary,watch,prefs,clock());
     if(nextCheckAt!==prefs.nextCheckAt) write(clockKey,nextCheckAt);
     prefs.nextCheckAt=nextCheckAt;
     write(notificationKey,prefs);
   }
   async function reschedule(edited=false) {
-    if(!home.loadHome().hasNotifications) return;
+    const watch=await jobs.watch();
+    if(watch.mode!=='auto' && !watch.cameraIssue && !await load(false)) return;
     await load();
     await save(edited);
   }
@@ -244,43 +234,70 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     return {...context,tasks:mealClock(context.diary,context.watch,prefs,clock()).due};
   }
   async function prepare() {
-    const {diary,grant,tasks}=await due();
+    const {diary,grant,watch,tasks}=await due();
     if(!tasks.length) {await save();return}
     const tokens=tasks.map(t=>t.token);
     const checks=tasks.filter(t=>t.step==='verify');
-    if(tasks.every(t=>t.step==='deliver')) return {tokens};
+    if(watch.cameraIssue?.detached || tasks.every(t=>t.step==='deliver' || t.step==='expired')) return {tokens};
     try {
       if(grant.creds.expiresAt<=clock()+minute) await ring.refresh(true);
       const {token,hardwareID,expiresAt}=home.getGrant().creds;
       if(expiresAt<=clock()) return {tokens};
-      return {tokens,probe:{device:diary.link.selected,token,hardwareID,
-        from:checks.length?Math.min(...checks.map(t=>t.w.opens)):undefined},request};
+      return {tokens,probe:{device:diary.link.selected,token,hardwareID,configuration:watch.cameraIssue?.configuration,
+        from:checks.length?Math.min(...checks.map(t=>t.w.opens)):watch.cameraIssue?.history?clock():undefined},request};
     } catch {return {tokens}}
   }
 
-  async function gap(task,code) {
-    const {w,cutoff,day}=task;
-    const key='DIARY#'+day;
-    const page=diaryPage(await read(key));
-    if(page.gaps.length>=100 || diaryFull(page)) return;
-    page.gaps.push({id:hash(task.token),source:w.source,watchers:[w.id],code,
-      start:stamp(w.opens),end:stamp(cutoff)});
-    write(key,page);
+  function cameraDeliveries(change) {
+    if(!change) return [];
+    const {id,type}=change,restored=type==='cameraRestored';
+    const deliveries=[];
+    const message={type,tag:hash(home.id+'/camera/'+id+'/'+type).slice(0,32)};
+    // Claim once per incident per installation, in the same commit as the
+    // status. New subscribers never receive an unpaired recovery message.
+    for(const device of alertDevices(prefs,'cameraConnection')) {
+      if(restored) {
+        if(device.cameraAlert!==id) continue;
+        delete device.cameraAlert;
+      } else {
+        if(device.cameraAlert===id) continue;
+        device.cameraAlert=id;
+      }
+      deliveries.push({device,message,keys:prefs.keys});
+    }
+    return deliveries;
   }
   async function settle(tokens,result) {
     // Release the lease during Ring reads. Re-evaluate against the latest
     // grant, receipts, consent, serving time, evidence and spending limits.
     const {diary,grant,watch,tasks}=await due();
-    const deliveries=[];
+    const current=tasks.filter(t=>tokens.includes(t.token));
+    const sampled=current.some(t=>['camera','open','verify'].includes(t.step));
+    const deliveries=sampled?cameraDeliveries(await jobs.sampleCamera(result)):[];
     const views=new Map();
-    for(const task of tasks) {
-      if(!tokens.includes(task.token)) continue;
+    for(const task of current) {
       const {day,key,w,record,cutoff,step}=task;
+      if(step==='camera') continue;
       const now=clock();
+      if(step==='expired') {
+        prefs.checks[key]={opens:w.opens,camera:watch.camera,done:w.deadline,end:cutoff};
+        await jobs.recordGap(task,'coverageUnknown');
+        continue;
+      }
       if(step==='open') {
         const late=now>w.opens+settleMs;
         if(result.online===undefined && !late && now<w.opens+minute) continue;
-        prefs.checks[key]={...record,deadline:w.deadline,cutoff,online:late?null:result.online??null};
+        const online=late?null:result.online??null;
+        prefs.checks[key]={...record,deadline:w.deadline,cutoff,online};
+        if(!online) await jobs.recordGap(task,result.online===false?'cameraOffline':
+          result.online===undefined?'cameraUnavailable':'coverageUnknown');
+        continue;
+      }
+      // A pending review may later prove eating. It cannot undo an offline
+      // status observed at the coverage check, even if the next probe succeeds.
+      if(step==='verify' && (!result.online || result.unavailable)) {
+        await jobs.recordGap(task,result.online===false?'cameraOffline':'cameraUnavailable');
+        prefs.checks[key]={opens:w.opens,camera:watch.camera,done:w.deadline,end:cutoff};
         continue;
       }
       if(!views.has(day)) {
@@ -300,7 +317,7 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
       if(code) {
         if(code==='coverageUnknown' && record.online && !record.rechecked) {
           prefs.checks[key]={...record,rechecked:true,retryFor:cutoff,retryAt:now+minute};
-        } else await gap(task,code);
+        } else await jobs.recordGap(task,code);
         continue;
       }
       if(now<w.deadline) {
@@ -308,13 +325,14 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
         continue;
       }
       if(!meal.alert) continue;
+      const recipients=alertDevices(prefs,'missedMeals').filter(device=>device.since<=w.opens);
+      if(!recipients.length) continue;
       // Claim before any network transmission. Even an ambiguous timeout
       // must not cause a duplicate notification or an analysis retry.
       prefs.checks[key]={sent:true};
       const tag=hash(home.id+'/'+key).slice(0,32);
       const message={tag,day,meal:['Breakfast','Lunch','Supper','Snack'].includes(w.mealName)?w.mealName:'Meal'};
-      for(const device of alertDevices(prefs,'missedMeals'))
-        if(device.since<=w.opens) deliveries.push({device,message,keys:prefs.keys});
+      for(const device of recipients) deliveries.push({device,message,keys:prefs.keys});
     }
     await save();
     return deliveries;

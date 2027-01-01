@@ -20,8 +20,31 @@ export function diaryFull({dismissals,...evidence}) {
 
 export const isSkipped=f=>['burst','daily','budget','paused'].includes(f.code);
 
-// Only amber notices have identities here. A red missed meal is always
-// evaluated independently from the original evidence.
+export const isCameraGap=g=>g.code==='cameraOffline' || g.code==='cameraUnavailable' || g.cameraGap===true;
+
+// A full diary must still remember that coverage was incomplete. Bound the
+// fallback to one interval. Multiple overflows conservatively widen it.
+export function addGap(page,gap) {
+  const existing=page.overflow?.id===gap.id?page.overflow:page.gaps.find(g=>g.id===gap.id);
+  if(existing) {
+    // Retries and out-of-order webhooks can describe the same meal.
+    if(gap.start>=existing.start && gap.end<=existing.end) return false;
+    if(gap.start<existing.start) existing.start=gap.start;
+    if(gap.end>existing.end) existing.end=gap.end;
+    return true;
+  }
+  if(page.gaps.length<100 && !diaryFull(page)) page.gaps.push(gap);
+  else {
+    const prior=page.overflow;
+    page.overflow=prior?{id:'overflow',code:prior.code===gap.code?gap.code:'coverageUnknown',
+      ...(isCameraGap(prior) || isCameraGap(gap)?{cameraGap:true}:{}),
+      start:prior.start<gap.start?prior.start:gap.start,end:prior.end>gap.end?prior.end:gap.end}:gap;
+  }
+  return true;
+}
+
+// Only amber notices have identities here. Red alerts always follow the
+// original evidence, including when old dismissals are still stored.
 export function overviewWarnings(view,{page,checks,ledger,now,save},dismiss) {
   const owner=view.access==='owner',today=view.day===view.today;
   const dismissed=new Set(page.dismissals);
@@ -35,7 +58,7 @@ export function overviewWarnings(view,{page,checks,ledger,now,save},dismiss) {
   if(view.skippedMeals?.length) issue('system','clock',view.skippedMeals.map(m=>m.id));
   if(today && owner) {
     const {reason,blocked,limits,weekWarning,warning}=view.analysis;
-    if(reason) issue('system','pause',[reason,ledger.since]);
+    if(reason && !(reason==='camera' && view.analysis.cameraIssue)) issue('system','pause',[reason,ledger.since]);
     if(blocked) {
       const limit=blocked==='budget'?limits.cutoffUSD:limits[blocked];
       const period=blocked==='daily'?billingDay(now):ledger.charges.at(-1)?.at;
@@ -45,10 +68,10 @@ export function overviewWarnings(view,{page,checks,ledger,now,save},dismiss) {
       if(weekWarning) issue('system','week',limits.weekWarnUSD);
       if(warning) issue('system','month',limits.warnUSD);
     }
-    if(!view.selectedCamera && !reason) issue('system','camera',view.revision);
+    if(!view.selectedCamera && !reason && !view.analysis.cameraIssue) issue('system','camera',view.revision);
   }
   for(const meal of view.meals) {
-    if(meal.ate || !meal.checkFailed || (!owner && !meal.gap)) continue;
+    if(meal.ate || meal.cameraGap || !meal.checkFailed || (!owner && !meal.gap)) continue;
     const failures=checks.filter(f=>f.meal===meal.id && !isSkipped(f));
     if(!failures.length && !meal.gap) continue;
     const key='meal:'+meal.id;

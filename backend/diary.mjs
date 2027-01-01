@@ -4,7 +4,7 @@ import {headDownRule} from './feeding.mjs';
 import {requireThat} from './auth.mjs';
 import {iso,localDay,checkDay} from './time.mjs';
 import {inWindow} from './watchers.mjs';
-import {isSkipped} from './warnings.mjs';
+import {isCameraGap,isSkipped} from './warnings.mjs';
 import {bindLegacyRecords,checkWatchers,configureWatcher,defaultSchedule,drySchedule,isMealID,mealForCheck,mealPlan,mealRecord,storedWatchers,windows} from './monitoring.mjs';
 
 export {instant,localDay,iso,previousDay} from './time.mjs';
@@ -30,16 +30,20 @@ function checks(d,day,now) {
   const meals=checkWatchers(d,day,now).filter(w=>w.mealName);
   // Coverage still protects the missed verdict. Only expose whether a
   // technical failure belongs to this meal, never the owner's reason.
-  const failures=new Set();
+  const failures=new Set(),cameraGaps=new Set();
   for(const g of d.gaps) {
     if(g.pendingUntil>now || isSkipped(g)) continue;
     const meal=mealForCheck(meals,g);
-    if(meal) failures.add(meal.id);
+    if(meal) {
+      failures.add(meal.id);
+      if(isCameraGap(g)) cameraGaps.add(meal.id);
+    }
   }
   return meals.map(w=>({
     id:w.id,name:w.mealName,food:w.activity,opens:iso(w.opens),monitoringEnds:iso(w.monitoringEnds),deadline:iso(w.deadline),
     ate:w.matched,basis:w.basis,started:w.started,due:w.due,matches:w.matches,monitored:w.monitored,
     gap:w.gap,checkFailed:failures.has(w.id),pending:w.pending,monitoringEnded:w.monitoringEnded,
+    ...(cameraGaps.has(w.id)?{cameraGap:true}:{}),
     alert:w.notices.some(n=>n.type==='missing')
   }));
 }

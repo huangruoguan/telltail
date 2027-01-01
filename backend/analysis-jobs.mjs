@@ -4,11 +4,12 @@ import {randomUUID} from 'node:crypto';
 import {hash,requireThat} from './auth.mjs';
 import {observations,otherEvent} from './analysis.mjs';
 import {balance,billingDay,defaultLimits,estimate,reserve,reserveAttempt,validateLimits} from './budget.mjs';
+import {cameraConnection} from './camera-connection.mjs';
 import {activeMeal,mealForCheck,mealPlan,windows} from './monitoring.mjs';
 import {resolveRecording} from './recording.mjs';
 import {downloadTarget,timingToleranceMs} from './ring-download.mjs';
 import {checkDay,localDay} from './time.mjs';
-import {diaryFull,diaryPage,overviewWarnings} from './warnings.mjs';
+import {addGap,diaryFull,diaryPage,overviewWarnings} from './warnings.mjs';
 
 const minute=60000,dayMs=86400000;
 const ledgerKey='ANALYSIS#STATE';
@@ -58,7 +59,7 @@ async function privacyOK({deviceID,token,hardwareID},request) {
   const response=await request(deviceBase+encodeURIComponent(deviceID)+'/configurations',{
     method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(4500),
     headers:{Authorization:'Bearer '+token,Hardware_Id:hardwareID,'User-Agent':'Telltail/0.1'}});
-  if(response.status!==200) return false;
+  requireThat(response.status===200,502);
   const {data}=await response.json();
   const zones=data?.attributes?.image_enhancements?.privacy_zones;
   return data?.type==='device-configurations' && data.attributes?.e2e_encryption?.enabled!==true &&
@@ -72,9 +73,9 @@ async function capability(info,request) {
     headers:{Authorization:'Bearer '+token,Hardware_Id:hardwareID,'User-Agent':'Telltail/0.1','Content-Type':'application/json'},
     body:JSON.stringify({timestamp:at,duration:limit-at,audio_options:{audio_enabled:true}})});
   await response.body?.cancel();
-  if([416,425,503].includes(response.status)) return;
+  if([416,425,503].includes(response.status)) return {unavailable:response.status===503};
   if(response.status!==303) throw Error();
-  return downloadTarget(response.headers.get('location'));
+  return {target:downloadTarget(response.headers.get('location'))};
 }
 
 function review(job,output) {
@@ -94,13 +95,31 @@ function review(job,output) {
 }
 
 export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch}) {
-  let state;
+  let state,connection,clockChanged=false;
   const save=()=>write(ledgerKey,state);
   const allowance=()=>balance(state.charges,clock(),state.limits);
   const getDay=async day=>{
     checkDay(day);
     return diaryPage(await read('DIARY#'+day));
   };
+  async function cameraGap(at,code) {
+    const {diary}=home.read();
+    const w=activeMeal(diary,diary.link?.selected,at);
+    if(state.mode==='auto' && at>=state.since && w && at<w.deadline)
+      await recordGap({day:localDay(at,diary.timeZone),w,cutoff:at+1},code,at);
+  }
+  async function recordGap({day,w,cutoff},code,from=w.opens) {
+    const page=await getDay(day);
+    const id=hash(JSON.stringify([w.source,w.opens,code]));
+    const gap={id,source:w.source,watchers:[w.id],code,start:stamp(from),end:stamp(cutoff)};
+    if(addGap(page,gap)) write('DIARY#'+day,page);
+  }
+  async function sampleCamera(result) {
+    await load();
+    const change=connection.sample(result);
+    if(change && change.type!=='cameraRestored') await cameraGap(clock(),change.type);
+    return change;
+  }
   // Reuse the existing encrypted claim. Only fixed codes, never provider
   // messages, identifiers, file URLs or scene descriptions, reach the UI.
   function closeCheck(page,job,code) {
@@ -124,6 +143,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       for(const job of jobs) closeCheck(page,job,job.expires<=clock()?'expired':'paused');
     }
     delete state.watched;
+    if(state.cameraIssue && reason!=='camera') state.cameraIssue.checkAt=null;
     state.mode='off';
     state.reason=reason;
     state.version=randomUUID();
@@ -132,6 +152,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
   async function load(diary=home.read().diary) {
     if(state) return;
     state=await read(ledgerKey)??{mode:'off',version:'initial',pending:[],charges:[],seen:[]};
+    connection=cameraConnection(state,clock,()=>{clockChanged=true;save()});
     // Never promote an old, single-recording authorization to automatic.
     delete state.verified;
     if(!['off','auto'].includes(state.mode)) {
@@ -146,10 +167,34 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       delete state.active;
       save();
     }
-    if(state.mode!=='off' && state.camera!==camera(diary,home.getGrant())) {
+    if((state.mode==='auto' || (state.cameraIssue?.checkAt && !state.cameraIssue.detached)) &&
+      state.camera!==camera(diary,home.getGrant())) {
+      // A provider revocation has already changed the stored selection. A
+      // voluntary camera edit is still being previewed before the save.
+      if(!diary.link?.selected && !home.read().diary.link?.selected)
+        connection.problem('cameraUnavailable',{detached:true});
+      else delete state.cameraIssue;
       await pause('camera');
       save();
     }
+    if(state.mode==='auto' && !state.coverageClock) {
+      // Start coverage checks for homes upgraded with no push subscribers.
+      state.coverageClock=true;
+      clockChanged=true;
+      save();
+    }
+  }
+  async function refreshed(ok) {
+    await load();
+    if(state.mode!=='auto') return;
+    if(!ok) {
+      connection.problem('cameraUnavailable');
+      await cameraGap(clock(),'cameraUnavailable');
+    } else connection.recheck();
+  }
+  async function watch() {
+    await load();
+    return state;
   }
   function status(diary,owner,usage=allowance()) {
     const available=camera(diary,home.getGrant());
@@ -159,6 +204,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     const {burst=defaultLimits.burst,daily,weekWarnUSD,warnUSD,cutoffUSD}=state.limits??defaultLimits;
     const {burstNextAt,...totals}=usage;
     const shared={mode,busy:Boolean(active),ready:Boolean(available),
+      ...(state.cameraIssue?{cameraIssue:state.cameraIssue.code}:{}),
       paused:Boolean(mode==='off' && available && available===state.camera),
       limits:{burst,daily,weekWarnUSD,warnUSD,cutoffUSD},...totals};
     // Exact release times reveal individual requests. A reservation can
@@ -179,13 +225,20 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       return {ok:true};
     }
     requireThat(action===undefined && command?.limits===undefined && ['off','auto'].includes(mode),422);
-    if(mode==='off') await pause(state.reason);
-    else {
+    if(mode==='off') {
+      if(state.cameraIssue) state.cameraIssue.checkAt=null;
+      await pause(state.reason);
+    } else {
       const s=status(diary,true);
       requireThat(s.ready && !s.busy && !s.blocked && s.mode==='off' && s.version===version &&
         revision===expected,
       409,'Refresh and review the camera, schedule and analysis limits.');
-      Object.assign(state,{mode,version:randomUUID(),since:clock(),reason:null,pending:[],
+      if(state.camera!==camera(diary,home.getGrant())) delete state.cameraObservedAt;
+      if(state.cameraIssue) {
+        delete state.cameraIssue.detached;
+        connection.recheck();
+      }
+      Object.assign(state,{mode,version:randomUUID(),since:clock(),reason:null,pending:[],coverageClock:true,
         camera:camera(diary,home.getGrant()),failures:0});
     }
     save();
@@ -223,7 +276,8 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     // snapshot() projects only the public visit fields. Other events stay separate.
     const analysis=status(diary,owner,usage);
     const now=clock();
-    const failed=page.gaps.filter(g=>!(g.pendingUntil>now)).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));
+    const gaps=page.overflow?[...page.gaps,page.overflow]:page.gaps;
+    const failed=gaps.filter(g=>!(g.pendingUntil>now)).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));
     const meals=failed.length?windows(diary,day).filter(w=>w.mealName):[];
     const checks=failed.map(g=>{
       const meal=mealForCheck(meals,g);
@@ -232,7 +286,7 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       return {id:g.id,at:g.start,meal:meal?.id,code:g.code??(g.pendingUntil?'unfinished':'unknown')};
     });
     if(owner) analysis.failedChecks=checks.map(({id,...check})=>check);
-    return {page:{visits:page.visits,gaps:page.gaps},analysis,
+    return {page:{visits:page.visits,gaps},analysis,
       overview:(view,dismiss)=>overviewWarnings(view,{page,checks,ledger:state,now,
         save:next=>write('DIARY#'+day,next)},dismiss),
       otherEvents:owner?page.otherEvents??[]:undefined,monitoring:state.mode,
@@ -243,6 +297,15 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     await load();
     if(!received || state.mode==='off') return;
     const {diary}=home.read(),grant=home.getGrant();
+    if(received.online!==undefined) {
+      const {at,online}=received;
+      if(at<state.since) return;
+      // A delayed outage still invalidates that meal, even if a more recent
+      // successful check already established that the camera recovered.
+      if(!online) await cameraGap(at,'cameraOffline');
+      connection.signal(received);
+      return;
+    }
     const receipt=grant.receipts.find(r=>r.id===received.id);
     const scope=coverage(diary,receipt);
     if(!scope || receipt.at<state.since) return;
@@ -258,6 +321,9 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       if(!skipped) gap.pendingUntil=job.expires+7*minute;
       const full=diaryFull(page);
       if(full || page.gaps.length>=100) {
+        delete gap.pendingUntil;
+        addGap(page,{...gap,code:'coverageUnknown'});
+        write('DIARY#'+scope.day,page);
         await pause(full?'diaryFull':'interrupted');
         save();
         return;
@@ -297,6 +363,12 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     return stop;
   }
   async function fail(job,code,reason) {
+    // Only escalate a Ring 503 if bounded recording readiness retries ran
+    // out. A normal "not ready" response says nothing about connectivity.
+    if(code==='unavailable' && job.unavailable && authorized(job)) {
+      code='cameraUnavailable';
+      connection.problem(code,{history:job.unavailable==='history'});
+    }
     recordFailure(await getDay(job.day),job,code);
     // A single overlong recording doesn't disable subsequent automatic checks.
     if(reason) await pause(reason);
@@ -313,6 +385,9 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     if(++job.polls>7) return fail(job,'unavailable');
     save();
     let info,target;
+    // Only access failures trigger a connection check. Ambiguous recordings,
+    // privacy choices, model errors and normal media readiness waits do not.
+    let access='status';
     try {
       if(home.getGrant().creds.expiresAt<=clock()+60000) {
         if(job.refreshed) return fail(job,'camera','camera');
@@ -320,7 +395,9 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
         await ring.refresh();
         return wait;
       }
+      access='history';
       info=await resolveRecording({store:home,receiptId:job.receipt,request,clock,analysisSince:state.since});
+      job.unavailable=info.unavailable?'history':undefined;
       if(info.wait) return wait;
       if(info.failure) return fail(job,info.failure);
       const key=hash(JSON.stringify([job.source,info.id]));
@@ -337,14 +414,22 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
       const range=hash(JSON.stringify([key,info.at,info.limit]));
       if(job.range && job.range!==range) return fail(job,'camera','camera');
       job.range=range;
+      access='configuration';
       if(!await privacyOK(info,request)) return fail(job,'privacy','privacy');
-      target=await capability(info,request);
+      access='status';
+      const media=await capability(info,request);
+      if(media.unavailable) job.unavailable='media';
+      target=media.target;
       if(!target) return wait;
       if(!authorized(job)) return fail(job,'cancelled');
       if(job.expires<=clock()) return fail(job,'expired');
       if(!reserveAttempt(state,clock())) return fail(job,allowance().blocked||'busy');
       state.seen.push({key,until:clock()+7*dayMs});
-    } catch {return fail(job,'camera','camera')}
+    } catch(error) {
+      if(error.status===422) return fail(job,job.unavailable?'unavailable':'camera','camera');
+      connection.problem('cameraUnavailable',{history:access==='history',configuration:access==='configuration'});
+      return fail(job,'cameraUnavailable','camera');
+    }
     const {at,limit,bounds}=info;
     const attempt=randomUUID();
     state.active={...job,attempt,at,durationMs:limit-at,bounds,stage:'reserved',until:clock()+7*minute};
@@ -450,5 +535,5 @@ export function analysisJobs({home,ring,clock,read,write,enqueue,request=fetch})
     save();
     return false;
   }
-  return {admit,control,display,broker};
+  return {admit,control,display,broker,watch,refreshed,recordGap,sampleCamera,get clockChanged(){return clockChanged}};
 }

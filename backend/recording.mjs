@@ -30,7 +30,8 @@ export async function resolveRecording({store,receiptId,request,clock=Date.now,a
       method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),
       headers:{Authorization:'Bearer '+token,Hardware_Id:hardwareID,'User-Agent':'Telltail/0.1'}
     });
-    if([416,425,503].includes(response.status)) return {wait:true};
+    if(response.status===503) return {wait:true,unavailable:true};
+    if([416,425].includes(response.status)) return {wait:true};
     check(response.status===200);
     history=await response.json();
   } catch {throw new RequestError(502,'Ring history unavailable.')}

@@ -225,16 +225,13 @@ export function ringStaging({store,clock,config,continuation}) {
     if(!record || account!==record.account) return;
     const {diary,revision}=store.read();
     if(diary.link?.account!==account) return;
-    if(type==='device_offline') {
+    if(type==='device_offline' || type==='device_online') {
+      // Only the signed event for the selected device may prompt a status
+      // check. The watch decides what to record, independently of push.
       const device=diary.link.selected;
       if(device && attributes?.source===device && Number.isSafeInteger(at) && at>=record.linkedAt &&
-        at>clock()-receiptTTL && at<=clock()+30000 && store.loadHome().hasNotifications &&
-        activeWindows(diary,device,at).length) {
-        const source=hash(device);
-        const offline=record.offline??[];
-        if(!offline.some(item=>item.at===at && item.source===source))
-          save({...record,offline:[...offline.slice(-99),{source,at}]});
-      }
+        at>=Date.parse(diary.trackingSince) && at>clock()-receiptTTL && at<=clock()+30000)
+        return {online:type==='device_online',at};
       return;
     }
     if(type==='device_removed') {

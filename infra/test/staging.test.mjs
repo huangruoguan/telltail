@@ -327,8 +327,8 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
     ['aws/analysis.mjs','aws/identity.mjs','aws/openai-error.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-download.mjs','backend/ring-clip.mjs','backend/video.mjs']);
   const archive = join(outdir, 'asset.' + web.Code.S3Key);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
-  assert.equal(new Set(entries).size, 42);
-  for(const path of ['meal-clock','notifications','ring-coverage','warnings','web-push'])
+  assert.equal(new Set(entries).size, 43);
+  for(const path of ['camera-connection','meal-clock','notifications','ring-coverage','warnings','web-push'])
     assert.ok(entries.includes('backend/'+path+'.mjs'));
   assert.ok(entries.includes('aws/push-vendor.cjs'));
   assert.ok(entries.includes('web/assets/ring.jpg'));
@@ -408,10 +408,13 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
   assert.equal((await send('GET', '/assets/unknown.webp')).statusCode, 404);
   assert.equal((await send('GET', '/assets/unknown.jpg')).statusCode, 404);
   const cache=readFileSync(join(unpacked, 'web/sw.js'), 'utf8');
-  const worker=await send('GET','/sw.js','push=test-v1');
-  assert.equal(worker.statusCode,200);
-  assert.equal(worker.headers['content-type'],'text/javascript');
-  assert.equal(Buffer.from(worker.body,worker.isBase64Encoded?'base64':'utf8').toString(),cache);
+  for(const version of ['test-v1','camera-v2']) {
+    const worker=await send('GET','/sw.js','push='+version);
+    assert.equal(worker.statusCode,200);
+    assert.equal(worker.headers['content-type'],'text/javascript');
+    assert.equal(Buffer.from(worker.body,worker.isBase64Encoded?'base64':'utf8').toString(),cache);
+  }
+  assert.match(cache,/Camera connection restored/);
   assert.match(cache,/Telltail test/);
   assert.match(cache, /'\/assets\/ring\.jpg'/);
   assert.match(cache, /'\/assets\/meal-icons\.png'/);

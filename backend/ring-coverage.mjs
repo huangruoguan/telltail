@@ -3,9 +3,9 @@ import {hash} from './auth.mjs';
 const origin='https://api.amazonvision.com';
 const minute=60000;
 
-// Only device status and motion history, with the same selected device and
-// token on every page. Never follow a returned URL or fetch a media resource.
-export async function probeRing({device,token,hardwareID,from},request=fetch) {
+// Read status, motion history and (only after a failed configuration read)
+// camera settings. Use one device and token. Never fetch media or follow links.
+export async function probeRing({device,token,hardwareID,from,configuration},request=fetch) {
   if(!token || !hardwareID || typeof device!=='string' || !device ||
     /^(?:\.|\.\.)$|[\/\\?#\x00-\x1f]/.test(device)) return {};
   const id=encodeURIComponent(device);
@@ -16,12 +16,19 @@ export async function probeRing({device,token,hardwareID,from},request=fetch) {
     if(r.status!==200 || Number(r.headers.get('content-length'))>1024*1024) throw Error();
     return r.json();
   }
-  let online;
+  let online,reading;
   try {
     const {data}=await get('/v1/devices/'+id+'/status');
     if(data?.type!=='device-status' || typeof data.attributes?.online!=='boolean') return {};
     online=data.attributes.online;
-    if(!online || from===undefined) return {online};
+    if(!online) return {online};
+    if(configuration) {
+      reading='configuration';
+      const config=await get('/v1/devices/'+id+'/configurations');
+      if(config.data?.type!=='device-configurations') return {online,unavailable:reading};
+    }
+    if(from===undefined) return {online};
+    reading='history';
     const path='/v1/history/devices/'+id+'/events';
     const events=[],cursors=new Set();
     let cursor,oldest=Infinity;
@@ -52,7 +59,11 @@ export async function probeRing({device,token,hardwareID,from},request=fetch) {
         [...params.keys()].some(k=>!['event_types','page[key]'].includes(k))) return {online};
       cursors.add(cursor);
     }
-  } catch { /* Never return provider errors or credentials. */ }
+  } catch {
+    // Distinguish a failed Ring request from an ambiguous history page.
+    // Never forward provider error messages, identifiers or credentials.
+    return {online,unavailable:reading};
+  }
   return {online};
 }
 
@@ -60,8 +71,8 @@ export function coverageFailure({w,cutoff,record,step},result,grant,watch) {
   if(record.online===false || result.online===false ||
     grant.offline?.some(item=>item.source===hash(w.camera) && w.opens<=item.at && item.at<cutoff))
     return 'cameraOffline';
-  // A signed outage can arrive after the last history page, while waiting
-  // for a longer grace period. Recheck it without polling the camera again.
+  // Also honor legacy signed outages above until they expire. New outages
+  // persist in the diary and are applied even while waiting for longer grace.
   if(step==='deliver' && record.verified===cutoff) return;
   if(!record.online || !result.online || !result.events) return 'coverageUnknown';
   // History IDs are different from webhook IDs. Match the same recording
