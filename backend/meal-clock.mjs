@@ -14,9 +14,9 @@ export const notificationKey='NOTIFY#STATE';
 
 // The household switch pauses scheduled work without revoking anyone's
 // browser subscription. Use the same recipients to schedule and deliver.
-export function alertDevices(prefs) {
+export function alertDevices(prefs,topic) {
   if(!prefs || prefs.householdAlerts===false) return [];
-  return prefs.devices;
+  return topic?prefs.devices.filter(d=>d[topic]):prefs.devices;
 }
 
 // Each task refers to an occurrence in household time. Keep the meal's stable

@@ -959,9 +959,10 @@ test('everyone can opt in from a tap and only the owner sees the household switc
     window.PushManager={};
     navigator.serviceWorker={};
     const body=await click('notifications');
-    assert.equal(body.match(/role="switch"/g)?.length,role==='owner'?2:1);
+    assert.equal(body.match(/role="switch"/g)?.length,role==='owner'?3:2);
     assert.equal(body.includes('Household alerts'),role==='owner');
     assert.match(body,/aria-label="Missed meals"[^>]*aria-checked="false" >/);
+    assert.match(body,/aria-label="Camera connection"[^>]*aria-checked="false" >/);
     assert.doesNotMatch(body,/Only the household owner/);
     if(role==='owner') assert.match(body,/data-action="testNotification"[^>]*disabled>.*Send test notification/);
     else assert.doesNotMatch(body,/testNotification|send a test|Send test notification|test-result/);
@@ -1057,7 +1058,7 @@ test('one switch enrolls and removes only this browser for both owner and member
     app.open=true;
     app.querySelector=()=>null;
     await Promise.all([click('missed:on'),click('missed:on')]);
-    assert.deepEqual(commands.splice(0),[{action:'prepare'},{action:'enable',publicKey:'AQI',subscription:{endpoint:'synthetic'}}]);
+    assert.deepEqual(commands.splice(0),[{action:'prepare'},{action:'enable',topic:'missedMeals',publicKey:'AQI',subscription:{endpoint:'synthetic'}}]);
     assert.equal(asks,1);
     assert.equal(subscribes,1);
     assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="true"/);
@@ -1070,7 +1071,7 @@ test('one switch enrolls and removes only this browser for both owner and member
     }
     await click('missed:off');
     assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="false"/);
-    assert.deepEqual(commands.splice(0),[{action:'disable'}]);
+    assert.deepEqual(commands.splice(0),[{action:'disable',topic:'missedMeals'}]);
     assert.equal(removals,1);
     assert.equal(sub,null);
     await click('missed:on');
@@ -1133,7 +1134,7 @@ test('an unsupported local push subscription does not block managing existing de
 test('remote removal requires confirmation, handles stale lists and never unsubscribes this browser',async()=>{
   for(const role of ['owner','member']) {
     const {api,window,navigator,click,app}=diary(role);
-    const commands=[],devices=[{label:'iPhone',current:true,id:'here',addedAt:Date.UTC(2026,11,31)},
+    const commands=[],devices=[{label:'iPhone',current:true,id:'here',addedAt:Date.UTC(2026,11,31),missedMeals:false,cameraConnection:true},
       {label:'Mac',current:false,id:'away',addedAt:Date.UTC(2026,11,30)}];
     let removed=0;
     window.Notification={permission:'granted'};
@@ -1152,7 +1153,7 @@ test('remote removal requires confirmation, handles stale lists and never unsubs
     };
     app.open=true;
     const view=await click('manageDevices');
-    assert.match(view,/Manage devices.*2 of 5.*iPhone.*This device.*Mac.*reviewDevice:away/);
+    assert.match(view,/Manage devices.*2 of 5.*iPhone.*This device.*Camera connection.*Mac.*Missed meals.*reviewDevice:away/);
     const trigger={closest:()=>({querySelector:s=>s==='em'?null:{textContent:s==='b'?'Mac':'Added Dec 29'}})};
     assert.match(await click('reviewDevice:away',trigger),/Remove device\?.*Mac.*Remove device.*Cancel/);
     assert.deepEqual(commands,['devices']);
@@ -1209,7 +1210,7 @@ test('a notification test upgrades the existing worker and checks the subscripti
   };
   navigator.serviceWorker={getRegistration:async()=>reg,async register(path,options){
     requests++;
-    assert.equal(path,'/sw.js?push=test-v1');
+    assert.equal(path,'/sw.js?push=camera-v2');
     assert.equal(options.scope,'/');
     assert.equal(options.updateViaCache,'none');
     if(!upgrade) throw Error('unavailable');
@@ -1280,7 +1281,7 @@ test('a delayed worker cannot send a test after timeout or after leaving Notific
     app.querySelector=s=>s==='#error'?error:s==='#test-result'?{}:send;
     window.Notification={permission:'granted'};
     window.PushManager={};
-    const worker=Object.assign(new EventTarget(),{state:'installed',scriptURL:location.origin+'/sw.js?push=test-v1'});
+    const worker=Object.assign(new EventTarget(),{state:'installed',scriptURL:location.origin+'/sw.js?push=camera-v2'});
     const reg={active:{state:'activated',scriptURL:location.origin+'/sw.js'},waiting:worker,
       pushManager:{async getSubscription(){read++;return {}}}};
     navigator.serviceWorker={getRegistration:async()=>reg};
@@ -1564,4 +1565,60 @@ test('the shipped icon sheet contains exactly the illustrations used by the PWA'
   const svg=readFileSync(new URL('../../web/assets/icons.svg',import.meta.url),'utf8');
   const symbols=Array.from(svg.matchAll(/<symbol id="([\w-]+)"/g),m=>m[1]);
   assert.deepEqual(symbols.sort(),[...used].sort());
+});
+
+test('camera and missed-meal switches share one subscription until the final opt-out',async()=>{
+  const {api,window,navigator,app,click,location}=diary('owner');
+  const prefs={registered:false,missedMeals:false,cameraConnection:false,householdAlerts:true};
+  let count=0,sub=null,removed=0;
+  api.notifications=async command=>{
+    if(command?.action==='prepare') return {publicKey:'AQI'};
+    if(command) {
+      prefs[command.topic]=command.action==='enable';
+      prefs.registered=prefs.missedMeals || prefs.cameraConnection;
+    }
+    return prefs;
+  };
+  window.Notification={permission:'granted'};
+  window.PushManager={};
+  const reg={active:{scriptURL:location.origin+'/sw.js?push=camera-v2',state:'activated'},
+    pushManager:{getSubscription:async()=>sub,async subscribe({applicationServerKey}) {
+      count++;
+      return sub={options:{applicationServerKey},toJSON:()=>({endpoint:'synthetic'}),unsubscribe(){removed++;sub=null}};
+    }}};
+  navigator.serviceWorker={getRegistration:async()=>reg};
+  app.open=true;
+  app.querySelector=()=>null;
+  await click('notifications');
+  await click('cameraConnection:on');
+  assert.match(app.innerHTML,/aria-label="Missed meals"[^>]*aria-checked="false".*aria-label="Camera connection"[^>]*aria-checked="true"/);
+  assert.doesNotMatch(app.innerHTML,/testNotification"[^>]*disabled/);
+  await click('missed:on');
+  assert.equal(count,1);
+  assert.equal(prefs.missedMeals && prefs.cameraConnection,true);
+  await click('missed:off');
+  assert.equal(removed,0);
+  assert.equal(prefs.cameraConnection,true);
+  await click('cameraConnection:off');
+  assert.equal(removed,1);
+  assert.equal(prefs.registered,false);
+});
+
+test('a stale worker cannot mistakenly display camera alerts as missed meals',async()=>{
+  const {api,window,navigator,app,click,location}=diary('member');
+  window.Notification={permission:'granted'};
+  window.PushManager={};
+  const reg={active:{scriptURL:location.origin+'/sw.js?push=test-v1',state:'activated'}};
+  navigator.serviceWorker={getRegistration:async()=>reg,register:async()=>{throw Error()}};
+  app.open=true;
+  app.querySelector=()=>null;
+  let changes=0;
+  api.notifications=async command=>{
+    if(command) changes++;
+    return {registered:false,cameraConnection:false,missedMeals:false};
+  };
+  await click('notifications');
+  await click('cameraConnection:on');
+  assert.equal(changes,0);
+  assert.match(app.innerHTML,/aria-label="Camera connection"[^>]*aria-checked="false"/);
 });

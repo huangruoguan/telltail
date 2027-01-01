@@ -49,12 +49,14 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
       }
       // Before personal preferences, only the owner could enroll a device.
       if(d.recipient===undefined && owner) d.recipient=owner;
+      // Existing registrations only opted into missed meals.
+      d.missedMeals??=true;
+      d.cameraConnection??=false;
       // Older accounts could pause every device without removing them.
       // Never revive those endpoints when one device opts in again.
       return allowed.has(d.recipient) &&
         (prefs.missedMeals===undefined || prefs.missedMeals?.[d.recipient]===true);
     });
-    // From now on, each live registration is its own opt-in.
     delete prefs.missedMeals;
     return prefs;
   }
@@ -118,8 +120,9 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     const device=cookie && prefs.devices.find(d=>d.id===hash(cookie));
     const status=id=>{
       const mine=prefs.devices.filter(owns);
-      const registered=mine.some(d=>d.id===id);
-      return {enabled:registered,missedMeals:registered,registered,deviceCount:mine.length,
+      const current=mine.find(d=>d.id===id);
+      return {enabled:Boolean(current),registered:Boolean(current),deviceCount:mine.length,
+        missedMeals:Boolean(current?.missedMeals),cameraConnection:Boolean(current?.cameraConnection),
         ...(role==='owner'?{householdAlerts:prefs.householdAlerts}:{paused:!prefs.householdAlerts})};
     };
     if(command===undefined) return {body:status(device?.id)};
@@ -161,7 +164,8 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
       }
       // Only expose this person's display information and opaque removal IDs.
       const devices=prefs.devices.filter(owns).map(d=>({
-        id:managementId(d),current:d===device,label:d.label??'Browser',addedAt:d.addedAt??d.since
+        id:managementId(d),current:d===device,label:d.label??'Browser',addedAt:d.addedAt??d.since,
+        missedMeals:d.missedMeals,cameraConnection:d.cameraConnection
       })).sort((a,b)=>Number(b.current)-Number(a.current) || b.addedAt-a.addedAt);
       return {body:{devices,limit:devicesPerPerson,removedCurrent},...(removedCurrent?{cookie:''}:{})};
     }
@@ -176,11 +180,17 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
       }
       return {body:status(device?.id)};
     }
-    requireThat(command && Object.keys(command).length===(action==='enable'?3:1),422);
+    // Older clients only know about missed meals and unsubscribe the entire
+    // browser on disable. Require an upgrade before they can drop both alerts.
+    const typed=Object.hasOwn(command??{},'topic');
+    const topic=typed?command.topic:'missedMeals';
+    requireThat(!typed || (['enable','disable'].includes(action) &&
+      ['missedMeals','cameraConnection'].includes(topic)),422);
+    requireThat(command && Object.keys(command).length===(action==='enable'?3:1)+Number(typed),422);
     if(action==='test') {
       // The signed-in person's device cookie is the only address selector.
       // Reserve before delivery so double taps and lost replies can't fan out.
-      requireThat(device && prefs.keys,410,'Turn on Missed meals on this device first.');
+      requireThat(device && prefs.keys,410,'Turn on an alert on this device first.');
       const now=clock();
       requireThat(!device.lastTest || now-device.lastTest>=10000,429,'Wait 10 seconds between tests.');
       device.lastTest=now;
@@ -189,6 +199,15 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
       return {body:{queued:true}};
     }
     if(action==='disable') {
+      if(device) {
+        requireThat(typed || !device.cameraConnection,409,'Refresh Telltail to change alerts on this device.');
+        device[topic]=false;
+        if(topic==='cameraConnection') delete device.cameraAlert;
+        if(device.missedMeals || device.cameraConnection) {
+          await save();
+          return {body:status(device.id)};
+        }
+      }
       await revoke(cookie,session);
       return {body:status(),cookie:''};
     }
@@ -204,14 +223,17 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     const previous=prefs.devices.find(d=>d.endpoint===sub.endpoint);
     requireThat(!previous || owns(previous),409,
       'This device needs to reconnect. Sign out and try again.');
-    const remaining=prefs.devices.filter(d=>d!==device && d.endpoint!==sub.endpoint);
+    requireThat(!previous || !device || previous===device,409,'Refresh Telltail and reconnect this device.');
+    const remaining=prefs.devices.filter(d=>d!==device && d!==previous);
     requireThat(remaining.filter(owns).length<devicesPerPerson,409,
       'You have '+devicesPerPerson+' devices connected. Remove one in Manage devices, then try again.');
     const token=randomBytes(32).toString('base64url');
-    const since=device?.endpoint===sub.endpoint?device.since:clock();
+    const prior=device??previous;
+    const since=prior?.missedMeals?prior.since:clock();
     const id=hash(token);
-    prefs.devices=[...remaining,{...sub,id,recipient:person,since,lastTest:previous?.lastTest,
-      label:deviceType(agent),addedAt:previous?.addedAt??clock()}];
+    const updated={missedMeals:false,cameraConnection:false,...prior,...sub,
+      id,recipient:person,since,label:deviceType(agent),addedAt:prior?.addedAt??clock(),[topic]:true};
+    prefs.devices=[...remaining,updated];
     await save();
     return {body:status(id),cookie:token};
   }
@@ -291,7 +313,7 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
       prefs.checks[key]={sent:true};
       const tag=hash(home.id+'/'+key).slice(0,32);
       const message={tag,day,meal:['Breakfast','Lunch','Supper','Snack'].includes(w.mealName)?w.mealName:'Meal'};
-      for(const device of alertDevices(prefs))
+      for(const device of alertDevices(prefs,'missedMeals'))
         if(device.since<=w.opens) deliveries.push({device,message,keys:prefs.keys});
     }
     await save();

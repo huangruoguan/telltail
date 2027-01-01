@@ -84,6 +84,17 @@ test('the service worker shows a private missed meal and only opens the same app
   assert.doesNotMatch(JSON.stringify(alerts[2]),/snack|meal|https|2027/i);
   await event('notificationclick',{notification:{...alerts[2],close(){}}});
   assert.deepEqual(opened,['/#meal-'+day,'/','/']);
+  existing=[{url:'https://example.org/',focus:()=>focused++,postMessage:d=>messages.push(d)}];
+  for(const [type,title] of [['cameraOffline','Camera offline'],['cameraUnavailable','Camera unavailable'],
+    ['cameraRestored','Camera connection restored']]) {
+    await event('push',{data:{json:()=>({type,tag,day,meal:'Snack',url:'https://evil.invalid',name:'private'})}});
+    const alert=alerts.at(-1);
+    assert.equal(alert.title,title);
+    assert.equal(alert.tag,tag);
+    assert.doesNotMatch(JSON.stringify(alert),/private|evil|2027|Missed meal|Snack/);
+    await event('notificationclick',{notification:{...alert,close(){}}});
+    assert.equal(messages.at(-1).type,'open-camera');
+  }
 });
 
 test('push activates before offline caching and an unavailable asset cannot block the rest',async()=>{

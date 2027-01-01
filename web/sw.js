@@ -14,6 +14,15 @@ self.addEventListener('push',event=>event.waitUntil((async()=>{
   if(payload?.type==='test') return self.registration.showNotification('Telltail test',{
     body:'Notifications are working on this device.',icon:'/assets/icon-192.png',tag
   });
+  const cameraMessages={
+    cameraOffline:['Camera offline','Ring reports the camera is offline. Meal watch may miss activity.'],
+    cameraUnavailable:['Camera unavailable','Telltail can’t access the Ring camera. Check the connection in Ring.'],
+    cameraRestored:['Camera connection restored','Telltail can reach the Ring camera again.']
+  };
+  if(Object.hasOwn(cameraMessages,payload?.type)) {
+    const [title,body]=cameraMessages[payload.type];
+    return self.registration.showNotification(title,{body,icon:'/assets/icon-192.png',tag,data:{camera:true}});
+  }
   const label=['Breakfast','Lunch','Supper','Snack'].includes(payload?.meal)?payload.meal.toLowerCase():'this meal';
   const day=/^20\d\d-\d\d-\d\d$/.test(payload?.day)?payload.day:null;
   await self.registration.showNotification('Missed meal',{
@@ -28,7 +37,8 @@ self.addEventListener('notificationclick',event=>{
     const windows=await self.clients.matchAll({type:'window'});
     const app=windows.find(w=>new URL(w.url).origin===self.location.origin && new URL(w.url).pathname==='/');
     if(app) {
-      if(valid) app.postMessage({type:'open-meal',day});
+      if(event.notification.data?.camera) app.postMessage({type:'open-camera'});
+      else if(valid) app.postMessage({type:'open-meal',day});
       await app.focus();
     } else await self.clients.openWindow(valid?'/#meal-'+day:'/');
   })());

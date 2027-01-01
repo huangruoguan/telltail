@@ -645,7 +645,7 @@ function settings() {
   return '<section class="panel settings"'+(isMember()?' data-readonly':'')+'>'+
     setting('preferences','sliders-horizontal','Meal plan',
       'Monitor\u00a0'+shortPeriod(state.schedule.monitoring)+' · Grace\u00a0'+shortPeriod(state.schedule.grace))+
-    (inHousehold()?setting('notifications','bell','Notifications','Missed meals'):'')+
+    (inHousehold()?setting('notifications','bell','Notifications','Meals and camera'):'')+
     cameraSetting()+
     watchSettings()+
     (inHousehold()?setting('household','user-round','Household',isMember()?'Shared with you':'Manage diary access'):'')+
@@ -702,18 +702,22 @@ function syncDevice() {
   return syncingDevice??=checkDevice().finally(()=>{syncingDevice=undefined});
 }
 function notificationPanel(prefs,needsSetup=false) {
-  const {registered,missedMeals,householdAlerts}=prefs;
-  const on=registered && missedMeals && !needsSetup;
+  const {registered,missedMeals,cameraConnection,householdAlerts}=prefs;
+  const on=registered && !needsSetup;
+  const meals=on && Boolean(missedMeals),camera=on && Boolean(cameraConnection);
   const unavailable=pushSupport();
   const paused=householdAlerts===false || prefs.paused;
   const household=isMember()?'':notificationSwitch('householdAlerts','Household alerts',
-    'Run missed-meal checks for everyone who opts in.',householdAlerts);
+    'Send automatic alerts to everyone who opts in.',householdAlerts);
   const personal=notificationSwitch('missed','Missed meals',
-    'Alert me on this device if no eating is detected by the deadline.',on,!on && unavailable);
-  const status=unavailable || (needsSetup?'Turn on Missed meals again to reconnect this device.':
+    'Alert me on this device if no eating is detected by the deadline.',meals,!meals && unavailable)+
+    notificationSwitch('cameraConnection','Camera connection',
+      'Alert me if the camera is offline or unreachable for 5 minutes, and when access returns.',camera,!camera && unavailable);
+  const restore=cameraConnection?'Camera connection':'Missed meals';
+  const status=unavailable || (needsSetup?'Turn on '+restore+' again to reconnect this device.':
     paused?'Automatic alerts are paused for the household.':
     on && state.monitoring!=='auto'?(isMember()?'Meal watch is paused.':'Meal watch is paused. You can still test this device.'):
-    !on && !isMember()?'Turn on Missed meals to send a test.':'');
+    !on && !isMember()?'Turn on an alert to send a test.':'');
   const test=isMember()?'':button('testNotification',icon('bell',18)+'<span>Send test notification</span>','secondary wide test-notification',
     'aria-describedby="test-result" '+(!on || unavailable?'disabled':''));
   const manage=prefs.deviceCount?button('manageDevices','Manage devices<span>'+prefs.deviceCount+'</span>'+
@@ -755,14 +759,15 @@ async function manageDevices(removeId) {
       const date=instant.toLocaleDateString('en-US',{
         month:'short',day:'numeric',year:'numeric',timeZone:state.timeZone});
       const added='<span>Added </span>'+date+' <time datetime="'+instant.toISOString()+'">· '+clock(d.addedAt)+'</time>';
+      const topics=[d.missedMeals!==false && 'Missed meals',d.cameraConnection && 'Camera connection'].filter(Boolean);
       const name=d.current?'this device':label+' added '+date+' at '+clock(d.addedAt);
       return '<li><span><b>'+label+'</b>'+(d.current?'<em>This device</em>':'')+
-        '<small>'+added+'</small></span>'+
+        '<small>'+added+'</small><small>'+topics.join(' · ')+'</small></span>'+
         button('reviewDevice:'+safe(d.id),'Remove','text-btn','aria-label="Remove '+name+'"')+'</li>';
     }).join('');
     modal('Manage devices',(message?'<span role="status">'+safe(message)+'</span>':'')+
-      (rows?'<div><div class="plan-head"><b>Missed meals</b><span>'+devices.length+' of '+limit+'</span></div>'+
-        '<ul class="push-devices">'+rows+'</ul></div>':'<p>No devices are set up for missed-meal alerts.</p>')+
+      (rows?'<div><div class="plan-head"><b>Alert devices</b><span>'+devices.length+' of '+limit+'</span></div>'+
+        '<ul class="push-devices">'+rows+'</ul></div>':'<p>No devices are set up for alerts.</p>')+
       button('notifications',icon('chevron-left',16)+'Notifications','secondary wide'));
   } finally {pending=false}
 }
@@ -772,30 +777,30 @@ function reviewDevice(id,trigger) {
   const current=Boolean(row.querySelector('em')),label=safe(row.querySelector('b').textContent);
   modal('Remove device?','<div><b>'+label+(current?' · This device':'')+'</b>'+
     '<small>'+safe(row.querySelector('small').textContent)+'</small></div>'+
-    '<p>Missed-meal alerts will stop on '+(current?'this device':'the selected device')+'. This won’t sign you out.</p>'+
+    '<p>All alerts will stop on '+(current?'this device':'the selected device')+'. This won’t sign you out.</p>'+
     button('removeDevice:'+safe(id),'Remove device','primary wide')+
     button('manageDevices','Cancel','secondary wide'));
 }
-// Keep the existing scope and push subscription. The original /sw.js treated
-// every push as a missed meal, so only send tests through the upgraded worker.
-const workerPath='/sw.js?push=test-v1';
+// Older workers treat unfamiliar payloads as missed meals. Keep the same
+// scope but require a compatible worker before enrolling in camera alerts.
+const workerPath='/sw.js?push=camera-v2';
 const registerWorker=()=>navigator.serviceWorker.register(workerPath,{scope:'/',updateViaCache:'none'});
-const handlesTests=worker=>worker?.scriptURL===location.origin+workerPath;
-const testReady=reg=>reg?.active?.state==='activated' && handlesTests(reg.active);
-async function testRegistration() {
+const handlesPush=worker=>worker?.scriptURL===location.origin+workerPath;
+const pushReady=reg=>reg?.active?.state==='activated' && handlesPush(reg.active);
+async function pushRegistration() {
   let timer,worker,check;
   const timeout=new Promise(resolve=>{timer=setTimeout(resolve,8000)});
   try {
     const registration=navigator.serviceWorker.getRegistration().then(reg=>
-      [reg?.active,reg?.waiting,reg?.installing].some(handlesTests)?reg:registerWorker());
+      [reg?.active,reg?.waiting,reg?.installing].some(handlesPush)?reg:registerWorker());
     const reg=await Promise.race([registration,timeout]);
-    if(!reg || testReady(reg)) return reg;
+    if(!reg || pushReady(reg)) return reg;
     // serviceWorker.ready can resolve while the old script is still active.
-    worker=[reg.installing,reg.waiting,reg.active].find(handlesTests);
+    worker=[reg.installing,reg.waiting,reg.active].find(handlesPush);
     if(!worker) return;
     const activated=new Promise(resolve=>{
       check=()=>{
-        if(testReady(reg)) resolve(reg);
+        if(pushReady(reg)) resolve(reg);
         else if(worker.state==='redundant') resolve();
       };
       worker.addEventListener('statechange',check);
@@ -822,7 +827,7 @@ async function testNotification() {
   try {
     const support=pushSupport();
     if(support) {error.textContent=support;return}
-    const reg=await testRegistration();
+    const reg=await pushRegistration();
     if(!current()) return;
     let subscription;
     try {subscription=await reg?.pushManager.getSubscription()}
@@ -831,7 +836,7 @@ async function testNotification() {
       return;
     }
     if(!current()) return;
-    if(!testReady(reg)) {
+    if(!pushReady(reg)) {
       error.textContent='No test was sent. Telltail couldn’t update notifications. Check your connection and try again.';
       return;
     }
@@ -850,7 +855,7 @@ async function testNotification() {
       const prefs=await api.notifications();
       if(!current()) return;
       notificationPanel(prefs);
-      sheet.querySelector('#error').textContent='This device’s subscription expired. Turn on Missed meals again.';
+      sheet.querySelector('#error').textContent='This device’s subscription expired. Turn on an alert again.';
     } else if(outcome==='authorization') error.textContent='The push service rejected Telltail’s sign-in.';
     else if(outcome==='rejected') error.textContent='The push service rejected this test. Try again later.';
     else error.textContent='Couldn’t confirm the test. Check your notifications before trying again.';
@@ -879,7 +884,8 @@ async function dropSubscription() {
 }
 async function changeNotifications(kind,on) {
   if(!inHousehold() || pending || !sheet.open || (kind==='householdAlerts' && isMember())) return;
-  const connecting=kind==='missed' && on;
+  const topic=kind==='missed'?'missedMeals':kind;
+  const connecting=kind!=='householdAlerts' && on;
   if(connecting && pushSupport()) return;
   const id=turn;
   pending=true;
@@ -898,9 +904,10 @@ async function changeNotifications(kind,on) {
         if(id===turn && sheet.open) notificationPanel(current,current.registered);
         return;
       }
+      const registration=topic==='cameraConnection'?await pushRegistration():await navigator.serviceWorker.getRegistration();
+      if(!registration?.active || (topic==='cameraConnection' && !pushReady(registration))) throw Error();
+      if(id!==turn || !sheet.open) return;
       const {publicKey}=await api.notifications({action:'prepare'});
-      const registration=await navigator.serviceWorker.getRegistration();
-      if(!registration?.active) throw Error();
       if(id!==turn || !sheet.open) return;
       const key=Uint8Array.from(atob(publicKey.replaceAll('-','+').replaceAll('_','/')+'='),c=>c.charCodeAt(0));
       const manager=registration.pushManager;
@@ -914,20 +921,20 @@ async function changeNotifications(kind,on) {
       sub??=await manager.subscribe({userVisibleOnly:true,applicationServerKey:key});
       if(id!==turn || !sheet.open) return;
       try {
-        prefs=await api.notifications({action:'enable',publicKey,subscription:sub.toJSON()});
+        prefs=await api.notifications({action:'enable',topic,publicKey,subscription:sub.toJSON()});
       } catch(e) {
         // Roll back a newly created subscription only on a definitive rejection.
         if(created && [409,422].includes(e.status)) await sub.unsubscribe().catch(()=>{});
         throw e;
       }
     } else {
-      prefs=await api.notifications({action:'disable'});
-      await dropSubscription();
+      prefs=await api.notifications({action:'disable',topic});
+      if(!prefs.registered) await dropSubscription();
     }
     const needsSetup=kind==='householdAlerts' && prefs.registered && await localSubscription()===null;
     if(id===turn && sheet.open) {
       notificationPanel(prefs,needsSetup);
-      const label=kind==='householdAlerts'?'Household alerts':'Missed meals';
+      const label=kind==='householdAlerts'?'Household alerts':kind==='missed'?'Missed meals':'Camera connection';
       sheet.querySelector('[role="switch"][aria-label="'+label+'"]')?.focus();
     }
   } catch(e) {
@@ -1302,7 +1309,7 @@ async function act(action,trigger) {
     case 'reviewDevice':return reviewDevice(arg,trigger);
     case 'removeDevice':return manageDevices(arg);
     case 'testNotification':return testNotification();
-    case 'householdAlerts':case 'missed':return changeNotifications(kind,arg==='on');
+    case 'householdAlerts':case 'missed':case 'cameraConnection':return changeNotifications(kind,arg==='on');
     case 'mode':return changeAnalysis({mode:arg});
     case 'household':return household();
     case 'stopSharing':
@@ -1433,8 +1440,10 @@ if ('serviceWorker' in navigator) {
   });
   registerWorker().catch(()=>notify('Offline mode unavailable.'));
   navigator.serviceWorker.addEventListener('message',({data})=>{
-    if(data?.type!=='open-meal' || !/^20\d\d-\d\d-\d\d$/.test(data.day) || pending || sheet.open) return;
-    if(state) read(data.day,'overview').catch(failure);
+    if(pending || sheet.open) return;
+    const camera=data?.type==='open-camera';
+    if(!camera && (data?.type!=='open-meal' || !/^20\d\d-\d\d-\d\d$/.test(data.day))) return;
+    if(state) read(camera?undefined:data.day,'overview').catch(failure);
     else boot();
   });
 }
