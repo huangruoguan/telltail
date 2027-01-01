@@ -222,7 +222,7 @@ test('configuration stays out of the template and Lambda environment', () => {
   template.resourceCountIs('AWS::Events::Rule', 0);
 });
 
-test('web adds only transactional diary, budget and notification access and send to the jobs queue', () => {
+test('web can read the exact household key, transact on diary, budget and notification keys and enqueue jobs', () => {
   assert.deepEqual(web.Role, role.attr('Arn'));
   assert.equal(role.ManagedPolicyArns, undefined);
   template.resourceCountIs('AWS::IAM::Policy', 0);
@@ -240,6 +240,9 @@ test('web adds only transactional diary, budget and notification access and send
     {Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: logs.attr('Arn')},
   ]);
   assert.deepEqual(webPolicy.PolicyDocument.Statement, [
+    {Effect: 'Allow', Action: 'dynamodb:GetItem', Resource: table.attr('Arn'),
+      Condition: {...source, Null: {'dynamodb:LeadingKeys': 'false'},
+        'ForAllValues:StringEquals': {'dynamodb:LeadingKeys': ['staging-v1']}}},
     {Effect: 'Allow', Action: 'dynamodb:GetItem', Resource: table.attr('Arn'), Condition: keys},
     {Effect: 'Allow', Action: 'dynamodb:UpdateItem', Resource: table.attr('Arn'),
       Condition: {...keys, 'ForAnyValue:StringEquals': {'dynamodb:EnclosingOperation': ['TransactWriteItems']}}},
@@ -393,6 +396,10 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
   const build = await send('GET','/version.json');
   assert.equal(build.headers['cache-control'],'no-store');
   assert.equal(JSON.parse(build.body).revision,process.env.TELLTAIL_REVISION?.slice(0,12) || '__TELLTAIL_BUILD__');
+  const guest=await send('GET','/api/v1/session');
+  assert.equal(guest.statusCode,200);
+  assert.deepEqual(JSON.parse(guest.body),{signedIn:false,demo:false});
+  assert.equal((await send('GET','/api/v1/diary')).statusCode,401);
   assert.equal(reads,0);
   const page = await send('GET', '/');
   assert.equal(page.statusCode, 200);

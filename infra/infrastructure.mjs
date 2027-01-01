@@ -13,6 +13,12 @@ export function additionalGrants(stack, state, jobs) {
       conditions: source(analysisName),
     })],
     web: state && [
+      // Check browser sessions without taking the household write lease.
+      new iam.PolicyStatement({
+        actions: ['dynamodb:GetItem'], resources: [state.tableArn],
+        conditions: {...source(functionName), Null: {'dynamodb:LeadingKeys': 'false'},
+          'ForAllValues:StringEquals': {'dynamodb:LeadingKeys': ['staging-v1']}},
+      }),
       new iam.PolicyStatement({
         actions: ['dynamodb:GetItem'], resources: [state.tableArn], conditions: keys,
       }),

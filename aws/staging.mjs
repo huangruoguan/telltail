@@ -1,14 +1,16 @@
 import {DatabaseSync} from 'node:sqlite';
 import {Readable} from 'node:stream';
-import {createApp,diaryWriteBytes,isPublicAsset} from '../backend/server.mjs';
-import {vault} from '../backend/auth.mjs';
+import {createApp,diaryWriteBytes,isPublicAsset,responseHeaders,signedOutReply} from '../backend/server.mjs';
+import {hash,vault} from '../backend/auth.mjs';
+import {householdAccess,householdStore} from '../backend/household.mjs';
+import {ringRealm} from '../backend/ring-staging.mjs';
 import {verifiedNotification} from '../backend/ring.mjs';
 import {analysisJobs} from '../backend/analysis-jobs.mjs';
-import {clockKey} from '../backend/meal-clock.mjs';
+import {clockKey,notificationKey} from '../backend/meal-clock.mjs';
 import {deliverNotifications,mealNotifications,runMealClock} from '../backend/notifications.mjs';
 
 // Rehydrate one household's encrypted state and synchronous repositories
-// per invocation, including short-lived login continuations. No Lambda disk.
+// only when needed, including short-lived login continuations. No Lambda disk.
 const maps=['google','pending','redirects','exchanges','used'];
 const tables={
   sessions:['digest','owner','idle','expiry'],
@@ -25,6 +27,8 @@ const dynamic=new Set(['POST /api/v1/analysis','GET /auth/google','GET /auth/cal
   'POST /api/v1/ring/cancel','POST /api/v1/ring/refresh','GET /api/v1/diary','POST /api/v1/diary']);
 const error=statusCode=>({statusCode,headers:{'cache-control':'no-store','content-type':'application/json'},
   body:'{"error":"Staging request unavailable."}'});
+const browserHeaders=Object.fromEntries(Object.entries(responseHeaders(true)).map(([k,v])=>[k.toLowerCase(),v]));
+const recordContext=(host,id,key)=>'telltail:analysis:v1:'+host+':'+id+':'+key;
 
 // A legacy Lambda must fail closed if it encounters a household snapshot.
 // Otherwise it can discard the new table and create an empty second diary.
@@ -46,6 +50,29 @@ function restore(db,data) {
     for(const row of data?.[table]??[])
       insert.run(...columns.map(c=>c==='body'?Buffer.from(row.body,'base64'):row[c]));
   }
+}
+// Reuse the ordinary session and membership checks on a disposable copy.
+// Neither an idle-time refresh nor a legacy upgrade can escape this lookup.
+async function needsBrowserLease({sid,flow,device},store,host,config,clock) {
+  const data=await store.read('staging-v1');
+  if(!data) return false;
+  const crypto=vault(config.secret);
+  const state=unpack(crypto,data,host);
+  if(flow) {
+    const digest=hash(flow);
+    return state.google?.some(([id,item])=>id===digest && item.expires>clock());
+  }
+  const db=new DatabaseSync(':memory:');
+  try {
+    const home=householdStore({db,crypto,realm:ringRealm(config.ringConfig),restore:()=>restore(db,state)});
+    const access=householdAccess({store:home,crypto,ownerEmail:config.ringConfig.ownerEmail,clock});
+    if(access.session(sid)) return true;
+    if(!device) return false;
+    const prefs=await store.read(notificationKey);
+    if(!prefs) return false;
+    const id=hash(device);
+    return crypto.open(prefs,recordContext(host,home.id,notificationKey)).devices.some(d=>d.id===id);
+  } finally {db.close()}
 }
 function snapshot(db,flows,now) {
   const state={};
@@ -121,7 +148,20 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
       if(path==='/ring/webhook' && !/^sha256=[a-f0-9]{64}$/i.test(incoming['x-signature']??'')) return error(401);
       const headers={...incoming,cookie:(event.cookies??[]).join('; ')};
       const url=path+(query?'?'+query:'');
-      const cfg=await configuration();
+      let cfg;
+      if(!internal && !asset) {
+        const reply=await signedOutReply({method,path,headers,origin},async credentials=>{
+          cfg=await configuration();
+          if(!cfg) throw Error('Configuration unavailable');
+          return needsBrowserLease(credentials,store,host,cfg,clock);
+        });
+        if(reply) return {
+          statusCode:reply.status,
+          headers:{...browserHeaders,...(reply.location?{location:reply.location}:{'content-type':'application/json; charset=utf-8'})},
+          ...(reply.cookies?{cookies:reply.cookies}:{}),body:reply.location?'':JSON.stringify(reply.body)
+        };
+      }
+      cfg??=await configuration();
       if(!cfg) return error(503);
       db=new DatabaseSync(':memory:');
       if(asset) {
@@ -146,7 +186,7 @@ export function stagingHandler({origin,configuration,store,enqueue,clock=Date.no
       const changes=new Map();
       let jobs,context,notifications,testDelivery;
       const analysis=enqueue && ((home,ring)=>{
-        context=key=>'telltail:analysis:v1:'+host+':'+home.id+':'+key;
+        context=key=>recordContext(host,home.id,key);
         const options={home,ring,clock,enqueue,request:cfg.ringConfig.request,
           async read(key) {
             if(changes.has(key)) return changes.get(key);

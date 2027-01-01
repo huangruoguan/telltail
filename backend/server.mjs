@@ -52,8 +52,52 @@ function sendTheme(res,range) {
 // A plan can contain one named serving per minute. Only schedule writes need
 // the larger envelope. All other JSON requests keep their original ceiling.
 export const diaryWriteBytes=256*1024;
-function cookies(req) {
-  return Object.fromEntries((req.headers.cookie || '').split(/; */).map(v => v.split('=')));
+function cookies(headers) {
+  return Object.fromEntries((headers.cookie || '').split(/; */).map(v => v.split('=')));
+}
+function browserCookies(secure) {
+  const cookieName=secure?'__Host-telltail':'telltail';
+  const flowName=cookieName+'-signin',linkName=cookieName+'-ring',deviceName=cookieName+'-push';
+  const cookie=(name,value,ttl)=>name+'='+value+'; Path=/; Max-Age='+ttl+'; HttpOnly; SameSite=Lax'+(secure?'; Secure':'');
+  const clear=jar=>[cookieName,flowName,linkName,...(jar[deviceName]?[deviceName]:[])].map(name=>cookie(name,'',0));
+  return {cookieName,flowName,linkName,deviceName,cookie,clear};
+}
+export function responseHeaders(secure) {
+  return {
+    'Cache-Control':'private, no-store',
+    'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+    'X-Content-Type-Options':'nosniff',
+    'Referrer-Policy':'no-referrer',
+    'X-Frame-Options':'DENY',
+    'Cross-Origin-Resource-Policy':'same-origin',
+    'Permissions-Policy':'camera=(), microphone=(), geolocation=()',
+    ...(secure?{'Strict-Transport-Security':'max-age=31536000'}:{})
+  };
+}
+const validPost=(headers,origin)=>headers.origin===origin && headers['x-telltail']==='1';
+const signInRequired='Sign in to view your diary.';
+const signInFailed='/?signin=failed';
+const signedOut=(demo,linking)=>({signedIn:false,demo,...(linking?{linking:true}:{})});
+
+// Only short-circuit browser requests that cannot use the household. A positive
+// lookup never grants access. The handler checks again against the locked state.
+export async function signedOutReply({method,path,headers,origin},needsLease) {
+  const logout=path==='/auth/logout',callback=path==='/auth/callback';
+  if(!logout && !callback && !path.startsWith('/api/v1/')) return;
+  if(method==='POST' && !validPost(headers,origin)) return {status:403,body:{error:'Invalid request.'}};
+  const {cookieName,flowName,linkName,deviceName,cookie,clear}=browserCookies(true);
+  const jar=cookies(headers);
+  if(callback) {
+    const flow=jar[flowName];
+    if(flow && await needsLease({flow})) return;
+    return {status:303,location:signInFailed,cookies:[cookie(flowName,'',0)]};
+  }
+  // Even after session expiry an explicit logout must revoke this installation.
+  const sid=jar[cookieName],device=logout && jar[deviceName];
+  if((sid || device) && await needsLease({sid,device})) return;
+  if(logout) return {status:200,body:{ok:true},cookies:clear(jar)};
+  if(path==='/api/v1/session') return {status:200,body:signedOut(false,jar[linkName])};
+  return {status:401,body:{error:signInRequired}};
 }
 async function readBody(req,type,limit=8192) {
   requireThat(req.headers['content-type']?.split(';')[0].trim().toLowerCase() === type,415);
@@ -79,11 +123,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
   if (ringConfig && (demo || !secure)) throw new Error('Ring staging requires HTTPS and Google sign-in.');
   if (demo && (clientID || clientSecret)) throw new Error('Keep demo and real logins separate');
   if (!demo && (!clientID || !clientSecret)) throw new Error('Google OAuth client ID and secret required.');
-  const cookieName = secure ? '__Host-telltail' : 'telltail';
-  const flowName = cookieName + '-signin';
-  const linkName = cookieName + '-ring';
-  const deviceName = cookieName + '-push';
-  const cookie = (name,value,ttl) => name+'='+value+'; Path=/; Max-Age='+ttl+'; HttpOnly; SameSite=Lax'+(secure?'; Secure':'');
+  const {cookieName,flowName,linkName,deviceName,cookie,clear:clearCookies}=browserCookies(secure);
   const crypto = vault(secret);
   const home=ringConfig && householdStore({db,crypto,realm:ringRealm(ringConfig),restore:continuation?.restore});
   const ring=home && ringStaging({store:home,clock,config:ringConfig,continuation});
@@ -101,14 +141,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
       res.end(JSON.stringify(data));
     };
     const go = location => {res.writeHead(303,{Location:location});res.end()};
-    res.setHeader('Cache-Control','private, no-store');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
-    res.setHeader('X-Content-Type-Options','nosniff');
-    res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('X-Frame-Options','DENY');
-    res.setHeader('Cross-Origin-Resource-Policy','same-origin');
-    res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-    if (secure) res.setHeader('Strict-Transport-Security','max-age=31536000');
+    for(const [name,value] of Object.entries(responseHeaders(secure))) res.setHeader(name,value);
     try {
       requireThat(req.headers.host === site.host,403);
       const {pathname:path,searchParams:query,origin:target} = new URL(req.url,origin);
@@ -126,8 +159,8 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         await jobs?.admit(received);
         return send(200,{ok:true});
       }
-      if (!get) requireThat(post && req.headers.origin===origin && req.headers['x-telltail']==='1',403);
-      const jar = cookies(req);
+      if (!get) requireThat(post && validPost(req.headers,origin),403);
+      const jar = cookies(req.headers);
       const sid = jar[cookieName];
       if (get && assets.has(path)) {
         const content = readFileSync(new URL('../web'+(path==='/'?'/index.html':path),import.meta.url));
@@ -144,7 +177,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         res.setHeader('Set-Cookie',clear);
         let identity;
         try {identity = await google.finish(jar[flowName],query)}
-        catch {return go('/?signin=failed')}
+        catch {return go(signInFailed)}
         // Reauthentication preserves this device only for the same verified
         // account and sharing grant, including after an idle session expires.
         logins.revoke(sid);
@@ -158,7 +191,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         const clearDevice=changed?[cookie(deviceName,'',0)]:[];
         if(!next) {
           res.setHeader('Set-Cookie',[clear,cookie(cookieName,'',0),cookie(linkName,'',0),...clearDevice]);
-          return go('/?signin=failed');
+          return go(signInFailed);
         }
         res.setHeader('Set-Cookie',[clear,cookie(cookieName,next,sessionLifetime),...clearDevice]);
         return go('/');
@@ -182,16 +215,16 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         if(jar[deviceName]) await jobs?.notifications?.revoke(jar[deviceName],access.session(sid));
         logins.revoke(sid);
         if(user==='owner') ring?.cancel(jar[linkName]);
-        res.setHeader('Set-Cookie',[cookie(cookieName,'',0),cookie(flowName,'',0),cookie(linkName,'',0),
-          ...(jar[deviceName]?[cookie(deviceName,'',0)]:[])]);
+        res.setHeader('Set-Cookie',clearCookies(jar));
         return send(200,{ok:true});
       }
       if (get && path==='/api/v1/session') {
-        const result={signedIn:Boolean(user),demo};
-        if(ring && jar[linkName] && !member) result.linking=user ? (ring.preview(jar[linkName])??{expired:true}) : true;
+        if(!user) return send(200,signedOut(demo,ring && jar[linkName]));
+        const result={signedIn:true,demo};
+        if(ring && jar[linkName] && !member) result.linking=ring.preview(jar[linkName])??{expired:true};
         return send(200,result);
       }
-      requireThat(user,401,'Sign in to view your diary.');
+      requireThat(user,401,signInRequired);
       if(get && path==='/api/v1/theme.m4a') return sendTheme(res,req.headers.range);
       if(jobs?.notifications && path==='/api/v1/notifications') {
         const command=post?await payload(req):undefined;

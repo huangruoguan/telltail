@@ -60,11 +60,21 @@ function harness(t,override={},aws=false) {
     googleRequest,ringConfig:{...config,request},...override};
   const app=createApp({db,origin,...cfg,clock:()=>env.now});
   t.after(()=>{app.emit('close');db.close()});
-  const rows=new Map(),queue=[],reads=[];
+  const rows=new Map(),queue=[],reads=[],writes=[];
   const store={
-    async claim(){if(env.busy) throw Error('Busy'); return {data:env.blob}},
-    async read(key){reads.push(key);return rows.get(key)},
+    async claim(){
+      writes.push('claim');
+      if(env.busy) throw Error('Busy');
+      env.beforeClaim?.();
+      return {data:env.blob};
+    },
+    async read(key){
+      reads.push(key);
+      if(env.readFailure) throw Error('Read failed');
+      return key==='staging-v1'?env.blob:rows.get(key);
+    },
     async finish(lock,bytes,updates=[]){
+      writes.push('finish');
       if(env.failed) throw Error('Failure');
       if(bytes) env.blob=bytes;
       for(const [key,value] of updates) rows.set(key,value);
@@ -128,9 +138,99 @@ function harness(t,override={},aws=false) {
       data:{id,type,attributes:{source,timestamp:at,sub_type:'human'}}},null,1);
     return send('/ring/webhook',{raw,headers:{'x-signature':sig(raw)}});
   };
-  return {env,calls,db,send,login,exchange,redirect,post,session,diary,link,choose,event,queue,rows,reads,
+  return {env,calls,db,send,login,exchange,redirect,post,session,diary,link,choose,event,queue,rows,reads,writes,
     tick:()=>run({mealClock:'v1'}),broker:analysisJob=>run({analysisJob})};
 }
+
+test('anonymous browser requests do not read, write or wait for the household',async t=>{
+  const h=harness(t,{},'analysis');
+  h.env.busy=h.env.readFailure=true;
+  const session=await h.send('/api/v1/session',{cookie:'other=value; __Host-telltail-push=device'});
+  assert.equal(session.status,200);
+  assert.deepEqual(session.body,{signedIn:false,demo:false});
+  assert.equal(session.headers['cache-control'],'private, no-store');
+  assert.equal(session.headers['strict-transport-security'],'max-age=31536000');
+  assert.deepEqual(await h.session('__Host-telltail-ring=handle'),{signedIn:false,demo:false,linking:true});
+  for(const path of ['diary','household','notifications','theme.m4a']) {
+    const r=await h.send('/api/v1/'+path);
+    assert.equal(r.status,401);
+    assert.deepEqual(r.body,{error:'Sign in to view your diary.'});
+  }
+  for(const path of ['analysis','diary','household','notifications','ring/confirm','ring/refresh','ring/cancel','warnings/dismiss'])
+    assert.equal((await h.post(path,'')).status,401);
+  assert.equal((await h.post('diary','__Host-telltail=untrusted',{},'https://other.example')).status,403);
+  assert.equal((await h.send('/auth/logout',{raw:'{}'})).status,403);
+  const logout=await h.send('/auth/logout',{raw:'{}',headers:{origin,'x-telltail':'1'}});
+  assert.equal(logout.status,200);
+  assert.equal(logout.headers['Set-Cookie'].length,3);
+  for(const cookie of logout.headers['Set-Cookie']) assert.match(cookie,/Max-Age=0; HttpOnly; SameSite=Lax; Secure/);
+  assert.deepEqual(h.reads,[]);
+  assert.deepEqual(h.writes,[]);
+  assert.deepEqual(h.queue,[]);
+  assert.deepEqual(h.calls,[]);
+});
+
+test('unknown, revoked and idle session cookies only read the household and never rewrite it',async t=>{
+  const h=harness(t,{},true);
+  const revoked=await h.login();
+  assert.equal((await h.send('/auth/logout',{cookie:revoked,raw:'{}',headers:{origin,'x-telltail':'1'}})).status,200);
+  const active=await h.login(),saved=h.env.blob;
+  h.reads.length=h.writes.length=0;
+  h.env.busy=true;
+  for(const cookie of ['__Host-telltail='+randomBytes(32).toString('base64url'),revoked,active]) {
+    if(cookie===active) h.env.now+=7*86400000;
+    assert.deepEqual(await h.session(cookie),{signedIn:false,demo:false});
+    assert.equal((await h.send('/api/v1/diary',{cookie})).status,401);
+    assert.equal((await h.post('household',cookie)).status,401);
+  }
+  assert.deepEqual(h.reads,Array(9).fill('staging-v1'));
+  h.env.readFailure=true;
+  assert.equal((await h.send('/api/v1/session',{cookie:active})).status,503);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.env.blob,saved);
+});
+
+test('only a pending Google callback takes the lease and a failed callback is consumed once',async t=>{
+  const h=harness(t,{},true);
+  const begin=await h.send('/auth/google');
+  const pending=begin.headers['Set-Cookie'].split(';')[0];
+  const callback=async cookie=>{
+    const r=await h.send('/auth/callback?error=cancelled',{cookie});
+    assert.equal(r.status,303);
+    assert.equal(r.headers.Location,'/?signin=failed');
+    assert.match(r.headers['Set-Cookie'],/^__Host-telltail-signin=;.*Max-Age=0/);
+  };
+  assert.deepEqual(h.writes,['claim','finish']);
+  h.writes.length=0;
+  await callback('');
+  assert.deepEqual(h.reads,[]);
+  await callback('__Host-telltail-signin=unknown');
+  assert.deepEqual(h.writes,[]);
+  await callback(pending);
+  assert.deepEqual(h.writes,['claim','finish']);
+  h.writes.length=0;
+  await callback(pending);
+  assert.deepEqual(h.writes,[]);
+  const next=await h.send('/auth/google');
+  h.env.now+=10*minute;
+  h.writes.length=0;
+  await callback(next.headers['Set-Cookie'].split(';')[0]);
+  assert.deepEqual(h.writes,[]);
+});
+
+test('a session revoked between the check and the lease cannot authorize a diary request',async t=>{
+  const h=harness(t,{},true);
+  const cookie=await h.login(),prior=h.env.blob;
+  await h.send('/auth/logout',{cookie,raw:'{}',headers:{origin,'x-telltail':'1'}});
+  const revoked=h.env.blob;
+  h.env.blob=prior;
+  h.env.beforeClaim=()=>{h.env.blob=revoked};
+  h.reads.length=h.writes.length=0;
+  assert.equal((await h.send('/api/v1/diary',{cookie})).status,401);
+  assert.deepEqual(h.reads,['staging-v1']);
+  assert.deepEqual(h.writes,['claim','finish']);
+  assert.equal((await h.session(cookie)).signedIn,false);
+});
 
 test('AWS pilot keeps Google, Ring and camera state across cold starts and never acknowledges a failed write',async t=>{
   const h=harness(t,{},true);
@@ -386,7 +486,7 @@ test('ambiguous or mismatched legacy state stays untouched',async t=>{
     broken(before);
     const bytes=key.seal(before,legacyContext);
     h.env.blob=bytes;
-    assert.equal((await h.send('/api/v1/session')).status,503);
+    assert.equal((await h.send('/api/v1/session',{cookie:'__Host-telltail=old-session'})).status,503);
     assert.deepEqual(h.env.blob,bytes);
   }
   assert.equal(h.calls.length,0);
@@ -715,6 +815,27 @@ async function clockPilot(t,override={}) {
   const endpoint=name=>({...subscription,endpoint:'https://web.push.apple.com/'+name});
   return {...h,enroll,subscribe,subscription,sent,status,hint,tickAt:tick,savePlan,invite,opt,endpoint};
 }
+
+test('signed-out logout only takes the lease to revoke a real device',async t=>{
+  const h=await clockPilot(t);
+  const device=(await h.subscribe()).split('; ').at(-1);
+  const session=h.cookie.split('; ').find(c=>c.startsWith('__Host-telltail='));
+  const logout=cookie=>h.send('/auth/logout',{cookie,raw:'{}',headers:{origin,'x-telltail':'1'}});
+  h.e.now+=7*86400000;
+  h.writes.length=0;
+  assert.deepEqual(await h.session(session+'; '+device),{signedIn:false,demo:false});
+  assert.equal((await logout('__Host-telltail-push=unknown')).status,200);
+  assert.deepEqual(h.writes,[]);
+  const result=await logout(device);
+  assert.equal(result.status,200);
+  assert.match(result.headers['Set-Cookie'].at(-1),/^__Host-telltail-push=;.*Max-Age=0/);
+  assert.deepEqual(h.writes,['claim','finish']);
+  h.writes.length=0;
+  assert.equal((await logout(device)).status,200);
+  assert.deepEqual(h.writes,[]);
+  assert.equal((await h.status(await h.login())).deviceCount,0);
+  assert.equal(h.sent.length,0);
+});
 
 test('an existing single-member home keeps its grant, signed-in devices, alerts, camera and plan',async t=>{
   const secret=randomBytes(32).toString('base64'),key=vault(secret);
@@ -2124,7 +2245,7 @@ test('a plan save reads one local day even for many meals or a historical URL an
     const r=await h.post('diary?day=2026-12-29',cookie,{revision:view.revision,command});
     if(cookie===member) {
       assert.equal(r.status,403);
-      assert.deepEqual(h.reads,[]);
+      assert.deepEqual(h.reads,['staging-v1']);
       assert.equal(h.rows.get(today),original);
       continue;
     }
@@ -2132,14 +2253,14 @@ test('a plan save reads one local day even for many meals or a historical URL an
     assert.equal(r.body.day,'2026-12-30');
     assert.equal(r.body.meals.length,96);
     assert.deepEqual(r.body.meals.filter(m=>m.ate).map(m=>m.name),['Serving 32']);
-    assert.deepEqual(h.reads,['ANALYSIS#STATE',today]);
+    assert.deepEqual(h.reads,['staging-v1','ANALYSIS#STATE',today]);
     assert.equal(h.rows.get(today),original);
     assert.doesNotMatch(JSON.stringify(r.body),/priorCoverage|mealCoverage|watched|headDown":\[/);
   }
   h.reads.length=0;
   const older=await h.send('/api/v1/diary?day=2026-12-29',{cookie:h.cookie});
   assert.equal(older.body.day,'2026-12-29');
-  assert.deepEqual(h.reads,['ANALYSIS#STATE','DIARY#2026-12-29']);
+  assert.deepEqual(h.reads,['staging-v1','ANALYSIS#STATE','DIARY#2026-12-29']);
   assert.equal(older.body.meals.some(m=>m.ate),false);
 });
 
@@ -2314,7 +2435,7 @@ test('dismissing a household warning preserves the encrypted evidence, skips, li
   const before=await h.view();
   // The household lease supplies the plan. Both amber cards share the
   // same analysis ledger and selected day's evidence.
-  assert.deepEqual(h.reads,['ANALYSIS#STATE','DIARY#2026-12-30']);
+  assert.deepEqual(h.reads,['staging-v1','ANALYSIS#STATE','DIARY#2026-12-30']);
   const {system,'meal:breakfast':id}=before.overview.actions;
   assert.ok(system && id && id!==system);
   assert.equal(before.analysis.blocked,'daily');
@@ -2365,7 +2486,7 @@ test('dismissing a household warning preserves the encrypted evidence, skips, li
   assert.deepEqual(h.rows.get(day),saved);
   h.reads.length=0;
   assert.deepEqual((await h.view()).overview,after.overview);
-  assert.deepEqual(h.reads,['ANALYSIS#STATE','DIARY#2026-12-30']);
+  assert.deepEqual(h.reads,['staging-v1','ANALYSIS#STATE','DIARY#2026-12-30']);
   assert.equal(await h.limits(defaultLimits),200);
   await h.tickAt(62);
   const cleared=await h.view();
