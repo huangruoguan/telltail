@@ -375,8 +375,8 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
       return {clientID: 'test', clientSecret: 'test', secret: Buffer.alloc(32).toString('base64')};
     },
   });
-  const send = (method, rawPath) => handle({
-    version: '2.0', rawPath, headers: {host},
+  const send = (method, rawPath, rawQueryString='') => handle({
+    version: '2.0', rawPath, rawQueryString, headers: {host},
     requestContext: {domainName: host, http: {method}},
   });
   assert.equal((await send('POST', '/ring/webhook')).statusCode, 401);
@@ -408,6 +408,11 @@ test('the packaged receiver serves the PWA and rejects unsigned motion before re
   assert.equal((await send('GET', '/assets/unknown.webp')).statusCode, 404);
   assert.equal((await send('GET', '/assets/unknown.jpg')).statusCode, 404);
   const cache=readFileSync(join(unpacked, 'web/sw.js'), 'utf8');
+  const worker=await send('GET','/sw.js','push=test-v1');
+  assert.equal(worker.statusCode,200);
+  assert.equal(worker.headers['content-type'],'text/javascript');
+  assert.equal(Buffer.from(worker.body,worker.isBase64Encoded?'base64':'utf8').toString(),cache);
+  assert.match(cache,/Telltail test/);
   assert.match(cache, /'\/assets\/ring\.jpg'/);
   assert.match(cache, /'\/assets\/meal-icons\.png'/);
 });

@@ -79,7 +79,9 @@ The [coordinator](../backend/notifications.mjs) samples the selected camera at o
 
 The clock releases the lease for Ring metadata requests and rechecks the latest evidence and permissions before recording a delivery claim. It attempts at most one push per local date, stable meal ID and eligible device. A lost response is never replayed, so a failed send can leave the in-app result as the only record. The encrypted meal alert includes only a standard meal label, date and opaque tag. The service worker opens the selected date without accepting a destination URL.
 
-The owner can send one test per device every 10 seconds. The page checks that the active service worker understands test messages. The server selects the enrolled device by its cookie, commits the test time in encrypted notification state and releases the lease before sending. The same Web Push sender encrypts a test marker and random tag. A test skips Ring and GPT, leaves meal delivery claims intact and reports push service acceptance separately from receipt on the phone.
+The owner can send one test per device every 10 seconds. The page waits up to eight seconds for a worker that supports tests (`/sw.js?push=test-v1`) to become active on the existing root registration. It stops before sending if the old worker could mistake a test for a missed meal. Offline caching of public files starts separately after activation. A missing icon or full cache cannot block the notification update.
+
+The server selects the enrolled device by its cookie, commits the test time in encrypted notification state and releases the lease before sending. The same Web Push sender encrypts a test marker and random tag. A test skips Ring and GPT, leaves meal delivery claims intact and reports push service acceptance separately from receipt on the phone.
 
 ## Delivery
 

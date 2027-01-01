@@ -1,9 +1,10 @@
 // Cache only the public UI. Never intercept login redirects, API calls or media.
 const version = 'telltail-shell-__TELLTAIL_BUILD__';
-// Older workers treat every push as a missed meal. The page checks for
-// support before requesting a test during a rolling app update.
+let warming;
 self.addEventListener('message',event=>{
+  // Keep tabs from the previous release working during a rolling update.
   if(event.data?.type==='can-test-notification') event.ports[0]?.postMessage('ready');
+  if(event.data?.type==='cache-shell') event.waitUntil(warming??=warmShell().catch(()=>{}));
 });
 // A push never carries a URL, camera name, diary text or account identity.
 self.addEventListener('push',event=>event.waitUntil((async()=>{
@@ -36,24 +37,31 @@ const assets = ['/', '/styles.css', '/app.js', '/client.js', '/manifest.webmanif
   '/assets/portrait.webp', '/assets/wordmark.webp', '/assets/paper.webp', '/assets/mealtime.webp',
   '/assets/journal.webp', '/assets/meal-icons.png', '/assets/icons.svg', '/assets/ring.jpg', '/assets/icon-180.png',
   '/assets/icon-192.png', '/assets/icon-512.png'];
-self.addEventListener('install', event => event.waitUntil(
-  caches.open(version).then(cache => cache.addAll(assets)).then(() => self.skipWaiting())
-));
-self.addEventListener('activate', event => event.waitUntil((async () => {
+// Push must work even when an icon is unavailable or storage is full.
+self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
+self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+async function warmShell() {
+  // Only after activation, reuse the page's downloads and avoid a request burst.
+  const cache=await caches.open(version);
+  for (const path of assets) {
+    try { await cache.add(new Request(path,{cache:'force-cache',redirect:'error'})); }
+    catch { /* Cache other public assets independently. */ }
+  }
   for (const key of await caches.keys()) {
     if (key.startsWith('telltail-shell-') && key !== version) await caches.delete(key);
   }
-  await self.clients.claim();
-})()));
+}
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.search || !assets.includes(url.pathname)) return;
   event.respondWith((async () => {
-    const cache = await caches.open(version);
-    try {
-      const result = await fetch(event.request);
-      if (result.ok && !result.redirected) await cache.put(event.request, result.clone());
-      return result;
-    } catch { return cache.match(event.request); }
+    let result;
+    try { result=await fetch(event.request); }
+    catch { return await caches.match(event.request,{cacheName:version}) || Response.error(); }
+    if (result.ok && !result.redirected) {
+      try { await (await caches.open(version)).put(event.request,result.clone()); }
+      catch { /* The network response is still usable without offline storage. */ }
+    }
+    return result;
   })());
 });

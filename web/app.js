@@ -669,17 +669,37 @@ async function openNotifications() {
     if(id===turn) notificationPanel(enabled,pushSupport());
   } finally {pending=false}
 }
-async function supportsTest(worker) {
-  // A previous service worker would display a false missed-meal alert.
-  const {port1,port2}=new MessageChannel();
-  let timer;
+// Keep the existing scope and push subscription. The original /sw.js treated
+// every push as a missed meal, so only send tests through the upgraded worker.
+const workerPath='/sw.js?push=test-v1';
+const registerWorker=()=>navigator.serviceWorker.register(workerPath,{scope:'/',updateViaCache:'none'});
+const handlesTests=worker=>worker?.scriptURL===location.origin+workerPath;
+const testReady=reg=>reg?.active?.state==='activated' && handlesTests(reg.active);
+async function testRegistration() {
+  let timer,worker,check;
+  const timeout=new Promise(resolve=>{timer=setTimeout(resolve,8000)});
   try {
-    return await new Promise(resolve=>{
-      timer=setTimeout(()=>resolve(false),3000);
-      port1.onmessage=event=>resolve(event.data==='ready');
-      worker.postMessage({type:'can-test-notification'},[port2]);
+    const registration=navigator.serviceWorker.getRegistration().then(reg=>
+      [reg?.active,reg?.waiting,reg?.installing].some(handlesTests)?reg:registerWorker());
+    const reg=await Promise.race([registration,timeout]);
+    if(!reg || testReady(reg)) return reg;
+    // serviceWorker.ready can resolve while the old script is still active.
+    worker=[reg.installing,reg.waiting,reg.active].find(handlesTests);
+    if(!worker) return;
+    const activated=new Promise(resolve=>{
+      check=()=>{
+        if(testReady(reg)) resolve(reg);
+        else if(worker.state==='redundant') resolve();
+      };
+      worker.addEventListener('statechange',check);
+      check();
     });
-  } finally {clearTimeout(timer);port1.close()}
+    return await Promise.race([activated,timeout]);
+  } catch {return}
+  finally {
+    clearTimeout(timer);
+    if(check) worker.removeEventListener('statechange',check);
+  }
 }
 async function testNotification() {
   const send=sheet.querySelector('[data-action="testNotification"]');
@@ -688,24 +708,31 @@ async function testNotification() {
   const current=()=>id===turn && sheet.open && send.isConnected;
   pending=true;
   send.disabled=true;
-  label.textContent='Sending…';
+  label.textContent='Preparing…';
   feedback.textContent='';
   const error=sheet.querySelector('#error');
   error.textContent='';
   try {
     const support=pushSupport();
     if(support) {error.textContent=support;return}
-    const reg=await navigator.serviceWorker.getRegistration();
-    if(!reg?.active || !await supportsTest(reg.active)) {
-      error.textContent='Refresh Telltail to finish updating, then try again.';
+    const reg=await testRegistration();
+    if(!current()) return;
+    let subscription;
+    try {subscription=await reg?.pushManager.getSubscription()}
+    catch {
+      if(current()) error.textContent='No test was sent. Telltail couldn’t check this device’s subscription. Try again.';
       return;
     }
-    const subscription=await reg.pushManager.getSubscription();
+    if(!current()) return;
+    if(!testReady(reg)) {
+      error.textContent='No test was sent. Telltail couldn’t update notifications. Check your connection and try again.';
+      return;
+    }
     if(window.Notification.permission!=='granted' || !subscription) {
       error.textContent='Turn Missed meals off and back on to reconnect this device.';
       return;
     }
-    if(!current()) return;
+    label.textContent='Sending…';
     const {outcome}=await api.notifications({action:'test'});
     if(!current()) return;
     if(outcome==='accepted') feedback.textContent='Test sent. Look for “Telltail test” on this device.';
@@ -1224,7 +1251,10 @@ window.addEventListener('pageshow',()=>checkBuild());
 sheet.addEventListener('close',applyUpdate);
 setInterval(()=>{applyUpdate(); refresh()},30000);
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(()=>notify('Offline mode unavailable.'));
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    navigator.serviceWorker.controller?.postMessage({type:'cache-shell'});
+  });
+  registerWorker().catch(()=>notify('Offline mode unavailable.'));
   navigator.serviceWorker.addEventListener('message',({data})=>{
     if(data?.type!=='open-meal' || !/^20\d\d-\d\d-\d\d$/.test(data.day) || pending || sheet.open) return;
     if(state) read(data.day,'overview').catch(failure);

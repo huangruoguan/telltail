@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {probeRing} from '../ring-coverage.mjs';
+import {isPublicAsset} from '../server.mjs';
 
 const at=Date.parse('2027-01-01T09:00:00Z');
 const info={device:'cam',token:'private',hardwareID:'test',from:at};
@@ -83,4 +84,55 @@ test('the service worker shows a private missed meal and only opens the same app
   assert.doesNotMatch(JSON.stringify(alerts[2]),/snack|meal|https|2027/i);
   await event('notificationclick',{notification:{...alerts[2],close(){}}});
   assert.deepEqual(opened,['/#meal-'+day,'/','/']);
+});
+
+test('push activates before offline caching and an unavailable asset cannot block the rest',async()=>{
+  const handlers={},calls=[],paths=[],removed=[];
+  const self={addEventListener:(name,f)=>{handlers[name]=f},skipWaiting:async()=>calls.push('install'),
+    clients:{claim:async()=>calls.push('activate')},registration:{showNotification:async title=>calls.push(title)}};
+  const caches={open:async()=>{calls.push('cache');return {async add(request){
+    const path=new URL(request.url).pathname;
+    paths.push(path);
+    if(path==='/assets/portrait.webp') throw Error('429');
+  }}},keys:async()=>['unrelated','telltail-shell-old','telltail-shell-new'],delete:async key=>removed.push(key)};
+  const source=readFileSync(new URL('../../web/sw.js',import.meta.url),'utf8').replace('__TELLTAIL_BUILD__','new');
+  runInNewContext(source,{self,caches,Request:class extends Request {
+    constructor(path,options){super(new URL(path,'https://test.example.org'),options)}
+  }});
+  async function fire(type,data) {
+    let work;
+    handlers[type]({data,waitUntil:p=>{work=p}});
+    await work;
+  }
+  await fire('install');
+  await fire('activate');
+  await fire('push',{json:()=>({type:'test'})});
+  assert.deepEqual(calls,['install','activate','Telltail test']);
+  await fire('message',{type:'cache-shell'});
+  await fire('message',{type:'cache-shell'});
+  assert.equal(calls.filter(c=>c==='cache').length,1);
+  assert.ok(paths.includes('/assets/portrait.webp') && paths.includes('/assets/icon-512.png'));
+  assert.ok(paths.every(isPublicAsset));
+  assert.deepEqual(removed,['telltail-shell-old']);
+});
+
+test('unavailable offline storage leaves push, online pages and private routes alone',async()=>{
+  const handlers={},calls=[];
+  const self={location:{origin:'https://example.org'},addEventListener:(name,f)=>{handlers[name]=f},
+    registration:{showNotification:title=>calls.push(title)}};
+  const caches={async open(){throw Error('storage unavailable')}};
+  const fetch=async()=>new Response('public page');
+  runInNewContext(readFileSync(new URL('../../web/sw.js',import.meta.url),'utf8'),{self,caches,URL,fetch});
+  const fire=(type,extra)=>{
+    let work;
+    handlers[type]({...extra,waitUntil:p=>{work=p},respondWith:p=>{work=p}});
+    return work;
+  };
+  await fire('message',{data:{type:'cache-shell'}});
+  await fire('push',{data:{json:()=>({type:'test'})}});
+  assert.deepEqual(calls,['Telltail test']);
+  const get=path=>fire('fetch',{request:new Request(new URL(path,self.location.origin))});
+  assert.equal(await (await get('/')).text(),'public page');
+  for(const path of ['/api/v1/notifications','/api/v1/diary','/?code=private','https://example.com/app.js'])
+    assert.equal(get(path),undefined);
 });

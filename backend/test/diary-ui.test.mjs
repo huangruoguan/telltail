@@ -7,7 +7,7 @@ import {headDownRule} from '../feeding.mjs';
 import {defaultLimits} from '../budget.mjs';
 
 // Exercise the real renderer and navigation without a session or network.
-function diary(access,history={state:null,replaceState(value){this.state=value}}) {
+function diary(access,history={state:null,replaceState(value){this.state=value}},timers={}) {
   const source=readFileSync(new URL('../../web/app.js',import.meta.url),'utf8');
   const hint={textContent:''};
   const meter={style:{setProperty(k,v){this[k]=String(v)},removeProperty(k){delete this[k]}},
@@ -35,7 +35,7 @@ function diary(access,history={state:null,replaceState(value){this.state=value}}
     replaceChildren(){},removeAttribute(){}};
   const navigator={};
   const window={scrollY:0,addEventListener(name,fn){handlers[name]=fn},scrollTo(){},matchMedia:()=>({matches:false})};
-  const location={search:'',reloads:0,reload(){this.reloads++}};
+  const location={origin:'https://test.example.org',search:'',reloads:0,reload(){this.reloads++}};
   const today='2026-12-31';
   const data={access,day:today,today,timeZone:'America/Los_Angeles',monitoring:'off',
     name:'Tuanz',schedule:{breakfast:480,lunch:780,monitoring:60,grace:30},cameras:[{id:'cam',name:'Tuanz Cam'}],selectedCamera:'cam',
@@ -55,7 +55,7 @@ function diary(access,history={state:null,replaceState(value){this.state=value}}
       super();
       for(const [key,values] of Object.entries(target.fields)) for(const value of [values].flat()) this.append(key,value);
     }},
-    history,location,data,navigator,MessageChannel,clearTimeout(){},setTimeout(){},setInterval(){}
+    history,location,data,navigator,clearTimeout(){},setTimeout(){},setInterval(){},...timers
   });
   const click=async action=>{await act(action);return app.innerHTML};
   const submit=()=>sheetHandlers.submit({preventDefault(){},target:form});
@@ -856,21 +856,28 @@ test('notifications have a single opt-in switch and never request permission on 
   }
 });
 
-test('test notification checks the active worker and existing subscription before one explicit request',async()=>{
-  const {api,window,navigator,app,click}=diary('owner');
+test('a notification test upgrades the existing worker and checks the subscription before one explicit request',async()=>{
+  const {api,window,navigator,app,click,location}=diary('owner');
   const label={},feedback={},error={},commands=[];
   const send={disabled:false,isConnected:true,querySelector:()=>label};
   app.querySelector=s=>s==='#error'?error:s==='#test-result'?feedback:send;
   window.Notification={permission:'granted',requestPermission:()=>assert.fail('must not prompt')};
   window.PushManager={};
-  let ready=false,sub=null,outcome='accepted';
-  navigator.serviceWorker={getRegistration:async()=>({
-    active:{postMessage(data,[port]){
-      assert.equal(data.type,'can-test-notification');
-      port.postMessage(ready?'ready':'unknown');
-    }},
+  let upgrade=false,sub=null,outcome='accepted',requests=0;
+  const reg={
+    active:{scriptURL:location.origin+'/sw.js',state:'activated'},
     pushManager:{getSubscription:async()=>sub}
-  })};
+  };
+  navigator.serviceWorker={getRegistration:async()=>reg,async register(path,options){
+    requests++;
+    assert.equal(path,'/sw.js?push=test-v1');
+    assert.equal(options.scope,'/');
+    assert.equal(options.updateViaCache,'none');
+    if(!upgrade) throw Error('unavailable');
+    reg.installing=new EventTarget();
+    Object.assign(reg.installing,{state:'installing',scriptURL:location.origin+path});
+    return reg;
+  }};
   api.notifications=async command=>{
     if(!command) return {enabled:true};
     commands.push(JSON.stringify(command));
@@ -881,9 +888,19 @@ test('test notification checks the active worker and existing subscription befor
   assert.doesNotMatch(body,/disabled/);
   app.open=true;
   await click('testNotification');
-  assert.match(error.textContent,/Refresh Telltail/);
-  ready=true;
-  await click('testNotification');
+  assert.match(error.textContent,/No test was sent/);
+  assert.equal(send.disabled,false);
+  upgrade=true;
+  const preparing=click('testNotification');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(send.disabled,true);
+  assert.equal(label.textContent,'Preparing…');
+  assert.deepEqual(commands,[]);
+  reg.active=reg.installing;
+  reg.installing=null;
+  reg.active.state='activated';
+  reg.active.dispatchEvent(new Event('statechange'));
+  await preparing;
   assert.match(error.textContent,/reconnect this device/);
   assert.deepEqual(commands,[]);
   sub={endpoint:'never-sent-by-client',async unsubscribe(){sub=null}};
@@ -899,7 +916,42 @@ test('test notification checks the active worker and existing subscription befor
     assert.equal(feedback.textContent,'');
   }
   assert.equal(sub,null);
+  assert.equal(requests,2);
   assert.match(app.innerHTML,/aria-checked="false".*data-action="testNotification"[^>]*disabled/);
+});
+
+test('a delayed worker cannot send a test after timeout or after leaving Notifications',async()=>{
+  for(const cancel of ['timeout','close']) {
+    let timeout,read=0,sent=0;
+    const {api,window,navigator,app,click,location}=diary('owner',undefined,{
+      setTimeout(fn,ms){if(ms===8000) timeout=fn}
+    });
+    const send={disabled:false,isConnected:true,querySelector:()=>({})},error={};
+    app.querySelector=s=>s==='#error'?error:s==='#test-result'?{}:send;
+    window.Notification={permission:'granted'};
+    window.PushManager={};
+    const worker=Object.assign(new EventTarget(),{state:'installed',scriptURL:location.origin+'/sw.js?push=test-v1'});
+    const reg={active:{state:'activated',scriptURL:location.origin+'/sw.js'},waiting:worker,
+      pushManager:{async getSubscription(){read++;return {}}}};
+    navigator.serviceWorker={getRegistration:async()=>reg};
+    api.notifications=async command=>{if(command)sent++;return {enabled:true}};
+    await click('notifications');
+    app.open=true;
+    const preparing=click('testNotification');
+    await new Promise(resolve=>setImmediate(resolve));
+    if(cancel==='timeout') {
+      timeout();
+      await preparing;
+      assert.match(error.textContent,/No test was sent/);
+    } else app.open=false;
+    reg.active=worker;
+    worker.state='activated';
+    worker.dispatchEvent(new Event('statechange'));
+    await preparing;
+    assert.equal(read,0);
+    assert.equal(sent,0);
+    assert.equal(send.disabled,false);
+  }
 });
 
 test('members can inspect the selected Ring camera and sharing but cannot run a settings command',async()=>{
