@@ -1081,6 +1081,89 @@ test('one switch enrolls and removes only this browser for both owner and member
   }
 });
 
+test('app startup and Notifications reconcile an existing push subscription without requesting permission',async()=>{
+  for(const role of ['owner','member']) {
+    const {api,window,navigator,click,app,boot}=diary(role);
+    const commands=[];
+    let removed=0,match=true,disconnect=false;
+    api.notifications=async command=>{
+      commands.push(command.action);
+      assert.equal(command.subscription.endpoint,'synthetic');
+      return {missedMeals:match,registered:match,deviceCount:Number(match),disconnect};
+    };
+    window.Notification={permission:'granted',requestPermission:()=>assert.fail('unexpected permission prompt')};
+    window.PushManager={};
+    navigator.serviceWorker={getRegistration:async()=>({pushManager:{
+      subscribe:()=>assert.fail('unexpected enrollment'),getSubscription:async()=>({
+        toJSON:()=>({endpoint:'synthetic'}),unsubscribe:async()=>{removed++}
+      })
+    }})};
+    await boot();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(commands,['sync']);
+    assert.match(await click('notifications'),/aria-checked="true".*Manage devices/);
+    assert.equal(removed,0);
+    match=false;
+    await click('notifications');
+    assert.match(app.innerHTML,/aria-checked="false"/);
+    assert.doesNotMatch(app.innerHTML,/Manage devices/);
+    assert.equal(removed,0);
+    disconnect=true;
+    await click('notifications');
+    assert.equal(removed,1);
+    assert.ok(commands.every(action=>action==='sync'));
+  }
+});
+
+test('an unsupported local push subscription does not block managing existing devices',async()=>{
+  const {api,window,navigator,click}=diary('member');
+  window.Notification={permission:'granted'};
+  window.PushManager={};
+  navigator.serviceWorker={getRegistration:async()=>({pushManager:{getSubscription:async()=>({
+    toJSON:()=>({endpoint:'unsupported'})
+  })}})};
+  api.notifications=async command=>{
+    if(!command) return {registered:false,deviceCount:2};
+    assert.equal(command.action,'sync');
+    throw Object.assign(Error('Unsupported'),{status:422});
+  };
+  assert.match(await click('notifications'),/aria-checked="false".*Manage devices<span>2/);
+});
+
+test('remote removal requires confirmation, handles stale lists and never unsubscribes this browser',async()=>{
+  for(const role of ['owner','member']) {
+    const {api,window,navigator,click,app}=diary(role);
+    const commands=[],devices=[{label:'iPhone',current:true,id:'here',addedAt:Date.UTC(2026,11,31)},
+      {label:'Mac',current:false,id:'away',addedAt:Date.UTC(2026,11,30)}];
+    let removed=0;
+    window.Notification={permission:'granted'};
+    window.PushManager={};
+    navigator.serviceWorker={getRegistration:async()=>({pushManager:{getSubscription:async()=>({
+      unsubscribe:async()=>{removed++}
+    })}})};
+    api.notifications=async command=>{
+      commands.push(command.action);
+      if(command.action==='remove') {
+        assert.equal(command.id,'away');
+        if(devices.length===1) throw Object.assign(Error('List changed'),{status:409});
+        devices.pop();
+      }
+      return {devices,limit:5,removedCurrent:false};
+    };
+    app.open=true;
+    const view=await click('manageDevices');
+    assert.match(view,/Manage devices.*2 of 5.*iPhone.*This device.*Mac.*reviewDevice:away/);
+    const trigger={closest:()=>({querySelector:s=>s==='em'?null:{textContent:s==='b'?'Mac':'Added Dec 29'}})};
+    assert.match(await click('reviewDevice:away',trigger),/Remove device\?.*Mac.*Remove device.*Cancel/);
+    assert.deepEqual(commands,['devices']);
+    assert.match(await click('removeDevice:away'),/Device removed.*1 of 5/);
+    assert.doesNotMatch(app.innerHTML,/Mac/);
+    assert.match(await click('removeDevice:away'),/List changed.*1 of 5/);
+    assert.deepEqual(commands,['devices','remove','remove','devices']);
+    assert.equal(removed,0);
+  }
+});
+
 test('a missing local subscription can be repaired with the same switch and failed enrollment leaves it off',async()=>{
   const {api,window,navigator,click,app}=diary('member');
   let created=0,removed=0;

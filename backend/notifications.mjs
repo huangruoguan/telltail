@@ -9,8 +9,24 @@ import {diaryFull,diaryPage} from './warnings.mjs';
 
 const minute=60000;
 const stamp=at=>new Date(at).toISOString();
-export const deviceLifetime=180*86400;
+// Only the browser's identification cookie expires. Delivery never needs it.
+export const deviceCookieAge=180*86400;
 const devicesPerPerson=5;
+// Keep registrations that were live at the switch to permanent opt-ins, even
+// if this home's first notification read happens much later. Never revive an
+// already expired legacy row. New registrations have no "until" field.
+const permanentSince=Date.UTC(2027,0,1);
+const managementId=device=>hash('manage-device:'+device.id);
+const deviceType=agent=>{
+  if(/iPhone|iPod/.test(agent)) return 'iPhone';
+  if(/iPad|Macintosh.*Mobile/.test(agent)) return 'iPad';
+  if(/Android/.test(agent)) return 'Android';
+  if(/Macintosh/.test(agent)) return 'Mac';
+  if(/Windows/.test(agent)) return 'Windows PC';
+  if(/CrOS/.test(agent)) return 'Chromebook';
+  if(/Linux/.test(agent)) return 'Linux';
+  return 'Browser';
+};
 
 // All methods run under the existing household lease. Private state and the
 // numeric wake-up hint commit together with plan edits and camera changes.
@@ -26,7 +42,11 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     const allowed=new Set(members.filter(m=>m.subject).map(m=>m.id));
     if(owner) allowed.add(owner);
     prefs.devices=prefs.devices.filter(d=>{
-      if(!(d.until>clock())) return false;
+      if(d.until!==undefined) {
+        if(!Number.isSafeInteger(d.until) || d.until<=permanentSince) return false;
+        d.addedAt=d.until-180*86400000;
+        delete d.until;
+      }
       // Before personal preferences, only the owner could enroll a device.
       if(d.recipient===undefined && owner) d.recipient=owner;
       // Older accounts could pause every device without removing them.
@@ -90,7 +110,7 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     if(device) await remove([device.id]);
     return true;
   }
-  async function settings(session,cookie,command) {
+  async function settings(session,cookie,command,agent='') {
     const {role,recipient:person}=session;
     requireThat(person,403);
     await load();
@@ -107,6 +127,44 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
     requireThat(!device || owns(device),403);
     // A cached client cannot change account-wide consent or opt in by mistake.
     requireThat(action!=='personal',422,'Refresh Telltail to change alerts on this device.');
+    if(action==='sync') {
+      requireThat(Object.keys(command).length===2,422);
+      const sub=subscription(command.subscription);
+      // The browser can lose a cookie while its push subscription still works.
+      // An endpoint alone isn't proof. Never enroll, transfer, or retarget here.
+      const match=prefs.devices.find(d=>d.endpoint===sub.endpoint &&
+        d.keys.p256dh===sub.keys.p256dh && d.keys.auth===sub.keys.auth);
+      // A shared browser may have lost its cookie before switching accounts.
+      // Retire its local subscription without granting access to the old owner.
+      if(match && !owns(match)) return {body:{...status(),disconnect:true}};
+      if(!match || (device && match!==device)) {
+        return {body:{...status(device?.id),...(device?{needsSetup:true}:{})}};
+      }
+      const label=deviceType(agent);
+      const token=device?cookie:randomBytes(32).toString('base64url');
+      if(!device || match.label!==label) {
+        match.id=hash(token);
+        match.label=label;
+        write(notificationKey,prefs);
+      }
+      return {body:status(match.id),cookie:token};
+    }
+    if(action==='devices' || action==='remove') {
+      requireThat(Object.keys(command).length===(action==='devices'?1:2),422);
+      let removedCurrent=false;
+      if(action==='remove') {
+        requireThat(typeof command.id==='string',422);
+        const target=prefs.devices.find(d=>owns(d) && managementId(d)===command.id);
+        requireThat(target,409,'Your device list changed. Review it and try again.');
+        removedCurrent=target===device;
+        await remove([target.id]);
+      }
+      // Only expose this person's display information and opaque removal IDs.
+      const devices=prefs.devices.filter(owns).map(d=>({
+        id:managementId(d),current:d===device,label:d.label??'Browser',addedAt:d.addedAt??d.since
+      })).sort((a,b)=>Number(b.current)-Number(a.current) || b.addedAt-a.addedAt);
+      return {body:{devices,limit:devicesPerPerson,removedCurrent},...(removedCurrent?{cookie:''}:{})};
+    }
     if(action==='household') {
       requireThat(role==='owner',403);
       requireThat(Object.keys(command).length===2 && typeof command.enabled==='boolean',422);
@@ -148,11 +206,12 @@ export function mealNotifications({home,ring,clock,read,write,jobs,push,request,
       'This device needs to reconnect. Sign out and try again.');
     const remaining=prefs.devices.filter(d=>d!==device && d.endpoint!==sub.endpoint);
     requireThat(remaining.filter(owns).length<devicesPerPerson,409,
-      'You have '+devicesPerPerson+' devices connected. Turn off Missed meals on another device, then try again.');
+      'You have '+devicesPerPerson+' devices connected. Remove one in Manage devices, then try again.');
     const token=randomBytes(32).toString('base64url');
     const since=device?.endpoint===sub.endpoint?device.since:clock();
     const id=hash(token);
-    prefs.devices=[...remaining,{...sub,id,recipient:person,since,lastTest:previous?.lastTest,until:clock()+deviceLifetime*1000}];
+    prefs.devices=[...remaining,{...sub,id,recipient:person,since,lastTest:previous?.lastTest,
+      label:deviceType(agent),addedAt:previous?.addedAt??clock()}];
     await save();
     return {body:status(id),cookie:token};
   }

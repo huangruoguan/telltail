@@ -4,7 +4,21 @@ import {generateKeyPairSync,sign,randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {Readable} from 'node:stream';
 import {createApp} from '../server.mjs';
-import {verifyIdentity,hash} from '../auth.mjs';
+import {verifyIdentity,hash,sessions} from '../auth.mjs';
+
+test('login lasts seven idle days or thirty total days, whichever comes first',t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const day=86400000,start=Date.UTC(2027,0,1);
+  for(const realm of ['owner','member']) {
+    const logins=sessions(db,realm);
+    const idle=logins.create('a',start),active=logins.create('b',start);
+    assert.equal(logins.get(idle,start+7*day),undefined);
+    for(const n of [1,7,13,19,25]) assert.equal(logins.get(active,start+n*day),'b');
+    assert.equal(logins.get(active,start+30*day-1),'b');
+    assert.equal(logins.get(active,start+30*day),undefined);
+  }
+});
 
 const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const jwk={...publicKey.export({format:'jwk'}),alg:'RS256',kid:'local',use:'sig'};
@@ -59,7 +73,7 @@ test('login through logout with two identities, one-use callbacks and owner-only
     assert.equal(result.headers.Location,'/');
     assert.equal((await send(callback,stateCookie)).headers.Location,'/?signin=failed');
     const cookie=result.headers['Set-Cookie'][1];
-    assert.match(cookie,/^__Host-telltail=.*HttpOnly; SameSite=Lax; Secure/);
+    assert.match(cookie,/^__Host-telltail=.*Max-Age=2592000; HttpOnly; SameSite=Lax; Secure/);
     return cookie.split(';')[0];
   };
   const a=await login('first'),b=await login('second');

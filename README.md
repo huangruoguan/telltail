@@ -6,7 +6,8 @@ Telltail is a private, single-household PWA for Tuanz’s dry meals. The AWS app
 
 - In **Settings → Ring camera**, the owner selects **Tuanz Cam** and can use **Refresh shared cameras** after changing access in Ring. Members see only the selected camera.
 - The owner uses the **Meal watch** switch in **Settings** to start, pause or resume monitoring. It starts off for a new household. Only new eligible motion can start a check.
-- **Settings → Notifications → Missed meals** starts off on each device. On iPhone, open Telltail from the Home Screen and turn it on. Allow notifications if prompted. Turning it off or signing out removes only this device. Each person can connect five devices. To add a sixth, turn off **Missed meals** on one of the others first.
+- **Settings → Notifications → Missed meals** starts off on each device. On iPhone, open Telltail from the Home Screen and turn it on. Allow notifications if prompted. Your opt-in lasts until you revoke it, lose household access, switch accounts or the push service retires the subscription. Signing out removes this device. Automatic login expiry leaves alerts on.
+- **Manage devices** in Notifications lists your own alert registrations. Each person can connect five devices. Remove an old phone or browser here to free a slot. Removing a device stops its alerts and leaves its login unchanged.
 - Only the owner sees **Household alerts**. It starts on and controls automatic missed-meal checks for everyone who opted in. Leave it and **Meal watch** on before the next serving.
 - **Settings → AI settings** shows the active model, estimated spending, attempt counts, limits, privacy details and **What counts as eating?**. Only the owner can edit limits and see individual check results. [Analysis controls and limits](docs/Analysis-Staging.md)
 - **Diary** shows everyone the same full cat visit descriptions. Only the owner sees **Other events**. In **Settings → Household**, the owner can share the diary with up to seven other people for a total of eight. Each person manages their own notifications. [Ring setup and sharing](docs/Ring-Staging.md)
@@ -81,7 +82,7 @@ The sample diary and Google sign-in run separately. The sign-in code has been te
 
 ### Privacy and scope
 
-The server verifies Google identity before selecting a diary. It requests only the OpenID scope. It keeps a keyed identifier in place of the raw Google subject and stores encrypted diary contents in `Local/accounts.sqlite`. The server can decrypt the diary. Google tokens are discarded after sign-in. Sessions use HTTP-only cookies and expire after 12 hours of inactivity or seven days in total. The service worker caches only public interface files. Opening a diary always requires a server connection.
+The server verifies Google identity before selecting a diary. It requests only the OpenID scope. It keeps a keyed identifier in place of the raw Google subject and stores encrypted diary contents in `Local/accounts.sqlite`. The server can decrypt the diary. Google tokens are discarded after sign-in. Sessions use HTTP-only cookies and expire after seven days of inactivity or 30 days in total. The service worker caches only public interface files. Opening a diary always requires a server connection.
 
 This is a local, single-process prototype. Before public use it needs a deployment security review, HTTPS, protected secrets and backups, request limits and logs that exclude login parameters, cookies and diary contents. Do not expose the preview to the internet.
 

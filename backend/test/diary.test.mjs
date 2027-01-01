@@ -282,6 +282,7 @@ test('the database isolates encrypted accounts, detects tampering and rejects st
   const logins=sessions(db);
   const sid=logins.create(a,now);
   assert.equal(logins.get(sid,now),a);
-  assert.equal(logins.get(sid,now+12*3600000),undefined);
+  assert.equal(logins.get(sid,now+12*3600000),a);
+  assert.equal(logins.get(sid,now+12*3600000+7*86400000),undefined);
   db.close();
 });

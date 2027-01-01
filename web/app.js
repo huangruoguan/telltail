@@ -669,16 +669,37 @@ function notificationSwitch(action,label,hint,on,disabled=false) {
   return '<div class="setting missed-row"><span><b>'+label+'</b>'+
     '<small id="'+action+'-hint">'+safe(hint)+'</small></span>'+toggle+'</div>';
 }
-async function needsPushSetup(prefs) {
-  if(!prefs.registered || !prefs.missedMeals || pushSupport()) return false;
-  if(window.Notification.permission!=='granted') return true;
+async function localSubscription() {
+  if(pushSupport()) return;
+  if(window.Notification.permission!=='granted') return null;
   try {
     const reg=await navigator.serviceWorker.getRegistration();
-    return !await reg?.pushManager.getSubscription();
+    return await reg?.pushManager.getSubscription()??null;
   } catch {
     // A temporary browser error shouldn't prevent disabling a saved device.
-    return false;
+    return;
   }
+}
+// Renew a cookie or recover it from an existing opt-in. This path must never
+// ask for permission, subscribe, or turn a removed registration back on.
+let syncingDevice;
+async function checkDevice() {
+  if(!inHousehold()) return {};
+  const id=turn;
+  const sub=await localSubscription();
+  if(id!==turn || !sub?.toJSON) return {missing:sub===null};
+  try {
+    const prefs=await api.notifications({action:'sync',subscription:sub.toJSON()});
+    if(prefs.disconnect && id===turn) await sub.unsubscribe().catch(()=>{});
+    return id===turn?{prefs}:{};
+  } catch(e) {
+    // A browser with an unsupported subscription can still manage other devices.
+    if(e.status===422) return {missing:true};
+    throw e;
+  }
+}
+function syncDevice() {
+  return syncingDevice??=checkDevice().finally(()=>{syncingDevice=undefined});
 }
 function notificationPanel(prefs,needsSetup=false) {
   const {registered,missedMeals,householdAlerts}=prefs;
@@ -695,19 +716,65 @@ function notificationPanel(prefs,needsSetup=false) {
     !on && !isMember()?'Turn on Missed meals to send a test.':'');
   const test=isMember()?'':button('testNotification',icon('bell',18)+'<span>Send test notification</span>','secondary wide test-notification',
     'aria-describedby="test-result" '+(!on || unavailable?'disabled':''));
+  const manage=prefs.deviceCount?button('manageDevices','Manage devices<span>'+prefs.deviceCount+'</span>'+
+    icon('chevron-right',17),'manage-devices'):'';
   modal('Notifications','<div class="notification-choices">'+household+personal+'</div>'+
     (test || status?'<div>'+test+'<small id="notification-hint">'+safe(status)+'</small>'+
-      (test?'<small role="status" id="test-result"></small>':'')+'</div>':''));
+      (test?'<small role="status" id="test-result"></small>':'')+'</div>':'')+manage);
 }
 async function openNotifications() {
   if(!inHousehold() || pending) return;
   const id=turn;
   pending=true;
   try {
-    const prefs=await api.notifications();
-    const needsSetup=await needsPushSetup(prefs);
-    if(id===turn) notificationPanel(prefs,needsSetup);
+    const {prefs:verified,missing}=await syncDevice();
+    const prefs=verified??await api.notifications();
+    if(id===turn) notificationPanel(prefs,prefs.needsSetup || (prefs.registered && missing));
   } finally {pending=false}
+}
+async function manageDevices(removeId) {
+  if(!inHousehold() || pending || !sheet.open) return;
+  const id=turn;
+  pending=true;
+  try {
+    let result,message='';
+    try {
+      result=await api.notifications(removeId?{action:'remove',id:removeId}:{action:'devices'});
+      if(result.removedCurrent && id===turn) await dropSubscription();
+      if(removeId) message='Device removed.';
+    } catch(e) {
+      if(!removeId || e.status!==409) throw e;
+      // A different tab may have already removed or reconnected this device.
+      result=await api.notifications({action:'devices'});
+      message=e.message;
+    }
+    if(id!==turn || !sheet.open) return;
+    const {devices,limit}=result;
+    const rows=devices.map(d=>{
+      const label=safe(d.label),instant=new Date(d.addedAt);
+      const date=instant.toLocaleDateString('en-US',{
+        month:'short',day:'numeric',year:'numeric',timeZone:state.timeZone});
+      const added='<span>Added </span>'+date+' <time datetime="'+instant.toISOString()+'">· '+clock(d.addedAt)+'</time>';
+      const name=d.current?'this device':label+' added '+date+' at '+clock(d.addedAt);
+      return '<li><span><b>'+label+'</b>'+(d.current?'<em>This device</em>':'')+
+        '<small>'+added+'</small></span>'+
+        button('reviewDevice:'+safe(d.id),'Remove','text-btn','aria-label="Remove '+name+'"')+'</li>';
+    }).join('');
+    modal('Manage devices',(message?'<span role="status">'+safe(message)+'</span>':'')+
+      (rows?'<div><div class="plan-head"><b>Missed meals</b><span>'+devices.length+' of '+limit+'</span></div>'+
+        '<ul class="push-devices">'+rows+'</ul></div>':'<p>No devices are set up for missed-meal alerts.</p>')+
+      button('notifications',icon('chevron-left',16)+'Notifications','secondary wide'));
+  } finally {pending=false}
+}
+function reviewDevice(id,trigger) {
+  if(!inHousehold() || !trigger || !sheet.open) return;
+  const row=trigger.closest('li');
+  const current=Boolean(row.querySelector('em')),label=safe(row.querySelector('b').textContent);
+  modal('Remove device?','<div><b>'+label+(current?' · This device':'')+'</b>'+
+    '<small>'+safe(row.querySelector('small').textContent)+'</small></div>'+
+    '<p>Missed-meal alerts will stop on '+(current?'this device':'the selected device')+'. This won’t sign you out.</p>'+
+    button('removeDevice:'+safe(id),'Remove device','primary wide')+
+    button('manageDevices','Cancel','secondary wide'));
 }
 // Keep the existing scope and push subscription. The original /sw.js treated
 // every push as a missed meal, so only send tests through the upgraded worker.
@@ -857,7 +924,7 @@ async function changeNotifications(kind,on) {
       prefs=await api.notifications({action:'disable'});
       await dropSubscription();
     }
-    const needsSetup=kind==='householdAlerts' && await needsPushSetup(prefs);
+    const needsSetup=kind==='householdAlerts' && prefs.registered && await localSubscription()===null;
     if(id===turn && sheet.open) {
       notificationPanel(prefs,needsSetup);
       const label=kind==='householdAlerts'?'Household alerts':'Missed meals';
@@ -1156,6 +1223,7 @@ async function boot() {
         }
       }
       draw();
+      syncDevice().catch(()=>{}); // A push outage must not block the diary.
       if(session.linking && state.access==='owner') linkReview(session.linking);
     }
   } catch {
@@ -1230,6 +1298,9 @@ async function act(action,trigger) {
     case 'dismissWarning':return dismissWarning(arg);
     case 'analysis':return analysisPanel();
     case 'notifications':return openNotifications();
+    case 'manageDevices':return manageDevices();
+    case 'reviewDevice':return reviewDevice(arg,trigger);
+    case 'removeDevice':return manageDevices(arg);
     case 'testNotification':return testNotification();
     case 'householdAlerts':case 'missed':return changeNotifications(kind,arg==='on');
     case 'mode':return changeAnalysis({mode:arg});
@@ -1248,6 +1319,8 @@ async function act(action,trigger) {
         '<p>Signed in with Google. Telltail stores your encrypted diary and account settings. Videos are never kept in the diary.</p>')+
       button('logout',icon('log-out',18)+'Sign out','primary wide'));
     case 'logout':
+      // Let a concurrent cookie repair finish before revoking this browser.
+      await syncingDevice?.catch(()=>{});
       await api.signOut();
       if(inHousehold()) await dropSubscription();
       broadcast?.postMessage('logout');
@@ -1338,6 +1411,7 @@ async function refresh(resuming=false) {
     if(id!==turn || current!==state || sheet.open || pending || pull) return;
     state=diary;
     draw(false);
+    if(resuming) syncDevice().catch(()=>{});
   } catch (e) {
     if(id!==turn || current!==state || pending) return;
     if(e.status===401) return boot();

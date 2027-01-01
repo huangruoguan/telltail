@@ -106,16 +106,18 @@ export function googleLogin({clientID, clientSecret, origin, requireEmail,flow=n
   };
 }
 
+// Max-Age is in seconds. The database stores absolute deadlines in milliseconds.
+export const sessionLifetime = 30 * 86400;
+const idle = 7 * 86400 * 1000;
+
 export function sessions(db, realm='') {
   const digestOf=sid=>hash(realm+sid);
   db.exec('CREATE TABLE IF NOT EXISTS sessions (digest TEXT PRIMARY KEY, owner TEXT, idle INTEGER, expiry INTEGER)');
-  const idle = 12 * 3600 * 1000;
-  const lifetime = 7 * 86400 * 1000;
   return {
     create(owner, now = Date.now()) {
       db.prepare('DELETE FROM sessions WHERE idle <= ? OR expiry <= ?').run(now, now);
       const sid = random();
-      db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(digestOf(sid), owner, now+idle, now+lifetime);
+      db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(digestOf(sid), owner, now+idle, now+sessionLifetime*1000);
       return sid;
     },
     get(sid, now = Date.now()) {

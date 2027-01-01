@@ -3,13 +3,13 @@ import {readFileSync, mkdirSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {sessions, googleLogin, vault, requireThat, RequestError} from './auth.mjs';
+import {sessions, sessionLifetime, googleLogin, vault, requireThat, RequestError} from './auth.mjs';
 import {accounts, change, monitoredDiary, snapshot} from './diary.mjs';
 import {example} from './sample.mjs';
 import {ringStaging,ringRealm} from './ring-staging.mjs';
 import {householdStore,householdAccess} from './household.mjs';
 import {localDay,checkDay} from './time.mjs';
-import {deviceLifetime} from './notifications.mjs';
+import {deviceCookieAge} from './notifications.mjs';
 
 const assets = new Map([
   ['/','text/html'], ['/app.js','text/javascript'], ['/client.js','text/javascript'],
@@ -132,14 +132,14 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
           res.setHeader('Set-Cookie',[clear,cookie(cookieName,'',0),cookie(linkName,'',0),...clearDevice]);
           return go('/?signin=failed');
         }
-        res.setHeader('Set-Cookie',[clear,cookie(cookieName,next,604800),...clearDevice]);
+        res.setHeader('Set-Cookie',[clear,cookie(cookieName,next,sessionLifetime),...clearDevice]);
         return go('/');
       }
       if (post && demo && path==='/auth/example') {
         const owner = crypto.account(randomBytes(32).toString('hex'));
         logins.revoke(sid);
         diaries.save(owner,example(clock()),0);
-        res.setHeader('Set-Cookie',cookie(cookieName,logins.create(owner,clock()),604800));
+        res.setHeader('Set-Cookie',cookie(cookieName,logins.create(owner,clock()),sessionLifetime));
         return send(200,{ok:true});
       }
       const user=principal(sid);
@@ -168,9 +168,9 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         const command=post?await payload(req):undefined;
         const person=access.session(sid);
         requireThat(person?.role===user,403);
-        const result=await jobs.notifications.settings(person,jar[deviceName],command);
+        const result=await jobs.notifications.settings(person,jar[deviceName],command,req.headers['user-agent']);
         if(result.cookie!==undefined)
-          res.setHeader('Set-Cookie',cookie(deviceName,result.cookie,result.cookie?deviceLifetime:0));
+          res.setHeader('Set-Cookie',cookie(deviceName,result.cookie,result.cookie?deviceCookieAge:0));
         return send(200,result.body);
       }
       // Personal notifications are the only settings that members can change.
