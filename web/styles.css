@@ -494,3 +494,41 @@ input,select{background:#fffefa;font-weight:450;font-size:16px;min-height:46px;b
  .push-devices small span{display:none}
  .push-devices li{padding-block:8px}
 }
+
+/* About Telltail */
+.sheet-inner:has(theme-player){gap:10px;max-height:90dvh}
+theme-player{display:flex;flex-direction:column;min-height:0}
+theme-player .about-copy{font-size:15px;line-height:1.4}
+.theme-info{display:flex;align-items:center;gap:18px;padding:20px 0 4px}
+.theme-info small{font-size:12px;letter-spacing:1.2px;text-transform:uppercase;font-weight:650;color:var(--accent);margin:0 0 4px}
+.theme-info h3{font:600 21px/1.15 var(--serif);letter-spacing:-.35px;margin:0;text-wrap:balance}
+.album{width:clamp(72px,22vw,90px);aspect-ratio:1;flex:none;position:relative;margin-right:14px}
+.album:before{content:"";position:absolute;inset:3% -17% 3% 23%;border-radius:50%;background:repeating-radial-gradient(#3c342f 0 1px,#4d4036 2px 3px)}
+.album img{width:100%;display:block;position:relative;background:#f1d5ad var(--grain);background-blend-mode:multiply;border-radius:10px;box-shadow:0 2px 6px #62311e26}
+.timeline{margin-top:8px}
+.timeline input{display:block;appearance:none;cursor:pointer;min-height:34px;margin:0;padding:0;border:0;background:linear-gradient(to right,var(--accent) var(--progress),#dfd8c9 var(--progress)) center/100% 5px no-repeat}
+.timeline input::-webkit-slider-thumb{appearance:none;width:16px;height:16px;background:var(--accent);border-radius:50%}
+.timeline input::-moz-range-thumb{width:16px;height:16px;background:var(--accent);border:none;border-radius:50%}
+.timeline>div,.lyrics-head{display:flex;align-items:center;justify-content:space-between}
+.timeline>div{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.transport{display:flex;align-items:center;justify-content:center;gap:22px;margin:-11px 0 18px}
+.transport button{width:48px;height:48px;border-radius:50%}
+.transport .forward path{transform:scaleX(-1);transform-origin:center}
+.transport .play{width:58px;height:58px;background:var(--accent);color:white;box-shadow:0 3px 9px #733d1926}
+.play[aria-label=Play] path:last-child,.play[aria-label=Pause] path:first-child,.song-error:empty{display:none}
+.lyrics-head{border-top:1px solid var(--line);padding-top:9px}
+.lyrics-head b{font:600 21px var(--serif)}
+.follow{font-size:13px;color:var(--muted);min-height:40px}
+.follow:before{content:"";width:8px;height:8px;border-radius:50%;background:#b4ab9d}
+.follow[aria-pressed=true]{color:var(--ate)}
+.follow[aria-pressed=true]:before{background:var(--ate)}
+.lyrics{position:relative;height:clamp(170px,33dvh,318px);min-height:115px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:8px 0;mask-image:linear-gradient(transparent,black 16px,black calc(100% - 23px),transparent)}
+.lyrics button{width:100%;min-height:44px;justify-content:flex-start;font:600 20px/1.25 var(--serif);text-align:left;color:var(--muted);padding:7px 12px;border-radius:12px;outline-offset:-3px}
+.lyrics button[aria-current]{background:var(--accent-wash);color:var(--accent-hover)}
+@media(max-height:690px){
+ .theme-info{padding-top:10px}
+ .theme-info h3{font-size:18px}
+ .album{width:60px}
+ .transport{margin-bottom:8px}
+ .transport .play{width:48px;height:48px}
+}

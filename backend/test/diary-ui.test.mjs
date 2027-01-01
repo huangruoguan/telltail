@@ -860,9 +860,9 @@ test('Settings lists the relevant controls, with privacy still reachable from th
       const body=html.slice(html.indexOf('<main'));
       assert.equal(body.match(/<section class="panel/g).length,1);
       const rows=[...body.matchAll(/<b>([^<]+)<\/b>/g)].map(m=>m[1]);
-      assert.deepEqual(rows,['Meal plan','Notifications','Ring camera',...(role==='owner'?['Meal watch']:[]),'AI settings','Household','Sign out']);
+      assert.deepEqual(rows,['Meal plan','Notifications','Ring camera',...(role==='owner'?['Meal watch']:[]),'AI settings','Household','About Telltail','Sign out']);
       assert.match(body,/class="ring-launch"/);
-      for(const destination of ['preferences','notifications','camera','analysis','household','logout']) {
+      for(const destination of ['preferences','notifications','camera','analysis','household','about','logout']) {
         const entry=body.match(new RegExp('<button[^>]*data-action="'+destination+'"[^>]*>'))[0];
         assert.doesNotMatch(entry,/disabled/);
       }
@@ -870,6 +870,7 @@ test('Settings lists the relevant controls, with privacy still reachable from th
       assert.doesNotMatch(body,/Home Screen|data-action="install"|data-action="account"|Account and privacy|Profile|Meal diary|class="avatar"/);
       assert.match(html,/data-action="account".*aria-label="Account"/);
     }
+    assert.match(await click('about'),/About Telltail.*<theme-player>/);
     assert.match(await click('account'),/Account &amp; privacy.*Sign out/);
     if(role==='owner') {
       api.household=async()=>({members:[],limit:8});

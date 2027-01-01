@@ -1,4 +1,5 @@
 import {api} from './client.js';
+import './theme.js';
 
 const app = document.querySelector('#app');
 const sheet = document.querySelector('#sheet');
@@ -665,6 +666,7 @@ function settings() {
     cameraSetting()+
     watchSettings()+
     (inHousehold()?setting('household','user-round','Household',isMember()?'Shared with you':'Manage diary access'):'')+
+    setting('about','music','About Telltail','Theme song and lyrics')+
     setting('logout','log-out',state.demo?'Leave sample diary':'Sign out','Clear this session on this device')+'</section>'+
     (localOnly?'':'<p class="build-info" id="build-info"></p>');
 }
@@ -1305,6 +1307,7 @@ async function act(action,trigger) {
     case 'reload': return reloadPage();
     case 'demo': await api.demo(); broadcast?.postMessage('login'); return boot();
     case 'close': return sheet.close();
+    case 'about': return modal('About Telltail','<theme-player></theme-player>');
     case 'tab': section=arg;journalView='visits';filter='all'; draw(); window.scrollTo(0,0); break;
     case 'journal':
       if(state.access!=='owner' || !Array.isArray(state.otherEvents)) return;

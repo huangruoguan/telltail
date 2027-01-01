@@ -13,6 +13,7 @@ import {deviceCookieAge} from './notifications.mjs';
 
 const assets = new Map([
   ['/','text/html'], ['/app.js','text/javascript'], ['/client.js','text/javascript'],
+  ['/theme.js','text/javascript'],
   ['/styles.css','text/css'], ['/sw.js','text/javascript'], ['/manifest.webmanifest','application/manifest+json'],
   ['/assets/icons.svg','image/svg+xml'],
   ['/assets/meal-icons.png','image/png'],
@@ -21,6 +22,33 @@ const assets = new Map([
   ...[180,192,512].map(size => ['/assets/icon-'+size+'.png','image/png'])
 ]);
 export const isPublicAsset=path=>assets.has(path);
+
+// Safari probes the first two bytes before requesting the audio for playback.
+let themeAudio;
+function sendTheme(res,range) {
+  themeAudio ??= readFileSync(new URL('../web/assets/theme.m4a',import.meta.url));
+  const size=themeAudio.length;
+  res.setHeader('Content-Type','audio/mp4');
+  res.setHeader('Accept-Ranges','bytes');
+  let start=0,end=size-1;
+  if(range) {
+    const parts=/^bytes=(\d*)-(\d*)$/i.exec(range);
+    if(!parts || (!parts[1] && !parts[2])) start=size;
+    else if(!parts[1]) start=Math.max(0,size-Number(parts[2]));
+    else {
+      start=Number(parts[1]);
+      if(parts[2]) end=Math.min(end,Number(parts[2]));
+    }
+    if(start>end) {
+      res.writeHead(416,{'Content-Range':'bytes */'+size});
+      return res.end();
+    }
+    res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+size);
+  }
+  res.writeHead(range?206:200,{'Content-Length':String(end-start+1)});
+  res.end(themeAudio.subarray(start,end+1));
+}
+
 // A plan can contain one named serving per minute. Only schedule writes need
 // the larger envelope. All other JSON requests keep their original ceiling.
 export const diaryWriteBytes=256*1024;
@@ -164,6 +192,7 @@ export function createApp({db,origin,secret,clientID,clientSecret,demo=false,goo
         return send(200,result);
       }
       requireThat(user,401,'Sign in to view your diary.');
+      if(get && path==='/api/v1/theme.m4a') return sendTheme(res,req.headers.range);
       if(jobs?.notifications && path==='/api/v1/notifications') {
         const command=post?await payload(req):undefined;
         const person=access.session(sid);

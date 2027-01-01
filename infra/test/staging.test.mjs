@@ -327,11 +327,13 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
     ['aws/analysis.mjs','aws/identity.mjs','aws/openai-error.mjs','backend/analysis.mjs','backend/auth.mjs','backend/feeding.mjs','backend/ring-download.mjs','backend/ring-clip.mjs','backend/video.mjs']);
   const archive = join(outdir, 'asset.' + web.Code.S3Key);
   const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], {encoding: 'utf8'}).trim().split('\n');
-  assert.equal(new Set(entries).size, 43);
+  assert.equal(new Set(entries).size, 45);
   for(const path of ['camera-connection','meal-clock','notifications','ring-coverage','warnings','web-push'])
     assert.ok(entries.includes('backend/'+path+'.mjs'));
   assert.ok(entries.includes('aws/push-vendor.cjs'));
   assert.ok(entries.includes('web/assets/ring.jpg'));
+  assert.ok(entries.includes('web/theme.js'));
+  assert.ok(entries.includes('web/assets/theme.m4a'));
   assert.ok(entries.includes('backend/household.mjs'));
   assert.ok(entries.includes('backend/recording.mjs'));
   assert.ok(entries.includes('backend/ring-download.mjs'));
@@ -342,7 +344,7 @@ test('CDK stages two reproducible, separate ZIPs, without local files or tooling
     assert.doesNotMatch(source, /api\.openai\.com|OPENAI_API_KEY|input_video_reference/);
   }
   for (const path of entries) {
-    if(path==='aws/push-vendor.cjs') continue;
+    if(path==='aws/push-vendor.cjs' || path==='web/assets/theme.m4a') continue;
     assert.match(path, /^(?:aws\/(?:index|staging)\.mjs|backend\/[a-z-]+\.mjs|web\/(?:assets\/)?[\w-]+\.(?:html|js|css|webmanifest|svg|png)|web\/assets\/(?:portrait|wordmark|paper|mealtime|journal)\.webp|web\/assets\/ring\.jpg|web\/assets\/LUCIDE-LICENSE)$/);
   }
   assert.ok(entries.includes('aws/index.mjs'));

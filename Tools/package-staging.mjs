@@ -10,7 +10,7 @@ const webFiles=[
   ...['analysis','analysis-jobs','auth','budget','camera-connection','diary','feeding','household','meal-clock','monitoring','notifications',
     'recording','ring','ring-coverage','ring-download','ring-staging','sample','server','time','warnings','watchers','web-push']
     .map(name=>'backend/'+name+'.mjs'),
-  ...['index.html','app.js','client.js','styles.css','manifest.webmanifest','sw.js','assets/icons.svg',
+  ...['index.html','app.js','client.js','theme.js','styles.css','manifest.webmanifest','sw.js','assets/icons.svg','assets/theme.m4a',
     'assets/portrait.webp','assets/wordmark.webp','assets/paper.webp','assets/mealtime.webp','assets/journal.webp',
     'assets/meal-icons.png','assets/icon-180.png','assets/icon-192.png','assets/icon-512.png','assets/ring.jpg','assets/LUCIDE-LICENSE']
     .map(name=>'web/'+name)

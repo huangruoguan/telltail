@@ -22,6 +22,7 @@ cdk.context.json
 *.key
 *.mobileprovision
 *.m4a
+!web/assets/theme.m4a
 *.wav
 *.mp3
 *.aac

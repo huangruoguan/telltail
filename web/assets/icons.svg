@@ -35,4 +35,5 @@
   <circle cx="24" cy="24" r="4" fill="#8a725f"/>
   <path d="M16 17q-5 7 0 14M32 17q5 7 0 14M11 12q-9 12 0 24M37 12q9 12 0 24" fill="none" stroke="#9a7c62" stroke-width="3.2" stroke-linecap="round"/>
 </symbol>
+<symbol id="music" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.85" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-3v13M9 9l12-3"/><ellipse cx="6" cy="18" rx="3" ry="2.75"/><ellipse cx="18" cy="15" rx="3" ry="2.75"/></symbol>
 </svg>
